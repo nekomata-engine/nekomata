@@ -986,6 +986,9 @@ Supported fields:
   60), frames stay on screen for an uneven number of refreshes, which is a
   slight judder; a 60 Hz or 120 Hz display at 60 is smooth. A display or
   browser slower than the cap runs at its own rate. Optional.
+- `default_keys` and `default_pad` (default none): the keys and gamepad buttons
+  your players start with, before they remap anything. See
+  [Default bindings](#default-bindings). Optional.
 - `touch_buttons` (default none): a list of input actions, e.g.
   `{ input.LEFT, input.RIGHT, input.BTN1 }`, to show as on-screen buttons for
   touch players. Any of the 13 input actions: the d-pad sits bottom-left, the
@@ -1064,6 +1067,8 @@ function _config()
     -- pause_on_focus_lost = false, -- optional; default true
     -- network = true,     -- optional; default false
     -- max_fps = 30,       -- optional; default 60
+    -- default_keys = { BTN1 = "K", BTN2 = "L", BTN3 = "J" },    -- optional
+    -- default_pad = { L2 = "R2", R2 = "L2" },                  -- optional
     -- touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }, -- optional
     -- android_version_code = 2,       -- optional; default 1
     -- android_version_name = "1.1",   -- optional; default "1.0"
@@ -1667,7 +1672,9 @@ flatpak --user override --filesystem=/run/udev:ro org.chromium.Chromium
 **Nintendo Switch face-button swap.** When a Switch pad is connected, BTN1 fires
 from the A button (east face) and BTN2 from the B button (south face), matching
 Nintendo's "A confirms, B cancels" convention. BTN3, BTN4 and the shoulder
-buttons are unchanged. The swap is automatic via `GetGamepadName`; from your game's
+buttons are unchanged, and so are actions bound in
+[`default_pad`](#default-bindings) or remapped by the player. The swap is automatic
+via `GetGamepadName`; from your game's
 perspective `input.pressed(input.BTN1)` still means "primary action."
 
 `input.pressed` and `input.released` are edge-detected across keyboard, gamepad
@@ -1677,6 +1684,59 @@ press the frame it crosses; releasing fires the frame it falls back inside.
 pulled halfway (0.5) and up when it falls back under, except on a platform
 without an analog trigger axis (see `input.trigger` below).
 
+#### Default bindings
+
+The table above is what every game starts with. If another layout suits your game
+better, set it in `_config()`: a twin-stick shooter might move with WASD and fire
+with I, J, K and L.
+
+```lua
+function _config()
+  return {
+    default_keys = { BTN1 = "K", BTN2 = "L", BTN3 = "I", BTN4 = "J" },
+    default_pad = { L2 = "R2", R2 = "L2" },
+  }
+end
+```
+
+Each field is a table from an action's name (`LEFT` … `SELECT`, as in the table
+above) to the name of a key or a gamepad button:
+
+- **Keys:** `"A"` to `"Z"`, `"0"` to `"9"`, `"Left"`, `"Right"`, `"Up"`,
+  `"Down"`, `"Space"`, `"Tab"`, `"Period"`, `"Comma"`, `"Slash"`,
+  `"Apostrophe"`, `"Semicolon"`, `"Minus"`, `"Equal"`, `"LeftBracket"`,
+  `"RightBracket"`, `"Backslash"`, `"Backtick"`, `"Insert"`, `"Home"`, `"End"`,
+  `"PageUp"`, `"PageDown"`.
+- **Buttons:** `"FaceDown"`, `"FaceRight"`, `"FaceUp"`, `"FaceLeft"`,
+  `"DpadLeft"`, `"DpadRight"`, `"DpadUp"`, `"DpadDown"`, `"L1"`, `"L2"`,
+  `"R1"`, `"R2"`, `"Select"`.
+
+How they combine with the rest:
+
+- **The player has the last word.** For each action, the player's remap comes
+  first, then your default, then the engine's. Resetting the remaps in the pause
+  menu returns to your defaults. Your defaults are never saved with the player's
+  remaps, so a new version of the game can change them.
+- **One key fires one action.** With `BTN1 = "K"`, K no longer fires `BTN2`. An
+  action that loses its key this way has none until you give it another. Gamepad
+  buttons work the same way.
+- **Buttons are places on the gamepad**, so an action in `default_pad` fires from
+  the same place on every gamepad. `BTN1` and `BTN2` keep their Nintendo swap
+  only if you leave them out.
+- **An arrow key in `default_keys`** fires its action, and stops feeding stick 2
+  and moving through the pause menu.
+- **P also opens the pause menu**, so an action on P opens the menu too, unless
+  you set `pause_menu = false`.
+- **`input.trigger(n)` reads the physical trigger** on a gamepad: with `L2` and
+  `R2` swapped as above, `input.trigger(1)` still reads the left one.
+
+A mistake is reported and skipped: a name that doesn't exist, a key or button
+players can't bind (F-keys, Enter, Start, stick clicks), or one key given to two
+actions, where the first action in the table above keeps it. A layout that leaves
+`BTN1` or `BTN2` without a key or a button is reported too, because the pause menu
+confirms and goes back with them. [`nekomata check`](#nekomata-check) fails on
+all of these.
+
 #### Control glyphs (source-aware)
 
 For UI prompts that adapt to the device the player is using:
@@ -1684,10 +1744,10 @@ For UI prompts that adapt to the device the player is using:
 - `input.mapping_for(action)`: string label of the active source's primary
   binding for `action` (e.g. `"J"` on keyboard, `"A"` on Xbox, `"Cross"` on
   PlayStation, `"A"` on Switch since Nintendo swaps BTN1 to its A button).
-  Gamepad family is auto-detected via `GetGamepadName`. Honors any keymap remap
-  the player has set via the pause menu's Configure Keys flow. Returns `nil` if
-  `action` is unknown or the active source has no binding for it (rare; only
-  after exotic remaps).
+  Gamepad family is auto-detected via `GetGamepadName`. Follows the game's
+  [default bindings](#default-bindings) and any remap the player has set in the
+  pause menu. Returns `nil` if `action` is unknown or the active source has no
+  binding for it (rare; only when another action has taken its key).
 - `input.last_source()`: string `"keyboard"` or `"gamepad"`, the source that
   most recently fired any bound action. Switches only when a _bound_ input
   fires, so menu keys (Esc/Enter) and idle activity don't flip it. Holding an
@@ -1711,8 +1771,8 @@ gfx.text("Press " .. btn .. " to jump", 10, 10, gfx.COLOR_WHITE)
   diagonals normalised to length 1. On touch, stick 2 reads the overlay's
   touch stick when the game sets `touch_stick = true` in `_config()`, and
   `0, 0` otherwise; a finger on that stick drives stick 2 whatever the last
-  source. An arrow key the player binds to an action in the pause menu stops
-  feeding stick 2. Check `input.last_source() == input.SOURCE_GAMEPAD` to tell a
+  source. An arrow key bound to an action, by the player in the pause menu or
+  by the game's `default_keys`, stops feeding stick 2. Check `input.last_source() == input.SOURCE_GAMEPAD` to tell a
   real pad apart.
   Any `n` other than 1 or 2 is an argument error.
 - `input.trigger(n)` — returns trigger `n` (1 = left/L2, 2 = right/R2) as a
@@ -1721,8 +1781,8 @@ gfx.text("Press " .. btn .. " to jump", 10, 10, gfx.COLOR_WHITE)
   that report their triggers as buttons read `0` or `1`, and so does every pad
   where the platform reports no analog trigger axis (web browsers, Android
   before the pad's first motion event); there `L2`/`R2` fire at the platform's
-  own press point rather than at half pull. It reads the most recently active
-  pad; when the last source isn't a pad, it reads `1` while the `L2`/`R2` action
+  own press point rather than at half pull. It reads the physical trigger of the
+  most recently active pad, whatever `L2` and `R2` are bound to; when the last source isn't a pad, it reads `1` while the `L2`/`R2` action
   is held (keyboard or touch) and `0` otherwise. Any `n` other than 1 or 2 is an
   argument error.
 

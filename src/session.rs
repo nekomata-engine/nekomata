@@ -17,6 +17,7 @@ use crate::api::engine::InputBridge;
 use crate::api::engine::{SprBatchExArgs, sprite_batch};
 use crate::api::{fallible, record_err};
 use crate::assets::{MusicLibrary, SheetImages, SpriteSheet};
+use crate::bindings::LayeredBindings;
 use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
@@ -464,13 +465,10 @@ struct Session {
     /// from `settings.fullscreen` only while `--fullscreen` holds the window
     /// fullscreen and the player hasn't toggled it.
     fullscreen_preference: bool,
-    /// Per-game keyboard overrides. Read by `input::action_*`; the
-    /// pause menu's Configure Keys flow writes through here.
-    keymap: crate::keymap::Keymap,
-    /// Per-game gamepad overrides for every action. Sibling to
-    /// `keymap`; the pause menu's Configure Gamepad flow writes
-    /// through here.
-    pad_map: crate::pad_map::PadMap,
+    /// The player's key and gamepad remaps, written through by the pause
+    /// menu's Configure Keys and Configure Gamepad flows, and what fires
+    /// each action once they apply over the game's defaults.
+    bindings: LayeredBindings,
     /// Set by Shift+Esc in dev to request a clean exit out of the
     /// frame loop. `frame()` checks it before doing any per-frame work.
     should_quit: bool,
@@ -518,8 +516,7 @@ impl Session {
             audio,
             settings,
             fullscreen_preference,
-            keymap,
-            pad_map,
+            bindings,
             pad_history,
             #[cfg(desktop)]
             capture_prefix,
@@ -578,8 +575,7 @@ impl Session {
             capture_prefix,
             settings,
             fullscreen_preference,
-            keymap,
-            pad_map,
+            bindings,
             should_quit: false,
             dev,
             game,
@@ -603,8 +599,7 @@ struct Boot {
     audio: Option<&'static RaylibAudio>,
     settings: crate::settings::Settings,
     fullscreen_preference: bool,
-    keymap: crate::keymap::Keymap,
-    pad_map: crate::pad_map::PadMap,
+    bindings: LayeredBindings,
     pad_history: crate::controller::AnalogHistory,
     #[cfg(desktop)]
     capture_prefix: String,
@@ -670,8 +665,11 @@ impl Boot {
             settings.fullscreen = launch.window;
             launch.preference
         };
-        let keymap = crate::keymap::load(&resolved_game_id);
-        let pad_map = crate::pad_map::load(&resolved_game_id);
+        let bindings = LayeredBindings::new(
+            config.default_bindings.clone(),
+            crate::keymap::load(&resolved_game_id),
+            crate::pad_map::load(&resolved_game_id),
+        );
         #[cfg(desktop)]
         let capture_prefix = resolved_game_id.short_name().to_string();
 
@@ -825,8 +823,7 @@ impl Boot {
             },
             input::SampleContext {
                 controls: &controls,
-                keymap: &keymap,
-                pad_map: &pad_map,
+                bindings: bindings.resolved(),
                 history: &pad_history,
                 prior_source: input::InputSource::default(),
                 prior_pad: None,
@@ -899,8 +896,7 @@ impl Boot {
                 audio,
                 settings,
                 fullscreen_preference,
-                keymap,
-                pad_map,
+                bindings,
                 pad_history,
                 #[cfg(desktop)]
                 capture_prefix,
@@ -986,10 +982,7 @@ impl Session {
                 &mut self.rl,
                 crate::pause::PauseFrame {
                     settings: &self.settings,
-                    maps: crate::pause::Maps {
-                        keymap: &self.keymap,
-                        pad_map: &self.pad_map,
-                    },
+                    maps: crate::pause::Maps::of(&self.bindings),
                     menu_items: &menu_labels,
                 },
                 &controls,
@@ -1055,8 +1048,7 @@ impl Session {
             },
             input::SampleContext {
                 controls: &controls,
-                keymap: &self.keymap,
-                pad_map: &self.pad_map,
+                bindings: self.bindings.resolved(),
                 history: &self.pad_history,
                 prior_source: prior_state.last_source(),
                 prior_pad: prior_state.last_pad(),
@@ -1092,8 +1084,7 @@ impl Session {
             .borrow_mut()
             .update(&crate::players::PlayersFrame {
                 controls: &controls,
-                keymap: &self.keymap,
-                pad_map: &self.pad_map,
+                bindings: self.bindings.resolved(),
                 history: &self.pad_history,
                 overlay: &overlay_presses,
                 paused: capture_swallow,
@@ -1278,8 +1269,7 @@ impl Session {
             pause,
             font,
             settings,
-            keymap,
-            pad_map,
+            bindings,
             game,
             ..
         } = self;
@@ -1287,7 +1277,7 @@ impl Session {
         let mut d_rt = rl.begin_texture_mode(thread, rt);
         let frame = crate::pause::PauseFrame {
             settings,
-            maps: crate::pause::Maps { keymap, pad_map },
+            maps: crate::pause::Maps::of(bindings),
             menu_items: &menu_labels,
         };
         pause.draw(&mut d_rt, font, frame, family, hint, res);
@@ -1557,14 +1547,18 @@ impl Session {
                 Err(e) => crate::msg::err!("save clear failed: {e}"),
             },
             PauseAction::SetKeymap(km) => {
-                self.keymap = km;
-                if let Err(e) = crate::keymap::write(&self.game.link().game_id, &self.keymap) {
+                self.bindings.set_keymap(km);
+                if let Err(e) =
+                    crate::keymap::write(&self.game.link().game_id, self.bindings.keymap())
+                {
                     crate::msg::err!("keymap write failed: {e}");
                 }
             }
             PauseAction::SetGamepadMap(pm) => {
-                self.pad_map = pm;
-                if let Err(e) = crate::pad_map::write(&self.game.link().game_id, &self.pad_map) {
+                self.bindings.set_pad_map(pm);
+                if let Err(e) =
+                    crate::pad_map::write(&self.game.link().game_id, self.bindings.pad_map())
+                {
                     crate::msg::err!("pad_map write failed: {e}");
                 }
             }
@@ -3702,8 +3696,7 @@ mod tests {
                 .borrow_mut()
                 .update(&crate::players::PlayersFrame {
                     controls,
-                    keymap: &Default::default(),
-                    pad_map: &Default::default(),
+                    bindings: &Default::default(),
                     history: &Default::default(),
                     overlay: &Default::default(),
                     paused: false,

@@ -57,7 +57,7 @@ impl PauseMenu {
         // blocks when the game is wide enough (two blocks of seven at
         // the default 320x180); each block's three columns are as wide
         // as that block's widest entries.
-        let columns = binding_columns(maps.keymap, maps.pad_map, gamepad_family);
+        let columns = binding_columns(&maps.bindings, gamepad_family);
         let line_h = size;
         let rows_fit = rows_between(body_y, footer_y - 2.0, line_h);
         let block_widths = |rows: &[(&'static str, String, String)]| {

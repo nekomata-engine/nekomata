@@ -1,7 +1,8 @@
 //! Per-game keyboard remapping. Sits alongside `settings.json` (web:
 //! same localStorage shim). At most one keyboard override per
-//! `ACTION_*`; gamepad and axis bindings stay at `input::BINDINGS`
-//! defaults. Override "replaces" the keyboard portion (Pico-8 parity).
+//! `ACTION_*`, which replaces the action's default key (Pico-8 parity).
+//! These are the player's own choices, as saved; `crate::bindings` lays
+//! them over the defaults.
 
 use crate::game_id::GameId;
 use crate::input::ACTION_COUNT;
@@ -22,23 +23,6 @@ impl Default for Keymap {
         Self {
             overrides: [None; ACTION_COUNT],
         }
-    }
-}
-
-impl Keymap {
-    /// Override for `action` (1-based) if one is set.
-    pub fn override_for(&self, action: u32) -> Option<KeyboardKey> {
-        let i = action.checked_sub(1)? as usize;
-        self.overrides.get(i).copied().flatten()
-    }
-
-    /// True if `k` is bound as any action's override. Lets the input
-    /// layer suppress default keys whose physical key was remapped
-    /// elsewhere, so each key fires only its current owner.
-    pub fn is_used_as_override(&self, k: KeyboardKey) -> bool {
-        self.overrides
-            .iter()
-            .any(|slot| matches!(slot, Some(x) if *x == k))
     }
 }
 
@@ -148,10 +132,11 @@ fn write_blob(game_id: &GameId, body: &str) -> std::io::Result<()> {
     crate::save::kv_write(&format!("neko.keymap.{}", game_id.as_str()), body)
 }
 
-/// The keys the Key Config flow can capture, with their stable
+/// The keys the Key Config flow can capture and a game's `default_keys`
+/// can name, with their stable
 /// canonical labels (layout-independent). Reserved keys (Esc, Enter,
 /// Delete, F-keys, modifiers) are intentionally absent. Input sampling
-/// reads every key here so an override can name any of them.
+/// reads every key here so a binding can name any of them.
 pub const KEY_LABELS: &[(KeyboardKey, &str)] = &[
     // Letters
     (KeyboardKey::KEY_A, "A"),
@@ -271,26 +256,6 @@ mod tests {
     }
 
     #[test]
-    fn override_for_returns_set_key_and_none_otherwise() {
-        let mut k = Keymap::default();
-        k.overrides[0] = Some(KeyboardKey::KEY_W);
-        assert_eq!(k.override_for(1), Some(KeyboardKey::KEY_W));
-        assert_eq!(k.override_for(2), None);
-        // Unknown action ids return None rather than panic.
-        assert_eq!(k.override_for(0), None);
-        assert_eq!(k.override_for(99), None);
-    }
-
-    #[test]
-    fn is_used_as_override_finds_keys_in_any_slot() {
-        let mut k = Keymap::default();
-        assert!(!k.is_used_as_override(KeyboardKey::KEY_W));
-        k.overrides[3] = Some(KeyboardKey::KEY_W);
-        assert!(k.is_used_as_override(KeyboardKey::KEY_W));
-        assert!(!k.is_used_as_override(KeyboardKey::KEY_A));
-    }
-
-    #[test]
     fn supported_keys_round_trip_through_label() {
         let sample = [
             KeyboardKey::KEY_A,
@@ -387,7 +352,7 @@ mod tests {
             [KEY_H, KEY_L, KEY_K, KEY_J, KEY_U, KEY_I, KEY_O].map(Some)
         );
         for action in 8..=13 {
-            assert_eq!(k.override_for(action), None, "action {action}");
+            assert_eq!(k.overrides[action - 1], None, "action {action}");
         }
     }
 
@@ -407,8 +372,8 @@ mod tests {
         assert_eq!(json["overrides"]["L2"], "1");
         let back = parse(&json);
         assert_eq!(back, k);
-        for (action, key) in (1..=13u32).zip(keys) {
-            assert_eq!(back.override_for(action), Some(key), "action {action}");
+        for (action, key) in (1..=13).zip(keys) {
+            assert_eq!(back.overrides[action - 1], Some(key), "action {action}");
         }
     }
 

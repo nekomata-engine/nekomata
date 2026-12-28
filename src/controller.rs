@@ -1,20 +1,20 @@
 //! Binding resolution, split like touch: sampling reads raylib into a
 //! raw [`ControllerFrame`] (keys and pad buttons down, pressed and
 //! released, axis values and the controller family per pad), and
-//! [`resolve`] turns that frame, the keymap and the pad map into the
+//! [`resolve`] turns that frame and the [`Bindings`] into the
 //! [`ResolvedInput`] for one frame. Sampling knows nothing about
 //! bindings; resolution never touches raylib, so tests feed it frames
 //! built by hand. Last frame's sticks and triggers, which the edges and
 //! the trigger rule compare against, live in an [`AnalogHistory`] rolled
 //! forward from the same frame.
 
+use crate::bindings::Bindings;
 use crate::input::{
     ACTION_DOWN, ACTION_L2, ACTION_LEFT, ACTION_R2, ACTION_RIGHT, ACTION_UP, BINDINGS, Binding,
     GamepadFamily, InputSource, KEY_TABLE, MAX_GAMEPADS, STICK_DEADZONE, TRIGGER_AXES,
-    TRIGGER_BUTTONS, action_bit, effective_face_buttons, polled_gamepad_slots,
+    TRIGGER_BUTTONS, action_bit, polled_gamepad_slots,
 };
-use crate::keymap::{KEY_LABELS, Keymap};
-use crate::pad_map::PadMap;
+use crate::keymap::KEY_LABELS;
 use sola_raylib::prelude::*;
 
 /// A set of keyboard keys, by raylib key code. Codes run below 384.
@@ -133,8 +133,8 @@ impl Default for ControllerFrame {
 }
 
 impl ControllerFrame {
-    /// Reads raylib into a frame: every key in `KEY_TABLE` and the
-    /// keymap's capture set, and every button and axis of every slot.
+    /// Reads raylib into a frame: every key in `KEY_TABLE` and every
+    /// one a player can bind, and every button and axis of every slot.
     pub fn sample(rl: &RaylibHandle) -> Self {
         let mut frame = Self {
             focused: rl.is_window_focused(),
@@ -412,43 +412,31 @@ pub(crate) fn axis_past(v: f32, sign: i8) -> bool {
 /// frame's stick readings for the stick edges.
 pub fn resolve(
     frame: &ControllerFrame,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     prev: &AnalogHistory,
 ) -> ResolvedInput {
     frame
         .polled_pads()
-        .map(|(slot, _)| resolve_pad(frame, pad_map, prev, slot))
-        .fold(resolve_keys(frame, keymap), ResolvedInput::union)
+        .map(|(slot, _)| resolve_pad(frame, bindings, prev, slot))
+        .fold(resolve_keys(frame, bindings), ResolvedInput::union)
 }
 
-/// The actions the keyboard fires. An override replaces the action's
-/// default key (Pico-8 "replace" semantics, applied independently to
-/// keyboard and gamepad); a default key claimed as another action's
-/// override is suppressed so it only fires its current owner.
-pub fn resolve_keys(frame: &ControllerFrame, keymap: &Keymap) -> ResolvedInput {
-    ResolvedInput::from_bindings(|action, b, edge| {
-        let keys = edge.keys(frame);
-        match keymap.override_for(action) {
-            Some(k) => keys.contains(k),
-            None => b
-                .keys
-                .iter()
-                .any(|k| !keymap.is_used_as_override(*k) && keys.contains(*k)),
-        }
+/// The actions the keyboard fires.
+pub fn resolve_keys(frame: &ControllerFrame, bindings: &Bindings) -> ResolvedInput {
+    ResolvedInput::from_bindings(|action, _, edge| {
+        bindings
+            .key(action)
+            .is_some_and(|k| edge.keys(frame).contains(k))
     })
 }
 
 /// The actions the pad at `slot` fires; none when it isn't polled this
-/// frame. Overrides work as in [`resolve_keys`]. Face buttons use the
-/// pad's own family, so a Switch Pro at slot 2 fires BTN1 from its A
-/// button even with an Xbox pad in slot 0. A pad-map override stops the
-/// Nintendo south/east swap: the player picked a physical button and that
-/// is what fires. Overrides only move buttons: the left stick always
-/// fires the directions.
+/// frame. Buttons follow the pad's own family, so a Switch Pro at slot 2
+/// fires BTN1 from its A button even with an Xbox pad in slot 0. Bindings
+/// only move buttons: the left stick always fires the directions.
 pub fn resolve_pad(
     frame: &ControllerFrame,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     prev: &AnalogHistory,
     slot: i32,
 ) -> ResolvedInput {
@@ -456,16 +444,9 @@ pub fn resolve_pad(
         return ResolvedInput::default();
     };
     ResolvedInput::from_bindings(|action, b, edge| {
-        let button = |btn| pad_button_fires(pad, slot, prev, btn, edge);
-        let button_fires = match pad_map.override_for(action) {
-            Some(btn) => button(btn),
-            None => effective_face_buttons(action, pad.family.unwrap_or_default())
-                .iter()
-                .any(|btn| !pad_map.is_used_as_override(*btn) && button(*btn)),
-        };
-        // An override moves the action's button; the left stick keeps
-        // firing the directions either way.
-        button_fires
+        bindings
+            .button(action, pad.family.unwrap_or_default())
+            .is_some_and(|btn| pad_button_fires(pad, slot, prev, btn, edge))
             || b.axes.iter().any(|(axis, sign)| {
                 edge.axis(
                     axis_past(pad.axis(*axis), *sign),
@@ -591,13 +572,13 @@ fn left_or_right<T: Copy>([left, right]: [T; 2], n: f64) -> Option<T> {
 /// ([`arrow_stick`]).
 pub fn resolve_analog(
     frame: &ControllerFrame,
-    keymap: &Keymap,
+    bindings: &Bindings,
     prev: &AnalogHistory,
     source: InputSource,
     pad: Option<i32>,
     actions_down: u32,
 ) -> Analog {
-    if let Some(fallback) = action_analog(source, actions_down, arrow_stick(frame, keymap)) {
+    if let Some(fallback) = action_analog(source, actions_down, arrow_stick(frame, bindings)) {
         return fallback;
     }
     pad.map_or_else(Analog::default, |slot| pad_analog(frame, prev, slot))
@@ -666,8 +647,8 @@ pub fn direction_stick(actions_down: u32) -> Stick {
 
 /// The arrow keys, left, right, up, down. They fire no action: on
 /// keyboard they are stick 2 ([`arrow_stick`]), and they navigate the
-/// pause menu. Not remappable, but bindable: an arrow the keymap binds
-/// to an action is that action's key only.
+/// pause menu. Not remappable, but bindable: an arrow bound to an action
+/// is that action's key only.
 pub const ARROW_KEYS: [KeyboardKey; 4] = [
     KeyboardKey::KEY_LEFT,
     KeyboardKey::KEY_RIGHT,
@@ -676,15 +657,15 @@ pub const ARROW_KEYS: [KeyboardKey; 4] = [
 ];
 
 /// Which [`ARROW_KEYS`] are in `keys` and not bound to an action by
-/// `keymap`, in `ARROW_KEYS` order.
-pub fn free_arrows(keys: &KeySet, keymap: &Keymap) -> [bool; 4] {
-    ARROW_KEYS.map(|k| keys.contains(k) && !keymap.is_used_as_override(k))
+/// `bindings`, in `ARROW_KEYS` order.
+pub fn free_arrows(keys: &KeySet, bindings: &Bindings) -> [bool; 4] {
+    ARROW_KEYS.map(|k| keys.contains(k) && !bindings.binds_key(k))
 }
 
 /// Stick 2 on keyboard: the held arrow keys as `±1`, a diagonal
 /// normalised to length 1. An arrow bound to an action doesn't count.
-pub fn arrow_stick(frame: &ControllerFrame, keymap: &Keymap) -> Stick {
-    digital_stick(free_arrows(&frame.keys_down, keymap))
+pub fn arrow_stick(frame: &ControllerFrame, bindings: &Bindings) -> Stick {
+    digital_stick(free_arrows(&frame.keys_down, bindings))
 }
 
 /// Four held directions (left, right, up, down) as a stick: `±1` per
@@ -716,8 +697,7 @@ fn digital_stick([left, right, up, down]: [bool; 4]) -> Stick {
 /// [`resolve`] reads, so `L2`/`R2` count as held exactly when they fire.
 pub fn detect_source(
     frame: &ControllerFrame,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     prev: &AnalogHistory,
     prior: InputSource,
 ) -> (InputSource, Option<i32>) {
@@ -727,15 +707,9 @@ pub fn detect_source(
             // Buttons read through the same trigger rule as `resolve`,
             // so a trigger pull that fires no action can't flip the
             // source.
-            let held_btn = |btn| pad_button_fires(pad, slot, prev, btn, Edge::Down);
-            let button_held = match pad_map.override_for(action) {
-                Some(btn) => held_btn(btn),
-                None => b
-                    .buttons
-                    .iter()
-                    .any(|btn| !pad_map.is_used_as_override(*btn) && held_btn(*btn)),
-            };
-            let held = button_held
+            let held = bindings
+                .button(action, pad.family.unwrap_or_default())
+                .is_some_and(|btn| pad_button_fires(pad, slot, prev, btn, Edge::Down))
                 || b.axes
                     .iter()
                     .any(|(axis, sign)| axis_past(pad.axis(*axis), *sign));
@@ -744,21 +718,11 @@ pub fn detect_source(
             }
         }
     }
-    for (i, b) in BINDINGS.iter().enumerate() {
-        let action = (i + 1) as u32;
-        let held = match keymap.override_for(action) {
-            Some(k) => frame.keys_down.contains(k),
-            None => b
-                .keys
-                .iter()
-                .any(|k| !keymap.is_used_as_override(*k) && frame.keys_down.contains(*k)),
-        };
-        if held {
-            return (InputSource::Keyboard, None);
-        }
+    if resolve_keys(frame, bindings).actions_down != 0 {
+        return (InputSource::Keyboard, None);
     }
     // The arrows are stick 2 on keyboard, so aiming with them counts.
-    if free_arrows(&frame.keys_down, keymap).contains(&true) {
+    if free_arrows(&frame.keys_down, bindings).contains(&true) {
         return (InputSource::Keyboard, None);
     }
     (prior, None)
@@ -767,10 +731,13 @@ pub fn detect_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::{DefaultBindings, per_action};
     use crate::input::{
         ACTION_BTN1, ACTION_BTN2, ACTION_BTN3, ACTION_BTN4, ACTION_DOWN, ACTION_L1, ACTION_L2,
         ACTION_LEFT, ACTION_R1, ACTION_R2, ACTION_RIGHT, ACTION_SELECT, ACTION_UP, action_bit,
     };
+    use crate::keymap::Keymap;
+    use crate::pad_map::PadMap;
     use GamepadAxis::*;
     use GamepadButton::*;
     use KeyboardKey::*;
@@ -810,7 +777,11 @@ mod tests {
     }
 
     fn with_maps(f: &ControllerFrame, keymap: &Keymap, pad_map: &PadMap) -> ResolvedInput {
-        resolve(f, keymap, pad_map, &AnalogHistory::new())
+        resolve(
+            f,
+            &Bindings::remapped(keymap, pad_map),
+            &AnalogHistory::new(),
+        )
     }
 
     fn down(f: &ControllerFrame) -> u32 {
@@ -825,7 +796,7 @@ mod tests {
     ) -> [Stick; 2] {
         resolve_analog(
             f,
-            &Keymap::default(),
+            &Bindings::default(),
             &AnalogHistory::new(),
             source,
             pad,
@@ -841,7 +812,7 @@ mod tests {
         pad: Option<i32>,
         held: u32,
     ) -> [f32; 2] {
-        resolve_analog(f, &Keymap::default(), prev, source, pad, held).triggers
+        resolve_analog(f, &Bindings::default(), prev, source, pad, held).triggers
     }
 
     #[test]
@@ -913,20 +884,19 @@ mod tests {
 
     #[test]
     fn left_stick_edges_compare_against_last_frame() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let mut f = pad(GamepadFamily::Xbox);
         f.pads[0].axes[GAMEPAD_AXIS_LEFT_X as usize] = 0.8;
-        let from_center = resolve(&f, &km, &pm, &AnalogHistory::with_left_stick(0, 0.0, 0.0));
+        let from_center = resolve(&f, &bindings, &AnalogHistory::with_left_stick(0, 0.0, 0.0));
         assert_eq!(from_center.actions_pressed, bits(&[ACTION_RIGHT]));
-        let still_held = resolve(&f, &km, &pm, &AnalogHistory::with_left_stick(0, 0.9, 0.0));
+        let still_held = resolve(&f, &bindings, &AnalogHistory::with_left_stick(0, 0.9, 0.0));
         assert_eq!(still_held.actions_pressed, 0);
         assert_eq!(still_held.actions_down, bits(&[ACTION_RIGHT]));
 
         let centered = pad(GamepadFamily::Xbox);
         let let_go = resolve(
             &centered,
-            &km,
-            &pm,
+            &bindings,
             &AnalogHistory::with_left_stick(0, 0.0, -0.9),
         );
         assert_eq!(let_go.actions_released, bits(&[ACTION_UP]));
@@ -1121,8 +1091,7 @@ mod tests {
         assert_eq!(
             detect_source(
                 &f,
-                &km,
-                &pad_map,
+                &Bindings::remapped(&km, &pad_map),
                 &AnalogHistory::new(),
                 InputSource::Keyboard
             ),
@@ -1170,20 +1139,19 @@ mod tests {
 
     #[test]
     fn detect_source_prefers_the_gamepad_and_names_its_slot() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let mut f = ControllerFrame::default();
         f.pads[2] = plugged(GamepadFamily::PlayStation);
         let mut f = hold(f, 2, &[GAMEPAD_BUTTON_RIGHT_FACE_DOWN]);
         f.keys_down.insert(KEY_J);
         assert_eq!(
-            detect_source(&f, &km, &pm, &AnalogHistory::new(), InputSource::Keyboard),
+            detect_source(&f, &bindings, &AnalogHistory::new(), InputSource::Keyboard),
             (InputSource::Gamepad, Some(2))
         );
         assert_eq!(
             detect_source(
                 &keys(&[KEY_J]),
-                &km,
-                &pm,
+                &bindings,
                 &AnalogHistory::new(),
                 InputSource::Gamepad
             ),
@@ -1192,12 +1160,34 @@ mod tests {
     }
 
     #[test]
+    fn a_remapped_nintendo_pad_is_the_source_when_its_button_fires() {
+        let mut pad_map = PadMap::default();
+        pad_map.overrides[ACTION_BTN1 as usize - 1] = Some(GAMEPAD_BUTTON_RIGHT_FACE_UP);
+        let bindings = Bindings::remapped(&Keymap::default(), &pad_map);
+        // BTN2 is on south there, though its button elsewhere is east.
+        let f = hold(
+            pad(GamepadFamily::Nintendo),
+            0,
+            &[GAMEPAD_BUTTON_RIGHT_FACE_DOWN],
+        );
+        let none = AnalogHistory::new();
+        assert_eq!(
+            resolve(&f, &bindings, &none).actions_down,
+            bits(&[ACTION_BTN2])
+        );
+        assert_eq!(
+            detect_source(&f, &bindings, &none, InputSource::Keyboard),
+            (InputSource::Gamepad, Some(0))
+        );
+    }
+
+    #[test]
     fn an_arrow_key_switches_the_source_to_the_keyboard() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let none = AnalogHistory::new();
         for k in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN] {
             assert_eq!(
-                detect_source(&keys(&[k]), &km, &pm, &none, InputSource::Gamepad),
+                detect_source(&keys(&[k]), &bindings, &none, InputSource::Gamepad),
                 (InputSource::Keyboard, None),
                 "{k:?}"
             );
@@ -1206,17 +1196,17 @@ mod tests {
 
     #[test]
     fn detect_source_keeps_the_prior_source_for_unbound_input() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let f = keys(&[KEY_ESCAPE, KEY_F1]);
         assert_eq!(
-            detect_source(&f, &km, &pm, &AnalogHistory::new(), InputSource::Gamepad),
+            detect_source(&f, &bindings, &AnalogHistory::new(), InputSource::Gamepad),
             (InputSource::Gamepad, None)
         );
     }
 
     #[test]
     fn a_trigger_flips_the_source_exactly_when_it_fires_its_action() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let live = AnalogHistory::with_triggers(0, [0.0; 2]);
         let fresh = AnalogHistory::new();
         // (left pull, button held, history, fires L2)
@@ -1240,7 +1230,7 @@ mod tests {
             if button {
                 f = hold(f, 0, &[GAMEPAD_BUTTON_LEFT_TRIGGER_2]);
             }
-            let resolved = resolve(&f, &km, &pm, prev);
+            let resolved = resolve(&f, &bindings, prev);
             assert_eq!(resolved.down(ACTION_L2), fires, "{pull} {button}");
             let expected = if fires {
                 (InputSource::Gamepad, Some(0))
@@ -1248,7 +1238,7 @@ mod tests {
                 (InputSource::Keyboard, None)
             };
             assert_eq!(
-                detect_source(&f, &km, &pm, prev, InputSource::Keyboard),
+                detect_source(&f, &bindings, prev, InputSource::Keyboard),
                 expected,
                 "{pull} {button}"
             );
@@ -1398,7 +1388,7 @@ mod tests {
         assert_eq!(held, bits(&[ACTION_BTN1]));
         let analog = resolve_analog(
             &f,
-            &keymap,
+            &Bindings::remapped(&keymap, &PadMap::default()),
             &AnalogHistory::new(),
             InputSource::Keyboard,
             None,
@@ -1463,7 +1453,7 @@ mod tests {
     /// analog pad's are after its first frame at rest.
     fn resolve_live(f: &ControllerFrame, prev: [f32; 2]) -> ResolvedInput {
         let tracker = AnalogHistory::with_triggers(0, prev);
-        resolve(f, &Keymap::default(), &PadMap::default(), &tracker)
+        resolve(f, &Bindings::default(), &tracker)
     }
 
     #[test]
@@ -1529,10 +1519,7 @@ mod tests {
         let f = pad(GamepadFamily::Xbox);
         let fresh = AnalogHistory::new();
         assert_eq!(pad_triggers(&f, &fresh), [0.0, 0.0]);
-        assert_eq!(
-            resolve(&f, &Keymap::default(), &PadMap::default(), &fresh).actions_down,
-            0
-        );
+        assert_eq!(resolve(&f, &Bindings::default(), &fresh).actions_down, 0);
         let f = hold(f, 0, &[GAMEPAD_BUTTON_LEFT_TRIGGER_2]);
         assert_eq!(pad_triggers(&f, &fresh), [1.0, 0.0]);
         assert_eq!(down(&f), bits(&[ACTION_L2]));
@@ -1567,14 +1554,14 @@ mod tests {
 
     #[test]
     fn recorded_history_carries_sticks_and_triggers_into_the_next_frame() {
-        let (km, pm) = (Keymap::default(), PadMap::default());
+        let bindings = Bindings::default();
         let mut f = triggers_pulled(0.0, 0.8);
         f.pads[0].axes[GAMEPAD_AXIS_LEFT_X as usize] = -0.9;
         let mut history = AnalogHistory::new();
-        let first = resolve(&f, &km, &pm, &history);
+        let first = resolve(&f, &bindings, &history);
         assert_eq!(first.actions_pressed, bits(&[ACTION_LEFT, ACTION_R2]));
         history.record(&f);
-        let held = resolve(&f, &km, &pm, &history);
+        let held = resolve(&f, &bindings, &history);
         assert_eq!(held.actions_pressed, 0, "no fresh press while held");
         assert_eq!(held.actions_down, bits(&[ACTION_LEFT, ACTION_R2]));
         // The left trigger rested at -1, so it is live: a later exact
@@ -1600,5 +1587,53 @@ mod tests {
         assert_eq!(f.active_family(), GamepadFamily::PlayStation);
         assert_eq!(f.pad_family(0), GamepadFamily::Nintendo);
         assert_eq!(f.pad_family(3), GamepadFamily::Xbox);
+    }
+
+    /// The bindings of a game with these defaults and a player who
+    /// remapped nothing.
+    fn game_bindings(keys: &[(u32, KeyboardKey)], buttons: &[(u32, GamepadButton)]) -> Bindings {
+        let game = DefaultBindings {
+            keys: per_action(keys),
+            buttons: per_action(buttons),
+        };
+        Bindings::resolve(&game, &Keymap::default(), &PadMap::default())
+    }
+
+    #[test]
+    fn an_arrow_in_the_games_defaults_fires_its_action_and_not_stick_two() {
+        let bindings = game_bindings(&[(ACTION_BTN1, KEY_LEFT)], &[]);
+        let f = keys(&[KEY_LEFT, KEY_UP]);
+        assert_eq!(
+            resolve_keys(&f, &bindings).actions_down,
+            bits(&[ACTION_BTN1])
+        );
+        assert_eq!(arrow_stick(&f, &bindings), (0.0, -1.0), "only Up aims");
+        assert_eq!(
+            free_arrows(&f.keys_down, &bindings),
+            [false, false, true, false],
+            "nor does it move through the pause menu"
+        );
+    }
+
+    /// Each case holds one button of a Nintendo gamepad: it flips the
+    /// source exactly when it fires an action.
+    #[test]
+    fn a_nintendo_pad_with_game_defaults_is_the_source_when_it_fires() {
+        let bindings = game_bindings(&[], &[(ACTION_BTN1, GAMEPAD_BUTTON_RIGHT_FACE_UP)]);
+        for (held, action) in [
+            (GAMEPAD_BUTTON_RIGHT_FACE_UP, Some(ACTION_BTN1)),
+            (GAMEPAD_BUTTON_RIGHT_FACE_DOWN, Some(ACTION_BTN2)),
+            (GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, None),
+        ] {
+            let f = hold(pad(GamepadFamily::Nintendo), 0, &[held]);
+            let none = AnalogHistory::new();
+            assert_eq!(
+                resolve(&f, &bindings, &none).actions_down,
+                action.map_or(0, action_bit),
+                "{held:?}"
+            );
+            let source = detect_source(&f, &bindings, &none, InputSource::Keyboard).0;
+            assert_eq!(source == InputSource::Gamepad, action.is_some(), "{held:?}");
+        }
     }
 }

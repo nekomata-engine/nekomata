@@ -705,6 +705,7 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
         network,
         touch_buttons,
         touch_stick,
+        default_bindings,
         max_fps,
         android_version_code,
         android_version_name,
@@ -739,6 +740,14 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
         ("network", *network != fresh.network),
         ("touch_buttons", *touch_buttons != fresh.touch_buttons),
         ("touch_stick", *touch_stick != fresh.touch_stick),
+        (
+            "default_keys",
+            default_bindings.keys != fresh.default_bindings.keys,
+        ),
+        (
+            "default_pad",
+            default_bindings.buttons != fresh.default_bindings.buttons,
+        ),
         ("max_fps", *max_fps != fresh.max_fps),
         (
             "android_version_code",
@@ -2407,8 +2416,7 @@ mod tests {
                 .borrow_mut()
                 .update(&crate::players::PlayersFrame {
                     controls: &controls,
-                    keymap: &Default::default(),
-                    pad_map: &Default::default(),
+                    bindings: &Default::default(),
                     history: &Default::default(),
                     overlay: &Default::default(),
                     paused: false,
@@ -2785,6 +2793,18 @@ mod tests {
             assert_eq!(
                 reset_warnings("", "network = true"),
                 vec!["reset: _config changes apply on restart: network"]
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_names_changed_default_bindings() {
+            assert_eq!(
+                reset_warnings(
+                    r#"default_keys = { BTN1 = "I" }"#,
+                    r#"default_keys = { BTN1 = "Z" }, default_pad = { L2 = "R2", R2 = "L2" }"#,
+                ),
+                vec!["reset: _config changes apply on restart: default_keys, default_pad"]
             );
         }
 

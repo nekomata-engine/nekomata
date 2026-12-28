@@ -137,6 +137,13 @@ broken, fix it for the site in `build.mjs` or add it to `SKIP` in
 A PR that touches the site has to pass these tests to be merged, and the site
 is only published when they pass.
 
+## Tests of the leaderboard library
+
+`npm test` also tests `community/libraries/leaderboard/`, with `nekomata check`
+on the latest release. The tests are Lua, in `test/leaderboard/`, and answer the
+library in the server's place. `test/leaderboard-demo/` plays its demo by pressing
+the buttons.
+
 ## Publishing
 
 GitHub serves that address from the repository `nekomata-engine.github.io`,

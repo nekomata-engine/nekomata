@@ -251,6 +251,11 @@ details, no specs.
   connection; **live reload** and every kind of pause leave them open.
   _Avoid_: socket, websocket (WebSocket names the protocol, not the
   thing a game holds).
+- **Run recording** (ADR 0044) — how one run of a game was played: what it
+  takes to play it again and get the same score. Only the game that made
+  it can read it. Called a recording for short where no **sample** is near.
+- **Replay** (ADR 0044) — playing a **run recording** again without a window,
+  to see that it leads to the posted score.
 
 ## Export
 

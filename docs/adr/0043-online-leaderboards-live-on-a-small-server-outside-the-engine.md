@@ -58,8 +58,8 @@ Policy. Every other address stays blocked.
   website still works.
 - The server's address ships in every copy of a game. If it changes, old copies
   lose the online list.
-- A modified game can still send a believable fake score, unless the game has its
-  scores replayed (ADR 0044).
+- A modified game can still send a believable fake score. For a game that opts
+  in, a daily job finds the ones in the top 10 (ADR 0044).
 - Any game on the website can reach the server, a shared link's code included.
   The server refuses game ids it doesn't list and limits how often anyone sends.
 - Going past the free plan's daily limits stops the online list until they reset.

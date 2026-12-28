@@ -42,7 +42,8 @@ that only reports. After about two weeks the maintainer switches it to deleting.
 never blocks a player, since a replay can also differ through a mistake in the game.
 
 **The game's code runs in a sandbox** without a network, the maintainer's key or the
-rest of the machine's files: a recording comes from a stranger.
+rest of the machine's files: a recording comes from a stranger. The steps before and
+after it, in the same GitHub job, get the key.
 
 ## Considered options
 
@@ -51,6 +52,9 @@ rest of the machine's files: a recording comes from a stranger.
   runs without a page, and likely the paid plan.
 - **Replaying by hand**: nothing to build beyond the recordings, but fakes stay until
   the maintainer finds the time.
+- **A GitHub job of its own for the replays**: no key on that machine at all. But one
+  job can only hand the recordings to another as a file that anyone can download from a
+  public repository, and a stolen recording can be posted as one's own.
 - **Replaying every score**: more work each day for entries that few players see.
 
 ## Consequences

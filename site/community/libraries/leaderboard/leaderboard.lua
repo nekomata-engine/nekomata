@@ -49,6 +49,11 @@
 --
 --    A game with waves adds `start_wave` and `wave`, the one reached.
 --
+--    The server can also check scores, by playing a recording of the run again.
+--    For that, add `version`, your game's own, to the setup, and to each run a
+--    `recording`: text that your replay script can read. The server's README
+--    says what your game needs: "Check scores by replaying them".
+--
 -- 5. Call `want_list` in each frame that shows the top 10, and draw
 --    `State.board.list`. The fields you can read are described at `Board`.
 --
@@ -60,6 +65,7 @@ local Leaderboard = {}
 ---@field server string the server's address, without the game id
 ---@field game_id string
 ---@field rules integer the rules version, from 1 up
+---@field version? string the game's own version, which goes with each recording
 ---@field connect? fun(url: string): Nekomata.Connection `net.connect` without it
 
 ---@class Leaderboard.Board what the library knows. Read it, and change it only through the functions.
@@ -90,6 +96,8 @@ local Leaderboard = {}
 ---@field seconds number how long it took
 ---@field start_wave? integer 1 without it
 ---@field wave? integer the wave reached, 1 without it
+---@field recording? string how the run was played, for a game whose scores are checked with replays
+---@field version? string of the game that made the recording, set by the library
 ---@field rules? integer set by the library
 
 ---@class Leaderboard.List
@@ -140,13 +148,22 @@ local function whole(value, least)
   return value >= least and value <= MAX_WHOLE and math.floor(value) or nil
 end
 
+local function is_text(value)
+  return type(value) == "string" and value ~= ""
+end
+
 local function read_run(raw)
   raw = table_or_empty(raw)
   local score, seconds = whole(raw.score, 1), raw.seconds
   local start_wave, wave = whole(raw.start_wave or 1, 1), whole(raw.wave or 1, 1)
   if not (score and start_wave and wave and wave >= start_wave) then return nil end
   if type(seconds) ~= "number" or not (seconds >= 0 and seconds < math.huge) then return nil end
-  return { score = score, seconds = seconds, start_wave = start_wave, wave = wave, rules = raw.rules }
+  local run = { score = score, seconds = seconds, start_wave = start_wave, wave = wave, rules = raw.rules }
+  if raw.recording ~= nil then
+    if not (is_text(raw.recording) and is_text(raw.version)) then return nil end
+    run.recording, run.version = raw.recording, raw.version
+  end
+  return run
 end
 
 local function read_place(raw)
@@ -282,6 +299,7 @@ local function next_message(board)
       return {
         type = "post", player = player.id, letters = player.letters, score = unsent.score,
         start_wave = unsent.start_wave, wave = unsent.wave, seconds = unsent.seconds,
+        recording = unsent.recording, version = unsent.version,
       }
     end
     if player.waiting == "letters" then
@@ -379,6 +397,7 @@ function Leaderboard.setup(given)
   assert(type(given.server) == "string", "setup needs `server`, the server's address")
   assert(type(given.game_id) == "string", "setup needs `game_id`, as in _config")
   assert(whole(given.rules, 1), "setup needs `rules`, a whole number from 1 up")
+  assert(given.version == nil or is_text(given.version), "`version` must be text, such as \"1.0.0\"")
   assert(not given.connect or type(given.connect) == "function", "`connect` must be a function")
   settings = given
 end
@@ -444,11 +463,13 @@ end
 ---@param run Leaderboard.Run
 function Leaderboard.post(board, run)
   assert(type(run.score) == "number" and type(run.seconds) == "number", "a run needs `score` and `seconds`")
+  assert(run.recording == nil or is_text(run.recording), "a `recording` must be text")
+  assert(run.recording == nil or settings.version, "a run with a `recording` needs `version` in the setup")
   board.posted = nil
   if run.score < 1 then return end
   local kept = read_run({
     score = math.floor(run.score), seconds = run.seconds, start_wave = run.start_wave, wave = run.wave,
-    rules = settings.rules,
+    rules = settings.rules, recording = run.recording, version = settings.version,
   })
   assert(kept, "a run needs a `score` and `seconds` that can be right, and a `wave` from `start_wave` up")
   drop_old_rules(board)

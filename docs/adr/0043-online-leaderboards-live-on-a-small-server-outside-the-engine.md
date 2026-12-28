@@ -4,7 +4,8 @@ Date: 2026-12-27
 
 ## Status
 
-Accepted. Extends ADR 0039.
+Accepted. Extends ADR 0039. Extended by ADR 0044: a daily job replays the best
+scores of the games that ask for it.
 
 ## Context
 
@@ -47,7 +48,7 @@ Policy. Every other address stays blocked.
   backups to look after.
 - **Replaying a recorded run on the server**: the strongest check of a score, but
   the server would have to run the game, and a replay may differ between
-  platforms. Put off to #560.
+  platforms. Put off to #560, which became ADR 0044.
 - **Leaving the website's games offline**: no change to its policy, but the
   website is where a game can be played without installing it.
 
@@ -57,7 +58,8 @@ Policy. Every other address stays blocked.
   website still works.
 - The server's address ships in every copy of a game. If it changes, old copies
   lose the online list.
-- A modified game can still send a believable fake score.
+- A modified game can still send a believable fake score, unless the game has its
+  scores replayed (ADR 0044).
 - Any game on the website can reach the server, a shared link's code included.
   The server refuses game ids it doesn't list and limits how often anyone sends.
 - Going past the free plan's daily limits stops the online list until they reset.

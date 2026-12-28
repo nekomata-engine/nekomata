@@ -48,6 +48,35 @@ tests["a run tells the waves it went through, and loses the fraction of its scor
   for field, value in pairs(wanted) do Expect.equal(game:asked()[field], value, field) end
 end
 
+tests["a recording goes with its run, and tells the version of the game that made it"] = function()
+  local game = StandIn.game(StandIn.posting(), { version = "1.2.0" })
+  Leaderboard.post(game.board, { score = 650, seconds = 60, recording = "7:12-3-9" })
+  game:open()
+  Expect.equal(game:asked().recording, "7:12-3-9")
+  Expect.equal(game:asked().version, "1.2.0")
+end
+
+tests["a game without recordings sends neither a recording nor a version"] = function()
+  local game = StandIn.game(StandIn.posting(), { version = "1.2.0" })
+  Leaderboard.post(game.board, { score = 650, seconds = 60 })
+  game:open()
+  Expect.equal(game:asked().score, "650")
+  Expect.equal(game:asked().recording, nil, "the recording")
+  Expect.equal(game:asked().version, nil, "the version")
+end
+
+tests["a recording that isn't text, or a version that isn't, is an error"] = function()
+  local game = StandIn.game(StandIn.posting(), { version = "1.2.0" })
+  ---@type any[]
+  local wrong = { 5, {}, "" }
+  for _, recording in ipairs(wrong) do
+    Expect.equal(pcall(Leaderboard.post, game.board, { score = 3, seconds = 3, recording = recording }), false, "a run")
+  end
+  Expect.equal(pcall(StandIn.game, nil, { version = 2 }), false, "the setup")
+  game = StandIn.game(StandIn.posting())
+  Expect.equal(pcall(Leaderboard.post, game.board, { score = 3, seconds = 3, recording = "7" }), false, "without a version")
+end
+
 tests["a run without points isn't posted, and one that can't be right is an error"] = function()
   local game = StandIn.game(StandIn.posting())
   Leaderboard.post(game.board, { score = 0, seconds = 60 })
@@ -123,7 +152,7 @@ tests["something new doesn't wait for the pause after a failure"] = function()
 end
 
 tests["a run refused for good isn't sent again"] = function()
-  for _, reason in ipairs({ "malformed", "too-long", "rules", "player", "score", "wave", "seconds", "too-high", "too-fast", "blocked", "something-new" }) do
+  for _, reason in ipairs({ "malformed", "too-long", "rules", "player", "score", "wave", "seconds", "too-high", "too-fast", "blocked", "recording", "version", "something-new" }) do
     local game = StandIn.game(StandIn.posting())
     Leaderboard.post(game.board, { score = 650, seconds = 60 })
     game:open()

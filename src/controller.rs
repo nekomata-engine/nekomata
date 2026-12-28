@@ -708,7 +708,7 @@ pub fn detect_source(
             // so a trigger pull that fires no action can't flip the
             // source.
             let held = bindings
-                .button(action, GamepadFamily::Xbox)
+                .button(action, pad.family.unwrap_or_default())
                 .is_some_and(|btn| pad_button_fires(pad, slot, prev, btn, Edge::Down))
                 || b.axes
                     .iter()
@@ -1155,6 +1155,28 @@ mod tests {
                 InputSource::Gamepad
             ),
             (InputSource::Keyboard, None)
+        );
+    }
+
+    #[test]
+    fn a_remapped_nintendo_pad_is_the_source_when_its_button_fires() {
+        let mut pad_map = PadMap::default();
+        pad_map.overrides[ACTION_BTN1 as usize - 1] = Some(GAMEPAD_BUTTON_RIGHT_FACE_UP);
+        let bindings = Bindings::resolve(&Keymap::default(), &pad_map);
+        // BTN2 is on south there, though its button elsewhere is east.
+        let f = hold(
+            pad(GamepadFamily::Nintendo),
+            0,
+            &[GAMEPAD_BUTTON_RIGHT_FACE_DOWN],
+        );
+        let none = AnalogHistory::new();
+        assert_eq!(
+            resolve(&f, &bindings, &none).actions_down,
+            bits(&[ACTION_BTN2])
+        );
+        assert_eq!(
+            detect_source(&f, &bindings, &none, InputSource::Keyboard),
+            (InputSource::Gamepad, Some(0))
         );
     }
 

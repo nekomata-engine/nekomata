@@ -6,8 +6,9 @@
 """The factory words, spoken words for the speech model (ADR 0022).
 
 Each word of WORDS is spoken by two voices of the Kokoro-82M text-to-speech
-model, trimmed of its silence, and encoded with `nekomata word`. Name words
-(`ready`, `game_over`) to make only those; with none, it makes them all.
+model, trimmed of its silence, and encoded with `nekomata word`; a word of
+CLEAN_S has the hum under its s taken out first. Name words (`ready`,
+`game_over`) to make only those; with none, it makes them all.
 Listen to a word after changing it: a program can't tell whether it's clear.
 
 Needs uv, which fetches kokoro-onnx, and cargo to build the engine. The
@@ -103,6 +104,13 @@ WORDS = {
     "us": (("Us!", 1.0), ("Us!", 1.0)),
 }
 
+# Words whose closing s needs `clean_s`, per voice: how much of the hiss above
+# 4 kHz to fold down, and the gain of the s. Kokoro hums under some, and the
+# speech model then voices the s: "us" came out as "asse".
+CLEAN_S = {
+    "us": ((1.0, 1.5), (1.5, 2.5)),
+}
+
 TRIM = 0.01  # quieter than this share of the peak is silence at an end
 LEAD, TAIL = 0.02, 0.04  # seconds kept around the word
 
@@ -129,6 +137,42 @@ def trim(samples, rate):
     return samples[start : loud[-1] + int(TAIL * rate)] / level.max() * 0.9
 
 
+def band(samples, rate, low, high):
+    """What `samples` holds between `low` and `high` Hz, with soft edges."""
+    spectrum = np.fft.rfft(samples)
+    hz = np.fft.rfftfreq(len(samples), 1 / rate)
+    keep = 1 / (1 + np.exp((hz - high) / 60))
+    if low > 0:
+        keep /= 1 + np.exp((low - hz) / 60)
+    return np.fft.irfft(spectrum * keep, len(samples))
+
+
+def clean_s(samples, rate, fold, gain):
+    """`samples` with only hiss in its closing s, cut where the s ends.
+
+    The speech model hears nothing above 4 kHz, where most of an s is, so
+    `fold` times that part is shifted down by 4 kHz.
+    """
+    step = int(0.01 * rate)
+    steps = len(samples) // step
+
+    def loudness(part):
+        return np.sqrt((part[: steps * step].reshape(steps, step) ** 2).mean(1))
+
+    voice = loudness(band(samples, rate, 0, 1000))
+    hiss = loudness(band(samples, rate, 2500, 12000))
+    peak = int(voice.argmax())
+    # The s starts where the hiss first beats the voice after the vowel.
+    start = peak + int(np.flatnonzero(hiss[peak:] > voice[peak:])[0])
+    end = np.flatnonzero(hiss > hiss[start:].max() * 0.2)[-1] + 3
+
+    time = np.arange(len(samples)) / rate
+    shifted = band(samples, rate, 4200, 9000) * 2 * np.cos(2 * np.pi * 4000 * time)
+    s = band(samples, rate, 1500, 11900) + fold * band(shifted, rate, 1500, 3800)
+    fade = np.clip((time - start * step / rate) / 0.015, 0, 1)
+    return (samples * (1 - fade) + s * fade * gain)[: end * step]
+
+
 def encode(engine, samples, rate):
     """The hex digits `nekomata word` makes of a recording."""
     with tempfile.TemporaryDirectory() as temp:
@@ -151,9 +195,13 @@ def main():
     kokoro = Kokoro(fetch(*MODEL), fetch(*VOICES_FILE))
     OUT.mkdir(exist_ok=True)
     for word in wanted:
-        for (ending, voice), (text, speed) in zip(VOICES.items(), WORDS[word]):
+        s_settings = CLEAN_S.get(word, (None, None))
+        for (ending, voice), (text, speed), s in zip(VOICES.items(), WORDS[word], s_settings):
             samples, rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
-            hex_digits = encode(engine, trim(np.ravel(samples), rate), rate)
+            samples = np.ravel(samples)
+            if s:
+                samples = clean_s(samples, rate, *s)
+            hex_digits = encode(engine, trim(samples, rate), rate)
             path = OUT / f"{word.replace(' ', '_')}_{ending}.lua"
             path.write_text(
                 f'-- "{word}", an LPC-10 word for a synth.SPEECH part\'s `words`: a nekomata\n'

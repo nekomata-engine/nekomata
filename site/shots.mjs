@@ -25,6 +25,7 @@ const SCRIPTS = {
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },
   "community-snippets-iris-wipe": { keys: ["j"], wait: 60 },
+  "community-libraries-achievements": { keys: ["s", "j"], wait: 200 },
   "community-libraries-tween": { keys: ["j"], wait: 100 },
   "community-snippets-typewriter-text": { wait: 1500 },
 };

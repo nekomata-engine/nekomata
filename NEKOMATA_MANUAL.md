@@ -4129,6 +4129,11 @@ Engine-level info.
   Save data is one JSON file. Nest your own structure inside it (settings,
   unlocks, run state). There are no slots at the engine level.
 
+  For achievements, copy the
+  [achievements library](https://nekomata-engine.github.io/community/libraries/achievements.html)
+  into your game: one Lua file that unlocks each one once, counts towards goals
+  and gives you a table to save.
+
   Where saves live:
   - Linux: `~/.local/share/<game_id>/save.json`
   - macOS: `~/Library/Application Support/<game_id>/save.json`

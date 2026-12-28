@@ -5,31 +5,13 @@
 
 require("demo")
 
-local pressed
-
-local function press(...)
-  for _, action in ipairs({ ... }) do
-    pressed = action
-    coroutine.yield()
-    pressed = nil
-    coroutine.yield()
-  end
-end
-
-local function wait_until(what, done)
-  for _ = 1, 300 do
-    if done() then return end
-    coroutine.yield()
-  end
-  error("never saw " .. what)
-end
+local DemoPlayer = require("demo_player")
+local press, wait_until = DemoPlayer.press, DemoPlayer.wait_until
 
 local function is_idle() return State.board.phase == "idle" end
 
-local play = coroutine.wrap(function()
+DemoPlayer.start(function()
   local OK, UP, DOWN, LEFT, RIGHT = input.BTN1, input.UP, input.DOWN, input.LEFT, input.RIGHT
-  ---@diagnostic disable-next-line: duplicate-set-field
-  input.pressed = function(action) return action == pressed end
   local board = State.board
   wait_until("the list", function() return board.list and is_idle() end)
   assert(#board.list.entries == 10 and not board.list.own, "the list has ten entries, and none is the player's")
@@ -58,13 +40,4 @@ local play = coroutine.wrap(function()
   assert(board.player.waiting == "remove", "the entry has to go")
   wait_until("the removal", function() return not board.player.waiting and is_idle() end)
   assert(not board.player.posting and not board.list.own, "the player is off the list")
-  print("played to the end")
-  while true do coroutine.yield() end
 end)
-
-local update = _update
-
-function _update(dt)
-  play()
-  update(dt)
-end

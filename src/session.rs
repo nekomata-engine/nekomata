@@ -5040,6 +5040,21 @@ mod tests {
         }
 
         #[test]
+        fn a_stepper_in_state_goes_on_across_a_live_reload() {
+            let game = "function _init() State = { clock = util.stepper(10) } end";
+            let mut dev = Dev::start(&[("main.lua", game)]);
+            assert_eq!(dev.eval::<i32>("return State.clock:update(0.07)"), 0);
+
+            dev.save("main.lua", &format!("{game}\nEdited = true"));
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+
+            assert!(dev.eval::<bool>("return Edited"));
+            assert_eq!(dev.eval::<i32>("return State.clock:update(0.07)"), 1);
+            let progress: f64 = dev.eval("return State.clock.progress");
+            assert!((progress - 0.4).abs() < 1e-6, "{progress}");
+        }
+
+        #[test]
         fn nothing_reloads_until_a_file_is_saved() {
             let mut dev = Dev::start(&[("main.lua", "Runs = (Runs or 0) + 1")]);
 

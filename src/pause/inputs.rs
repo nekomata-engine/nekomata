@@ -159,7 +159,7 @@ impl<'a> Maps<'a> {
         Self {
             keymap: bindings.keymap(),
             pad_map: bindings.pad_map(),
-            bindings: *bindings.result(),
+            bindings: *bindings.resolved(),
         }
     }
 
@@ -169,7 +169,7 @@ impl<'a> Maps<'a> {
         Self {
             keymap,
             pad_map,
-            bindings: Bindings::resolve(keymap, pad_map),
+            bindings: Bindings::remapped(keymap, pad_map),
         }
     }
 }
@@ -304,7 +304,7 @@ mod tests {
     fn nav(f: &ControllerFrame, keymap: &Keymap) -> [bool; 4] {
         let d = menu_directions(
             f,
-            &Bindings::resolve(keymap, &PadMap::default()),
+            &Bindings::remapped(keymap, &PadMap::default()),
             &AnalogHistory::new(),
         );
         [d.up, d.down, d.left, d.right]

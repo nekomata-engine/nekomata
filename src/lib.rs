@@ -56,6 +56,7 @@ mod config;
 mod controller;
 mod data_file;
 mod debug;
+mod default_bindings;
 mod degrade;
 mod diag;
 mod effect;

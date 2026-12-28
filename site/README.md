@@ -108,7 +108,8 @@ snippet can be shared without uploading it anywhere.
 The engine freezes a game while its canvas has no focus, and a tap doesn't
 give focus the way a click does, so `player.html` hands it over on every
 touch. On touch devices a game also gets buttons under its screen, for the
-keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
+keys its Lua reads (`lib/pad.mjs`). They press the engine's own keys, so a game
+with `default_keys` in its `_config` needs `touch_buttons` too. A game that sets `touch_buttons` or
 `touch_stick` in `_config` has its own on screen and gets none.
 
 A game on the site can connect to one server, the

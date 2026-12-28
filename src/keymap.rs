@@ -132,10 +132,11 @@ fn write_blob(game_id: &GameId, body: &str) -> std::io::Result<()> {
     crate::save::kv_write(&format!("neko.keymap.{}", game_id.as_str()), body)
 }
 
-/// The keys the Key Config flow can capture, with their stable
+/// The keys the Key Config flow can capture and a game's `default_keys`
+/// can name, with their stable
 /// canonical labels (layout-independent). Reserved keys (Esc, Enter,
 /// Delete, F-keys, modifiers) are intentionally absent. Input sampling
-/// reads every key here so an override can name any of them.
+/// reads every key here so a binding can name any of them.
 pub const KEY_LABELS: &[(KeyboardKey, &str)] = &[
     // Letters
     (KeyboardKey::KEY_A, "A"),

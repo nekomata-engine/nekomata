@@ -467,7 +467,7 @@ struct Session {
     fullscreen_preference: bool,
     /// The player's key and gamepad remaps, written through by the pause
     /// menu's Configure Keys and Configure Gamepad flows, and what fires
-    /// each action once they apply.
+    /// each action once they apply over the game's defaults.
     bindings: LayeredBindings,
     /// Set by Shift+Esc in dev to request a clean exit out of the
     /// frame loop. `frame()` checks it before doing any per-frame work.
@@ -666,6 +666,7 @@ impl Boot {
             launch.preference
         };
         let bindings = LayeredBindings::new(
+            config.default_bindings.clone(),
             crate::keymap::load(&resolved_game_id),
             crate::pad_map::load(&resolved_game_id),
         );
@@ -822,7 +823,7 @@ impl Boot {
             },
             input::SampleContext {
                 controls: &controls,
-                bindings: bindings.result(),
+                bindings: bindings.resolved(),
                 history: &pad_history,
                 prior_source: input::InputSource::default(),
                 prior_pad: None,
@@ -1047,7 +1048,7 @@ impl Session {
             },
             input::SampleContext {
                 controls: &controls,
-                bindings: self.bindings.result(),
+                bindings: self.bindings.resolved(),
                 history: &self.pad_history,
                 prior_source: prior_state.last_source(),
                 prior_pad: prior_state.last_pad(),
@@ -1083,7 +1084,7 @@ impl Session {
             .borrow_mut()
             .update(&crate::players::PlayersFrame {
                 controls: &controls,
-                bindings: self.bindings.result(),
+                bindings: self.bindings.resolved(),
                 history: &self.pad_history,
                 overlay: &overlay_presses,
                 paused: capture_swallow,

@@ -1191,8 +1191,9 @@ function input.released(action, player) end
 
 ---Label of the active input source's primary binding for `action` (e.g.
 ---"J" on keyboard; "A", "Cross" or "B" for BTN1 on an Xbox, PlayStation
----or Switch pad, and "LB", "L1" or "L" for L1). Honors any keymap remap the
----player set via the pause menu's Configure Keys flow. Useful for
+---or Switch pad, and "LB", "L1" or "L" for L1). Follows the game's
+---`default_keys` and `default_pad`, and any remap the player set in the
+---pause menu. Useful for
 ---rendering contextual control prompts. Returns `nil` for unknown
 ---actions or when the active source has no binding for `action`. With
 ---`player`, labels that player's own device, `nil` until they join.
@@ -1244,7 +1245,8 @@ function input.clear_players() end
 ---length 1). On touch, stick 2 reads the overlay's touch stick when
 ---`_config()` sets `touch_stick = true` (a finger on it wins over any
 ---source), and `0, 0` otherwise. An arrow
----key the player binds to an action stops feeding stick 2. To tell a real
+---key bound to an action, by the player or by the game's `default_keys`,
+---stops feeding stick 2. To tell a real
 ---analog pad from the fallback, check
 ---`input.last_source() == input.SOURCE_GAMEPAD`.
 ---
@@ -1267,6 +1269,10 @@ function input.stick(n, player) end
 ---`L2`/`R2` fire at the platform's own press point, not at half pull.
 ---With several pads connected it reads the most recently active one, the
 ---same pad that drives the glyphs.
+---
+---On a pad it reads the physical trigger, whatever `L2` and `R2` are
+---bound to: `input.trigger(1)` is the left trigger even in a game or for
+---a player that swaps them.
 ---
 ---Keyboard and touch fallback: when the last source isn't a pad, it
 ---reads 1 while the `L2`/`R2` action is held and 0 otherwise.
@@ -1546,6 +1552,42 @@ function neko.debug.set(key, value) end
 ---@return string?
 function neko.debug.get(key) end
 
+---A key `_config().default_keys` can name: every key a player can bind.
+---@alias Nekomata.Key "A"|"B"|"C"|"D"|"E"|"F"|"G"|"H"|"I"|"J"|"K"|"L"|"M"|"N"|"O"|"P"|"Q"|"R"|"S"|"T"|"U"|"V"|"W"|"X"|"Y"|"Z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"Left"|"Right"|"Up"|"Down"|"Space"|"Tab"|"Period"|"Comma"|"Slash"|"Apostrophe"|"Semicolon"|"Minus"|"Equal"|"LeftBracket"|"RightBracket"|"Backslash"|"Backtick"|"Insert"|"Home"|"End"|"PageUp"|"PageDown"
+
+---A gamepad button `_config().default_pad` can name, by its place on the pad: every button a player can bind.
+---@alias Nekomata.PadButton "DpadLeft"|"DpadRight"|"DpadUp"|"DpadDown"|"FaceDown"|"FaceRight"|"FaceUp"|"FaceLeft"|"L1"|"L2"|"R1"|"R2"|"Select"
+
+---@class Nekomata.DefaultKeys
+---@field LEFT? Nekomata.Key
+---@field RIGHT? Nekomata.Key
+---@field UP? Nekomata.Key
+---@field DOWN? Nekomata.Key
+---@field BTN1? Nekomata.Key
+---@field BTN2? Nekomata.Key
+---@field BTN3? Nekomata.Key
+---@field BTN4? Nekomata.Key
+---@field L1? Nekomata.Key
+---@field L2? Nekomata.Key
+---@field R1? Nekomata.Key
+---@field R2? Nekomata.Key
+---@field SELECT? Nekomata.Key
+
+---@class Nekomata.DefaultPad
+---@field LEFT? Nekomata.PadButton
+---@field RIGHT? Nekomata.PadButton
+---@field UP? Nekomata.PadButton
+---@field DOWN? Nekomata.PadButton
+---@field BTN1? Nekomata.PadButton
+---@field BTN2? Nekomata.PadButton
+---@field BTN3? Nekomata.PadButton
+---@field BTN4? Nekomata.PadButton
+---@field L1? Nekomata.PadButton
+---@field L2? Nekomata.PadButton
+---@field R1? Nekomata.PadButton
+---@field R2? Nekomata.PadButton
+---@field SELECT? Nekomata.PadButton
+
 ---Config table returned by `_config()`. All fields optional except
 ---`game_id`, which is only required if you call `neko.save` /
 ---`neko.load`. Missing fields fall back to engine defaults.
@@ -1562,6 +1604,8 @@ function neko.debug.get(key) end
 ---@field pause_on_focus_lost? boolean  true (default) = `_update` stops while the window is unfocused, resuming on refocus; `_draw` keeps running and audio keeps playing. false = keep updating in the background (e.g. idle games). Either way the gamepad is ignored while unfocused.
 ---@field network? boolean  false (default); true = network access: the game may open connections with `net.connect`
 ---@field max_fps? integer  the frame cap: the most frames per second the game runs, a positive whole number (default 60). No uncapped value. `dt` stays the real frame time, so game speed doesn't depend on it. Applied on every platform. On web, frames run on a subset of the display's refreshes, so where the refresh rate isn't a multiple of the cap (144 Hz at 60) frames show for an uneven number of refreshes, a slight judder; a display slower than the cap runs at its own rate
+---@field default_keys? Nekomata.DefaultKeys  the keys players start with, e.g. `{ BTN1 = "K", BTN2 = "L" }`: an action's name to a key's. An action left out keeps the engine's key, unless another action takes it here. The player's own remaps win, and resetting them returns to these. A mistake is reported and skipped (default: the engine's keys)
+---@field default_pad? Nekomata.DefaultPad  the gamepad buttons players start with, e.g. `{ L2 = "R2", R2 = "L2" }`, as `default_keys` for keys. Buttons are named by their place on the pad, so an action listed here fires from the same place on every pad, with no Nintendo swap (default: the engine's buttons)
 ---@field touch_buttons? integer[]  input actions (`input.LEFT` … `input.SELECT`) to show as on-screen touch buttons: a d-pad bottom-left, the BTN1–4 face diamond bottom-right (BTN1 south, BTN2 east, BTN3 north, BTN4 west), L1/R1 in the top corners with L2/R2 just inside them, and SELECT left of the pause button, appearing on the first touch and pressing actions like a gamepad. A finger that lands on a button is absent from `input.touch` and the mouse. An image named `touch_<ACTION>` (e.g. `touch_BTN1`) replaces that button's default look, stretched to fit. With the pause menu on, a pause button sits top-centre and opens it like Esc (skin: `touch_PAUSE`); the overlay d-pad and BTN1/BTN2 navigate the menu. Missing or empty = no overlay
 ---@field touch_stick? boolean  false (default); true = the touch stick on the touch overlay feeds `input.stick(2)`, whatever the input source. A finger landing in the right half of the screen, off every button, becomes the stick's centre, and its drag reads through the pad's radial deadzone, full tilt about an eighth of the short side away. One finger at a time; it's absent from `input.touch` and the mouse and presses no button. It rests, and doesn't start, while the pause menu is open. Skins: `touch_STICK` (base) and `touch_KNOB`. With it, the overlay and its pause button appear even without `touch_buttons`
 ---@field android_version_code? integer  Android only: the APK's version code, a whole number from 1 to 2100000000 that must go up with every release so Android installs it as an update (default 1)

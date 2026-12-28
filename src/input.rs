@@ -174,7 +174,7 @@ pub const MAX_GAMEPADS: i32 = 4;
 /// is pressed".
 pub struct Binding {
     pub key: KeyboardKey,
-    /// Nintendo gamepads swap two of these; read [`default_button`].
+    /// Nintendo gamepads swap two of these; read [`engine_button`].
     pub button: GamepadButton,
     /// (axis, sign) pairs. Sign is -1 for "tilt negative" or +1 for "tilt
     /// positive"; either direction past the deadzone triggers the action.
@@ -185,7 +185,7 @@ pub struct Binding {
 pub const ACTION_COUNT: usize = 13;
 
 /// Indexed by action_id - 1. The engine's own input map, under what the
-/// player remaps (`crate::bindings`).
+/// game and the player choose (`crate::bindings`).
 /// Add a new row and a matching `ACTION_*` constant to introduce a new
 /// action; `is_valid_action` and `controller::resolve` will
 /// automatically include it. Each physical button and each default key
@@ -285,7 +285,7 @@ fn binding(action: u32) -> Option<&'static Binding> {
 /// UX swaps which face button is "primary" (A is east, B is south), so
 /// those two swap south and east to make BTN1=primary and BTN2=cancel
 /// feel native. BTN3, BTN4 and the shoulders stay put.
-pub fn default_button(action: u32, family: GamepadFamily) -> Option<GamepadButton> {
+pub fn engine_button(action: u32, family: GamepadFamily) -> Option<GamepadButton> {
     use GamepadFamily::Nintendo;
     match (action, family) {
         (ACTION_BTN1, Nintendo) => Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT),
@@ -501,7 +501,7 @@ pub fn binding_columns(
         // though the stick still fires it. The d-pad and the stick label
         // the same ("Left", "Up", ...), so the column reads "Left"
         // instead of "Left, Left".
-        if button.is_none() || button == default_button(action, family) {
+        if button.is_none() || button == engine_button(action, family) {
             for (axis, sign) in BINDINGS[i].axes {
                 let label = axis_label(*axis, *sign);
                 if !gamepad.contains(&label) {
@@ -1120,15 +1120,14 @@ impl InputState {
         }
     }
 
-    /// A snapshot with nothing held, labelled for the keyboard from the
-    /// default keymap and pad map: what a game sees with no player, under
-    /// `nekomata check`.
+    /// A snapshot with nothing held, labelled for the keyboard from
+    /// `bindings`: what a game sees with no player, under `nekomata check`.
     #[cfg(desktop)]
-    pub fn idle() -> Self {
+    pub fn idle(bindings: &Bindings) -> Self {
         let source = InputSource::Keyboard;
         let family = GamepadFamily::default();
         Self {
-            mapping: mapping_table(&Bindings::default(), source, family),
+            mapping: mapping_table(bindings, source, family),
             last_source: source,
             gamepad_family: family,
             ..Self::default()
@@ -1325,7 +1324,7 @@ mod tests {
     fn binding_columns_cover_every_action_with_filled_keyboard_and_gamepad() {
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
-        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         assert_eq!(cols.len(), BINDINGS.len());
         for (i, (name, kb, gp)) in cols.iter().enumerate() {
             assert_eq!(*name, ACTION_NAMES[i]);
@@ -1355,7 +1354,7 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.overrides[ACTION_LEFT as usize - 1] = Some(KeyboardKey::KEY_W);
         let pad_map = PadMap::default();
-        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         let (_, kb, gp) = &cols[ACTION_LEFT as usize - 1];
         assert_eq!(kb, "W");
         assert!(!gp.contains('W'));
@@ -1373,7 +1372,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_LEFT,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1383,7 +1382,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_LEFT,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1393,7 +1392,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 99,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1409,7 +1408,7 @@ mod tests {
         let label = |keymap: &Keymap, action| {
             mapping_for(
                 action,
-                &Bindings::resolve(keymap, &pad_map),
+                &Bindings::remapped(keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox,
             )
@@ -1436,7 +1435,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1445,7 +1444,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN2,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1454,7 +1453,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN3,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1473,7 +1472,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_LEFT,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1482,7 +1481,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_RIGHT,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Keyboard,
                 xbox
             ),
@@ -1498,7 +1497,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Xbox
             ),
@@ -1508,7 +1507,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::PlayStation,
             ),
@@ -1519,7 +1518,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_LEFT,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::PlayStation
             ),
@@ -1537,7 +1536,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1546,7 +1545,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN2,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1557,7 +1556,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN3,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1577,7 +1576,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Xbox,
             ),
@@ -1586,7 +1585,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &Bindings::resolve(&keymap, &pad_map),
+                &Bindings::remapped(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1603,7 +1602,7 @@ mod tests {
         let mut pad_map = PadMap::default();
         pad_map.overrides[ACTION_BTN1 as usize - 1] =
             Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
-        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         let (_, _, btn1_gp) = &cols[ACTION_BTN1 as usize - 1];
         let (_, _, btn2_gp) = &cols[ACTION_BTN2 as usize - 1];
         assert_eq!(btn1_gp, "B", "BTN1 column shows its single override");
@@ -1621,14 +1620,14 @@ mod tests {
             Some(GAMEPAD_BUTTON_RIGHT_FACE_DOWN),
             Some(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT),
         );
-        assert_eq!(default_button(ACTION_BTN1, Xbox), south);
-        assert_eq!(default_button(ACTION_BTN2, Xbox), east);
-        assert_eq!(default_button(ACTION_BTN1, Nintendo), east);
-        assert_eq!(default_button(ACTION_BTN2, Nintendo), south);
+        assert_eq!(engine_button(ACTION_BTN1, Xbox), south);
+        assert_eq!(engine_button(ACTION_BTN2, Xbox), east);
+        assert_eq!(engine_button(ACTION_BTN1, Nintendo), east);
+        assert_eq!(engine_button(ACTION_BTN2, Nintendo), south);
         for action in ACTION_BTN3..=ACTION_SELECT {
             assert_eq!(
-                default_button(action, Nintendo),
-                default_button(action, Xbox),
+                engine_button(action, Nintendo),
+                engine_button(action, Xbox),
                 "action {action}",
             );
         }
@@ -1663,7 +1662,7 @@ mod tests {
         // should show one entry per direction, not two identical ones.
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
-        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         for action in [ACTION_LEFT, ACTION_RIGHT, ACTION_UP, ACTION_DOWN] {
             let (_, _, gp) = &cols[action as usize - 1];
             let tokens: Vec<&str> = gp.split(", ").collect();
@@ -1681,7 +1680,7 @@ mod tests {
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
         let cols = binding_columns(
-            &Bindings::resolve(&keymap, &pad_map),
+            &Bindings::remapped(&keymap, &pad_map),
             GamepadFamily::Nintendo,
         );
         // BTN1's gamepad column starts with the Nintendo-A label.
@@ -1734,8 +1733,6 @@ mod tests {
         );
     }
 
-    /// Each action should have at least one source bound, otherwise
-    /// `action_down` / `action_pressed` can never be true.
     /// Mouse constants must match raylib's enum values, since
     /// `mouse_button_from_u32` casts through them. If raylib renumbers
     /// these in a future release, this test catches it before users hit

@@ -731,6 +731,7 @@ pub fn detect_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::{DefaultBindings, per_action};
     use crate::input::{
         ACTION_BTN1, ACTION_BTN2, ACTION_BTN3, ACTION_BTN4, ACTION_DOWN, ACTION_L1, ACTION_L2,
         ACTION_LEFT, ACTION_R1, ACTION_R2, ACTION_RIGHT, ACTION_SELECT, ACTION_UP, action_bit,
@@ -778,7 +779,7 @@ mod tests {
     fn with_maps(f: &ControllerFrame, keymap: &Keymap, pad_map: &PadMap) -> ResolvedInput {
         resolve(
             f,
-            &Bindings::resolve(keymap, pad_map),
+            &Bindings::remapped(keymap, pad_map),
             &AnalogHistory::new(),
         )
     }
@@ -1090,7 +1091,7 @@ mod tests {
         assert_eq!(
             detect_source(
                 &f,
-                &Bindings::resolve(&km, &pad_map),
+                &Bindings::remapped(&km, &pad_map),
                 &AnalogHistory::new(),
                 InputSource::Keyboard
             ),
@@ -1162,7 +1163,7 @@ mod tests {
     fn a_remapped_nintendo_pad_is_the_source_when_its_button_fires() {
         let mut pad_map = PadMap::default();
         pad_map.overrides[ACTION_BTN1 as usize - 1] = Some(GAMEPAD_BUTTON_RIGHT_FACE_UP);
-        let bindings = Bindings::resolve(&Keymap::default(), &pad_map);
+        let bindings = Bindings::remapped(&Keymap::default(), &pad_map);
         // BTN2 is on south there, though its button elsewhere is east.
         let f = hold(
             pad(GamepadFamily::Nintendo),
@@ -1387,7 +1388,7 @@ mod tests {
         assert_eq!(held, bits(&[ACTION_BTN1]));
         let analog = resolve_analog(
             &f,
-            &Bindings::resolve(&keymap, &PadMap::default()),
+            &Bindings::remapped(&keymap, &PadMap::default()),
             &AnalogHistory::new(),
             InputSource::Keyboard,
             None,
@@ -1586,5 +1587,53 @@ mod tests {
         assert_eq!(f.active_family(), GamepadFamily::PlayStation);
         assert_eq!(f.pad_family(0), GamepadFamily::Nintendo);
         assert_eq!(f.pad_family(3), GamepadFamily::Xbox);
+    }
+
+    /// The bindings of a game with these defaults and a player who
+    /// remapped nothing.
+    fn game_bindings(keys: &[(u32, KeyboardKey)], buttons: &[(u32, GamepadButton)]) -> Bindings {
+        let game = DefaultBindings {
+            keys: per_action(keys),
+            buttons: per_action(buttons),
+        };
+        Bindings::resolve(&game, &Keymap::default(), &PadMap::default())
+    }
+
+    #[test]
+    fn an_arrow_in_the_games_defaults_fires_its_action_and_not_stick_two() {
+        let bindings = game_bindings(&[(ACTION_BTN1, KEY_LEFT)], &[]);
+        let f = keys(&[KEY_LEFT, KEY_UP]);
+        assert_eq!(
+            resolve_keys(&f, &bindings).actions_down,
+            bits(&[ACTION_BTN1])
+        );
+        assert_eq!(arrow_stick(&f, &bindings), (0.0, -1.0), "only Up aims");
+        assert_eq!(
+            free_arrows(&f.keys_down, &bindings),
+            [false, false, true, false],
+            "nor does it move through the pause menu"
+        );
+    }
+
+    /// Each case holds one button of a Nintendo gamepad: it flips the
+    /// source exactly when it fires an action.
+    #[test]
+    fn a_nintendo_pad_with_game_defaults_is_the_source_when_it_fires() {
+        let bindings = game_bindings(&[], &[(ACTION_BTN1, GAMEPAD_BUTTON_RIGHT_FACE_UP)]);
+        for (held, action) in [
+            (GAMEPAD_BUTTON_RIGHT_FACE_UP, Some(ACTION_BTN1)),
+            (GAMEPAD_BUTTON_RIGHT_FACE_DOWN, Some(ACTION_BTN2)),
+            (GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, None),
+        ] {
+            let f = hold(pad(GamepadFamily::Nintendo), 0, &[held]);
+            let none = AnalogHistory::new();
+            assert_eq!(
+                resolve(&f, &bindings, &none).actions_down,
+                action.map_or(0, action_bit),
+                "{held:?}"
+            );
+            let source = detect_source(&f, &bindings, &none, InputSource::Keyboard).0;
+            assert_eq!(source == InputSource::Gamepad, action.is_some(), "{held:?}");
+        }
     }
 }

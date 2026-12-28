@@ -134,7 +134,8 @@ fn write_blob(game_id: &GameId, body: &str) -> std::io::Result<()> {
 }
 
 /// Buttons the pad config flow accepts as overrides, with their
-/// canonical, family-agnostic names in `pad_map.json`: the d-pad, the
+/// canonical, family-agnostic names in `pad_map.json` and a game's
+/// `default_pad`: the d-pad, the
 /// four face buttons, the shoulders and triggers, and Select. Start
 /// (the pause menu), Guide and the stick clicks are reserved, so
 /// capture can't bind them and a hand-edited file can't name them.

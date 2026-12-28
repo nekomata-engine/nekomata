@@ -203,7 +203,7 @@ mod tests {
 
     const SOUTH: GamepadButton = GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN;
 
-    /// Players fed frames by hand, with the default bindings.
+    /// Players fed frames by hand, with the engine's own bindings.
     #[derive(Default)]
     struct Rig {
         players: Players,
@@ -377,6 +377,35 @@ mod tests {
         assert!(!rig.players.get(1).unwrap().actions.released(ACTION_BTN1));
         rig.press(0);
         assert!(rig.down(1, ACTION_BTN1));
+    }
+
+    #[test]
+    fn each_player_is_labelled_from_the_games_default_bindings() {
+        use crate::bindings::{DefaultBindings, per_action};
+        let game = DefaultBindings {
+            keys: per_action(&[(ACTION_BTN1, KeyboardKey::KEY_I)]),
+            buttons: per_action(&[(ACTION_BTN1, GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP)]),
+        };
+        let bindings = Bindings::resolve(&game, &Default::default(), &Default::default());
+        let mut controls = ControllerFrame::default();
+        controls.keys_down.insert(KeyboardKey::KEY_I);
+        controls.keys_pressed.insert(KeyboardKey::KEY_I);
+        let pad = &mut controls.pads[0];
+        pad.available = true;
+        pad.family = Some(GamepadFamily::Nintendo);
+        for buttons in [&mut pad.buttons_down, &mut pad.buttons_pressed] {
+            buttons.insert(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP);
+        }
+        let mut players = Players::default();
+        players.update(&PlayersFrame {
+            controls: &controls,
+            bindings: &bindings,
+            history: &AnalogHistory::default(),
+            overlay: &OverlayPresses::default(),
+            paused: false,
+        });
+        let label = |player| players.get(player).unwrap().mapping_for(ACTION_BTN1);
+        assert_eq!((label(1), label(2)), (Some("I"), Some("X")));
     }
 
     #[test]

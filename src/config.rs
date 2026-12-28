@@ -24,6 +24,7 @@
 
 use mlua::prelude::*;
 
+use crate::bindings::DefaultBindings;
 use crate::game::PhaseWatch;
 use crate::lua_vm::LuaVm;
 
@@ -123,6 +124,10 @@ pub struct Config {
     /// `_config().touch_stick = true`. A game with the stick and no
     /// `touch_buttons` still gets the overlay (and its pause button).
     pub touch_stick: bool,
+    /// The keys and gamepad buttons players start with, under their own
+    /// remaps and over the engine's. Set via `_config().default_keys` and
+    /// `default_pad` ([`crate::default_bindings`]).
+    pub default_bindings: DefaultBindings,
     /// The **frame cap**: the most frames per second the session runs.
     /// Defaults to [`DEFAULT_MAX_FPS`]. Set via `_config().max_fps`, a
     /// positive whole number; there is no uncapped value. Desktop and
@@ -201,6 +206,7 @@ impl Default for Config {
             network: false,
             touch_buttons: 0,
             touch_stick: false,
+            default_bindings: DefaultBindings::default(),
             max_fps: DEFAULT_MAX_FPS,
             android_version_code: 1,
             android_version_name: "1.0".into(),
@@ -292,6 +298,12 @@ impl Config {
         if let Some(b) = strict_bool(&tbl, "touch_stick", error_sink.as_deref_mut()) {
             config.touch_stick = b;
         }
+        config.default_bindings = crate::default_bindings::read(&tbl, &mut |msg| {
+            crate::msg::err!("{}", msg);
+            if let Some(sink) = error_sink.as_deref_mut() {
+                *sink = Some(msg);
+            }
+        });
         if let Some(fps) = max_fps(&tbl, error_sink.as_deref_mut()) {
             config.max_fps = fps;
         }
@@ -646,7 +658,7 @@ fn read_android_fields(
 
 /// A short description of a bad `_config()` value for an error message:
 /// numbers and strings by value, anything else by type.
-fn describe(value: &LuaValue) -> String {
+pub(crate) fn describe(value: &LuaValue) -> String {
     match value {
         LuaValue::Integer(n) => n.to_string(),
         LuaValue::Number(n) => n.to_string(),

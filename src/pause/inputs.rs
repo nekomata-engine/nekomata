@@ -18,6 +18,7 @@ use crate::input::{
 };
 use crate::keymap::Keymap;
 use crate::pad_map::{self, PadMap};
+use crate::touch::TouchFrame;
 use crate::touch_overlay::OverlayPresses;
 use sola_raylib::prelude::*;
 
@@ -45,10 +46,17 @@ pub(super) struct MenuInputs {
     /// like Esc (Esc is swallowed by web fullscreen), except in the
     /// capture views, where it undoes the last binding instead.
     pub backspace: bool,
+    /// True iff Android's Back button or gesture was used this frame. It
+    /// opens the menu and backs out one level, like Esc, in every view.
+    pub system_back: bool,
+    /// Height in game pixels where a finger landed this frame, off the
+    /// touch overlay's buttons. `PauseMenu::pick_tapped_row` turns it
+    /// into a choice of the row there.
+    pub tap_y: Option<f32>,
 }
 
 impl MenuInputs {
-    /// True if anything was pressed this frame.
+    /// True if a key or a gamepad button was pressed this frame.
     pub(super) fn any(&self) -> bool {
         let Self {
             up,
@@ -60,6 +68,9 @@ impl MenuInputs {
             toggle,
             start_press,
             backspace,
+            // Neither says that the player has keys or a gamepad.
+            system_back: _,
+            tap_y: _,
         } = *self;
         up || down || left || right || btn1 || btn2 || toggle || start_press || backspace
     }
@@ -81,6 +92,23 @@ impl MenuInputs {
             ..self
         }
     }
+}
+
+/// What fingers did this frame, for the menu to read.
+#[derive(Copy, Clone)]
+pub struct TouchPresses<'a> {
+    pub overlay: &'a OverlayPresses,
+    /// See [`tap_y`].
+    pub tap_y: Option<f32>,
+}
+
+/// Height of the first finger that landed this frame, in the units of
+/// `touches`, leaving out the fingers that the touch overlay `owned`.
+pub fn tap_y(touches: &TouchFrame, owned: u8) -> Option<f32> {
+    touches.iter().enumerate().find_map(|(i, p)| {
+        p.filter(|p| p.pressed && owned & (1 << i) == 0)
+            .map(|p| p.pos.1)
+    })
 }
 
 /// Raw key state for the Key Config capture/undo gestures. Bundled to
@@ -294,6 +322,25 @@ mod tests {
             f.pads[0].buttons_pressed.insert(*b);
         }
         f
+    }
+
+    #[test]
+    fn a_tap_is_a_finger_that_lands_off_the_overlay() {
+        let point = |pressed, y| {
+            Some(crate::touch::TouchPoint {
+                held: true,
+                pressed,
+                released: false,
+                pos: (5.0, y),
+            })
+        };
+        let mut touches: TouchFrame = [None; crate::touch::MAX_TOUCHES];
+        assert_eq!(tap_y(&touches, 0), None);
+        touches[0] = point(false, 10.0);
+        assert_eq!(tap_y(&touches, 0), None, "a resting finger");
+        touches[1] = point(true, 20.0);
+        assert_eq!(tap_y(&touches, 0), Some(20.0));
+        assert_eq!(tap_y(&touches, 0b10), None, "on an overlay button");
     }
 
     fn pad_config(f: &ControllerFrame, backspace: bool) -> PadConfigInputs {

@@ -18,6 +18,16 @@ pub(super) fn step_volume(current: f32, dir: i32) -> f32 {
     next.clamp(0.0, 1.0)
 }
 
+/// The volume after a tap on its row: one step louder, and from the
+/// loudest back to silent, so taps alone reach every level.
+pub(super) fn next_volume(current: f32) -> f32 {
+    if volume_bars_filled(current) == VOLUME_STEPS as usize {
+        0.0
+    } else {
+        step_volume(current, 1)
+    }
+}
+
 /// Number of bars to render filled (0..=5).
 pub(super) fn volume_bars_filled(v: f32) -> usize {
     (v.clamp(0.0, 1.0) * VOLUME_STEPS).round() as usize
@@ -96,6 +106,15 @@ mod tests {
         }
         for expected in [0.8, 0.6, 0.4, 0.2, 0.0, 0.0] {
             v = step_volume(v, -1);
+            assert!((v - expected).abs() < 1e-5, "got {v} expected {expected}");
+        }
+    }
+
+    #[test]
+    fn taps_alone_reach_every_volume() {
+        let mut v = 0.6;
+        for expected in [0.8, 1.0, 0.0, 0.2, 0.4, 0.6] {
+            v = next_volume(v);
             assert!((v - expected).abs() < 1e-5, "got {v} expected {expected}");
         }
     }

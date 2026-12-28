@@ -14,6 +14,7 @@
 use super::PauseMenu;
 use super::View;
 use super::inputs::MenuInputs;
+use super::rows::Rows;
 use super::{PauseAction, draw_indicator, item_x_for};
 use crate::palette;
 use crate::palette::Pal;
@@ -141,11 +142,10 @@ impl PauseMenu {
         d: &mut D,
         font: &Font,
         menu_items: &[String],
-        mut y: f32,
+        rows: Rows,
         res: crate::config::Resolution,
     ) {
         let size = crate::font::MONOGRAM_SIZE as f32;
-        let line_h = size + 4.0;
         let item_x = item_x_for(res);
 
         let mut labels: Vec<&str> = Vec::with_capacity(top_count(menu_items.len()));
@@ -162,6 +162,7 @@ impl PauseMenu {
         debug_assert_eq!(labels.len(), top_count(menu_items.len()));
 
         for (i, text) in labels.iter().enumerate() {
+            let y = rows.y(i);
             d.draw_text_ex(
                 font,
                 text,
@@ -173,7 +174,6 @@ impl PauseMenu {
             if i == self.top_selected {
                 draw_indicator(d, self.time, item_x, y + size * 0.5);
             }
-            y += line_h;
         }
     }
 }

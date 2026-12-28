@@ -33,6 +33,7 @@ mod input_tester;
 mod inputs;
 mod key_config;
 mod pad_config;
+mod rows;
 mod settings_menu;
 mod top;
 mod volume;
@@ -45,13 +46,15 @@ use crate::palette;
 use crate::palette::Pal;
 #[cfg(test)]
 use crate::settings::Settings;
+#[cfg(test)]
 use crate::touch_overlay::OverlayPresses;
 use inputs::{
     CaptureInputs, KeyConfigInputs, MenuInputs, PadConfigInputs, pad_config_inputs, read_inputs,
     snapshot_tester,
 };
-pub use inputs::{Maps, PauseFrame};
+pub use inputs::{Maps, PauseFrame, TouchPresses, tap_y};
 use key_config::{KeyConfigState, is_reserved_key};
+use rows::{BODY_Y, Rows, TITLE_Y};
 use sola_raylib::prelude::*;
 
 /// Transitions emitted by the menu and applied by the session.
@@ -129,8 +132,9 @@ pub struct PauseMenu {
     key_config: Option<KeyConfigState>,
     /// Capture state while in `View::PadConfig`; `None` otherwise.
     pad_config: Option<PadConfigState>,
-    /// Whether the touch overlay made the most recent press, so the
-    /// hint footer can name its buttons (see [`touch_pressed_last`]).
+    /// Whether a finger made the most recent press, so the hint footer
+    /// fits (see [`touch_pressed_last`]). Starts true on Android, which
+    /// always has a touch screen.
     touch_last: bool,
 }
 
@@ -149,49 +153,51 @@ impl PauseMenu {
             tester_input: [false; ACTION_COUNT],
             key_config: None,
             pad_config: None,
-            touch_last: false,
+            touch_last: cfg!(android),
         }
     }
 
-    /// Whether the touch overlay made the most recent press.
+    /// Whether a finger made the most recent press.
     pub fn touch_pressed_last(&self) -> bool {
         self.touch_last
     }
 
-    /// `overlay` is this frame's touch overlay presses: the pause button
-    /// toggles the menu, the d-pad and BTN1/BTN2 navigate it, and held
-    /// buttons light up the Input Tester.
+    /// `touch` is what fingers did this frame. On the touch overlay, the
+    /// pause button toggles the menu, the d-pad and BTN1/BTN2 navigate
+    /// it, and held buttons light up the Input Tester. Off it, a tap
+    /// picks the row under it.
     pub fn update(
         &mut self,
         rl: &mut RaylibHandle,
         frame: PauseFrame<'_>,
         controls: &ControllerFrame,
         history: &AnalogHistory,
-        overlay: &OverlayPresses,
+        touch: TouchPresses<'_>,
         dt: f32,
     ) -> Option<PauseAction> {
         let device_inputs = read_inputs(rl, controls, &frame.maps.bindings, history, self.open);
-        self.touch_last = touch_pressed_last(self.touch_last, &device_inputs, overlay);
-        let menu_inputs = device_inputs.with_overlay(overlay);
+        self.touch_last = touch_pressed_last(self.touch_last, &device_inputs, touch);
+
+        // raylib clears its key queue every frame, and nothing else in a
+        // running game reads it.
+        let keys: Vec<KeyboardKey> = std::iter::from_fn(|| rl.get_key_pressed()).collect();
+        let menu_inputs = MenuInputs {
+            // From the queue: Android sends the Back gesture's press and
+            // release together, which `is_key_pressed` never sees.
+            system_back: keys.contains(&KeyboardKey::KEY_BACK),
+            tap_y: touch.tap_y,
+            ..device_inputs.with_overlay(touch.overlay)
+        };
 
         // Snapshot the held actions so `draw` doesn't need `rl`.
-        self.tester_input = snapshot_tester(controls, &frame.maps.bindings, history, overlay.held);
+        self.tester_input =
+            snapshot_tester(controls, &frame.maps.bindings, history, touch.overlay.held);
 
-        // Only drain raylib's key queue while capturing, so presses
-        // on other views aren't silently consumed.
-        let mut captured_key: Option<KeyboardKey> = None;
-        if self.view == View::KeyConfig {
-            // Take the first supported, non-reserved key; drop the rest.
-            while let Some(k) = rl.get_key_pressed() {
-                if is_reserved_key(k) {
-                    continue;
-                }
-                if keymap::key_label(k).is_some() {
-                    captured_key = Some(k);
-                    break;
-                }
-            }
-        }
+        // Key Config takes the first supported, non-reserved key.
+        let captured_key = keys
+            .into_iter()
+            .find(|k| !is_reserved_key(*k) && keymap::key_label(*k).is_some())
+            .filter(|_| self.view == View::KeyConfig);
         let kc = KeyConfigInputs {
             captured_key,
             delete: rl.is_key_pressed(KeyboardKey::KEY_DELETE),
@@ -233,7 +239,7 @@ impl PauseMenu {
         // capture views where it undoes the last binding.
         let capturing = matches!(self.view, View::KeyConfig | View::PadConfig);
         let inputs = MenuInputs {
-            toggle: inputs.toggle || (inputs.backspace && !capturing),
+            toggle: inputs.toggle || inputs.system_back || (inputs.backspace && !capturing),
             ..inputs
         };
         self.last_open = self.open;
@@ -258,7 +264,7 @@ impl PauseMenu {
             return Some(PauseAction::SetGamepadMap(PadMap::default()));
         }
 
-        // Toggle (Esc/P/Start) climbs one level: Top closes the menu,
+        // Toggle (Esc/P/Start/Back) climbs one level: Top closes the menu,
         // sub-views return to parent. Consistent so the player never
         // has to learn a per-view rule. (Enter only opens; once
         // inside, it routes to `btn1` instead of climbing.)
@@ -297,6 +303,7 @@ impl PauseMenu {
             };
         }
 
+        let inputs = self.pick_tapped_row(inputs, menu_items.len());
         match self.view {
             View::Top => self.handle_top(inputs, menu_items),
             View::SettingsMenu => self.handle_settings_menu(inputs, settings),
@@ -305,6 +312,34 @@ impl PauseMenu {
             View::KeyConfig => self.handle_key_config(inputs, kc),
             View::PadConfig => self.handle_pad_config(inputs, pc),
             View::ConfirmClearSave => self.handle_confirm_clear(inputs),
+        }
+    }
+
+    /// Turns a tap on a row into choosing it: the row becomes the
+    /// selected one and BTN1 goes down. A tap on no row does nothing.
+    ///
+    /// Clear Save's "Yes" only gets selected by its first tap, and the
+    /// next one confirms: it sits where Clear Save Data was, so a double
+    /// tap there would otherwise wipe the save.
+    fn pick_tapped_row(&mut self, inputs: MenuInputs, menu_item_count: usize) -> MenuInputs {
+        let Some(y) = inputs.tap_y else {
+            return inputs;
+        };
+        let selected = match self.view {
+            View::Top => &mut self.top_selected,
+            View::SettingsMenu => &mut self.settings_menu_selected,
+            View::InputMenu => &mut self.input_menu_selected,
+            View::ConfirmClearSave => &mut self.confirm_selected,
+            View::InputTester | View::KeyConfig | View::PadConfig => return inputs,
+        };
+        let row = Rows::of(self.view, menu_item_count).and_then(|rows| rows.at(y));
+        let Some(row) = row else {
+            return inputs;
+        };
+        let was_selected = std::mem::replace(selected, row) == row;
+        MenuInputs {
+            btn1: inputs.btn1 || was_selected || row == 0 || self.view != View::ConfirmClearSave,
+            ..inputs
         }
     }
 
@@ -385,25 +420,29 @@ impl PauseMenu {
         };
         let title_m = font.measure_text(title, size, 0.0);
         let title_x = ((res.w - title_m.x) * 0.5).round();
-        let title_y = 16.0;
         d.draw_text_ex(
             font,
             title,
-            Vector2::new(title_x, title_y),
+            Vector2::new(title_x, TITLE_Y),
             size,
             0.0,
             palette::engine_color(Pal::White),
         );
 
-        let body_y = title_y + size + 8.0;
-        match self.view {
-            View::Top => self.draw_top(d, font, menu_items, body_y, res),
-            View::SettingsMenu => self.draw_settings_menu(d, font, settings, body_y, res),
-            View::InputMenu => self.draw_input_menu(d, font, body_y, res),
-            View::InputTester => self.draw_input_tester(d, font, maps, gamepad_family, body_y, res),
-            View::KeyConfig => self.draw_key_config(d, font, body_y, res),
-            View::PadConfig => self.draw_pad_config(d, font, gamepad_family, body_y, res),
-            View::ConfirmClearSave => self.draw_confirm_clear(d, font, body_y, res),
+        let rows = Rows::of(self.view, menu_items.len());
+        match (self.view, rows) {
+            (View::Top, Some(rows)) => self.draw_top(d, font, menu_items, rows, res),
+            (View::SettingsMenu, Some(rows)) => {
+                self.draw_settings_menu(d, font, settings, rows, res)
+            }
+            (View::InputMenu, Some(rows)) => self.draw_input_menu(d, font, rows, res),
+            (View::ConfirmClearSave, Some(rows)) => self.draw_confirm_clear(d, font, rows, res),
+            (View::InputTester, _) => {
+                self.draw_input_tester(d, font, maps, gamepad_family, BODY_Y, res)
+            }
+            (View::KeyConfig, _) => self.draw_key_config(d, font, BODY_Y, res),
+            (View::PadConfig, _) => self.draw_pad_config(d, font, gamepad_family, BODY_Y, res),
+            (_, None) => {}
         }
 
         // Top view only, and only when the game is at least as tall as
@@ -433,14 +472,16 @@ pub enum HintSource {
     Device(crate::input::InputSource),
     /// The touch overlay's BTN1 and BTN2, labeled "1" and "2" on screen.
     Touch,
+    /// A finger on the rows, where the touch overlay lacks BTN1 or BTN2.
+    Tap,
 }
 
-/// Whether the touch overlay made the most recent press, given the
-/// previous answer and this frame's key/pad (`keys`) and overlay
-/// presses. An overlay press claims it, a key or pad press hands it
-/// back, and a frame with neither keeps it.
-fn touch_pressed_last(prev: bool, keys: &MenuInputs, overlay: &OverlayPresses) -> bool {
-    if overlay.pressed != 0 || overlay.pause_pressed {
+/// Whether a finger made the most recent press, given the previous
+/// answer and this frame's key/pad (`keys`) and touch presses. A finger
+/// claims it, a key or pad press hands it back, and a frame with neither
+/// keeps it. Android's Back is no key here.
+fn touch_pressed_last(prev: bool, keys: &MenuInputs, touch: TouchPresses<'_>) -> bool {
+    if touch.tap_y.is_some() || touch.overlay.pressed != 0 || touch.overlay.pause_pressed {
         true
     } else if keys.any() {
         false
@@ -454,6 +495,7 @@ fn touch_pressed_last(prev: bool, keys: &MenuInputs, overlay: &OverlayPresses) -
 fn hint_text(maps: Maps<'_>, family: GamepadFamily, hint: HintSource) -> Option<String> {
     use crate::input::{ACTION_BTN1, ACTION_BTN2, mapping_for};
     let (confirm, back) = match hint {
+        HintSource::Tap => return Some("Tap a row to choose it".to_string()),
         HintSource::Touch => ("1", "2"),
         HintSource::Device(source) => (
             mapping_for(ACTION_BTN1, &maps.bindings, source, family)?,
@@ -1695,6 +1737,10 @@ mod tests {
             hint_text(maps, GamepadFamily::Xbox, HintSource::Touch).as_deref(),
             Some("Confirm: 1 • Back: 2"),
         );
+        assert_eq!(
+            hint_text(maps, GamepadFamily::Xbox, HintSource::Tap).as_deref(),
+            Some("Tap a row to choose it"),
+        );
     }
 
     #[test]
@@ -1718,15 +1764,163 @@ mod tests {
             ..OverlayPresses::default()
         };
 
-        assert!(touch_pressed_last(false, &quiet, &tap));
-        assert!(touch_pressed_last(false, &quiet, &pause_tap));
+        fn on_overlay(overlay: &OverlayPresses) -> TouchPresses<'_> {
+            TouchPresses {
+                overlay,
+                tap_y: None,
+            }
+        }
+        let on_a_row = TouchPresses {
+            overlay: &none,
+            tap_y: Some(50.0),
+        };
+
+        assert!(touch_pressed_last(false, &quiet, on_a_row));
+        assert!(touch_pressed_last(false, &quiet, on_overlay(&tap)));
+        assert!(touch_pressed_last(false, &quiet, on_overlay(&pause_tap)));
         // Nothing new pressed: keep whatever was last.
-        assert!(touch_pressed_last(true, &quiet, &none));
-        assert!(touch_pressed_last(true, &quiet, &hold));
-        assert!(!touch_pressed_last(false, &quiet, &hold));
+        assert!(touch_pressed_last(true, &quiet, on_overlay(&none)));
+        assert!(touch_pressed_last(true, &quiet, on_overlay(&hold)));
+        assert!(!touch_pressed_last(false, &quiet, on_overlay(&hold)));
+        // Android's Back says nothing about keys.
+        assert!(touch_pressed_last(true, &system_back(), on_overlay(&none)));
         // A key or pad press hands the hint back.
-        assert!(!touch_pressed_last(true, &key, &none));
-        assert!(!touch_pressed_last(true, &key, &hold));
+        assert!(!touch_pressed_last(true, &key, on_overlay(&none)));
+        assert!(!touch_pressed_last(true, &key, on_overlay(&hold)));
+    }
+
+    /// Android's Back button or gesture.
+    fn system_back() -> MenuInputs {
+        MenuInputs {
+            system_back: true,
+            ..Default::default()
+        }
+    }
+
+    /// A finger landing in the middle of row `i` of the view that `m` shows.
+    fn tap_row(m: &PauseMenu, i: usize) -> MenuInputs {
+        MenuInputs {
+            tap_y: Some(Rows::of(m.view, 0).unwrap().y(i) + 8.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn androids_back_opens_the_menu_and_backs_out_one_level_in_every_view() {
+        let s = Settings::default();
+        let k = Keymap::default();
+        for (view, parent) in [
+            (View::SettingsMenu, View::Top),
+            (View::InputMenu, View::SettingsMenu),
+            (View::InputTester, View::InputMenu),
+            (View::KeyConfig, View::InputMenu),
+            (View::PadConfig, View::InputMenu),
+            (View::ConfirmClearSave, View::Top),
+        ] {
+            let mut m = PauseMenu::new();
+            step(&mut m, &s, &k, system_back());
+            assert!(m.open);
+            m.view = view;
+            assert_eq!(step(&mut m, &s, &k, system_back()), None);
+            assert_eq!(m.view, parent, "from {view:?}");
+        }
+        let mut m = PauseMenu::new();
+        step(&mut m, &s, &k, system_back());
+        assert_eq!(
+            step(&mut m, &s, &k, system_back()),
+            Some(PauseAction::Resume)
+        );
+        assert!(!m.open);
+    }
+
+    #[test]
+    fn a_tap_chooses_the_row_under_it() {
+        let s = Settings::default();
+        let k = Keymap::default();
+        let mut m = PauseMenu::new();
+        // A tap doesn't open the menu.
+        let tap = MenuInputs {
+            tap_y: Some(50.0),
+            ..Default::default()
+        };
+        step(&mut m, &s, &k, tap);
+        assert!(!m.open);
+
+        step(&mut m, &s, &k, toggle());
+        let tap = tap_row(&m, item_settings_0());
+        assert_eq!(step(&mut m, &s, &k, tap), None);
+        assert_eq!(m.view, View::SettingsMenu);
+        let tap = tap_row(&m, SETTINGS_ITEM_FULLSCREEN);
+        assert_eq!(
+            step(&mut m, &s, &k, tap),
+            Some(PauseAction::ToggleFullscreen)
+        );
+        let tap = tap_row(&m, SETTINGS_ITEM_INPUT);
+        step(&mut m, &s, &k, tap);
+        assert_eq!(m.view, View::InputMenu);
+        let tap = tap_row(&m, INPUT_ITEM_TEST);
+        step(&mut m, &s, &k, tap);
+        assert_eq!(m.view, View::InputTester);
+
+        let mut m = PauseMenu::new();
+        step(&mut m, &s, &k, toggle());
+        let tap = tap_row(&m, 0);
+        assert_eq!(step(&mut m, &s, &k, tap), Some(PauseAction::Resume));
+        assert!(!m.open);
+    }
+
+    #[test]
+    fn a_tap_off_the_rows_does_nothing() {
+        let s = Settings::default();
+        let k = Keymap::default();
+        let mut m = PauseMenu::new();
+        step(&mut m, &s, &k, toggle());
+        let tap = tap_row(&m, top_count_0());
+        assert_eq!(step(&mut m, &s, &k, tap), None);
+        assert_eq!((m.open, m.view, m.top_selected), (true, View::Top, 0));
+    }
+
+    #[test]
+    fn a_tap_on_a_volume_makes_it_a_step_louder_and_wraps_to_silent() {
+        let k = Keymap::default();
+        let mut s = Settings::default();
+        let mut m = PauseMenu::new();
+        enter_settings_at(&mut m, &s, &k, 0);
+        let tap = tap_row(&m, SETTINGS_ITEM_MUSIC);
+        assert_eq!(
+            step(&mut m, &s, &k, tap),
+            Some(PauseAction::SetMusicVolume(0.0))
+        );
+        s.sfx_volume = 0.4;
+        let tap = tap_row(&m, settings_menu::SETTINGS_ITEM_SFX);
+        match step(&mut m, &s, &k, tap) {
+            Some(PauseAction::SetSfxVolume(v)) => assert!((v - 0.6).abs() < 1e-5),
+            other => panic!("expected SetSfxVolume, got {other:?}"),
+        }
+        // BTN1 on a volume still does nothing.
+        assert_eq!(step(&mut m, &s, &k, btn1()), None);
+    }
+
+    #[test]
+    fn clearing_the_save_by_touch_takes_a_second_tap_on_yes() {
+        let s = Settings::default();
+        let k = Keymap::default();
+        let mut m = PauseMenu::new();
+        step(&mut m, &s, &k, toggle());
+        let tap = tap_row(&m, item_clear_0());
+        step(&mut m, &s, &k, tap);
+        assert_eq!(m.view, View::ConfirmClearSave);
+        let yes = tap_row(&m, 1);
+        assert_eq!(step(&mut m, &s, &k, yes), None);
+        assert_eq!(m.view, View::ConfirmClearSave);
+        let no = tap_row(&m, 0);
+        assert_eq!(step(&mut m, &s, &k, no), None);
+        assert_eq!(m.view, View::Top, "one tap on No is enough");
+
+        let tap = tap_row(&m, item_clear_0());
+        step(&mut m, &s, &k, tap);
+        step(&mut m, &s, &k, yes);
+        assert_eq!(step(&mut m, &s, &k, yes), Some(PauseAction::ClearSave));
     }
 
     #[test]

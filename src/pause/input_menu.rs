@@ -9,6 +9,7 @@ use super::PauseMenu;
 use super::View;
 use super::inputs::MenuInputs;
 use super::key_config::KeyConfigState;
+use super::rows::Rows;
 use super::{draw_indicator, item_x_for};
 use crate::keymap::Keymap;
 use crate::pad_map::PadMap;
@@ -69,14 +70,14 @@ impl PauseMenu {
         &self,
         d: &mut D,
         font: &Font,
-        mut y: f32,
+        rows: Rows,
         res: crate::config::Resolution,
     ) {
         let size = crate::font::MONOGRAM_SIZE as f32;
-        let line_h = size + 6.0;
         let item_x = item_x_for(res);
         let labels = ["Test Input", "Configure Keys", "Configure Gamepad"];
         for (i, text) in labels.iter().enumerate() {
+            let y = rows.y(i);
             d.draw_text_ex(
                 font,
                 text,
@@ -88,7 +89,6 @@ impl PauseMenu {
             if i == self.input_menu_selected {
                 draw_indicator(d, self.time, item_x, y + size * 0.5);
             }
-            y += line_h;
         }
     }
 }

@@ -1,0 +1,3 @@
+-- "high score", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's af_heart (Apache License 2.0).
+return "4080193a15b07c7751a7f164132b432ea18a93ad2ea9fa286bb5baa466ada3294a939aa6ea20bb49aa9c7a12e33a25338a3eb6aacc194cadc4ae5067ccb0522b0818651204584e47a547254088ae4176351d2fec38c5cf10dcb46b0c37536143a973fc28a71a2bc14fdd93a6ec8420676dea921be652a835426c984aa6b13439e12a01474ba5b8ae3a082d97abbc91c1a5c4320bc6b6900dcb00f0"

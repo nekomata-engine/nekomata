@@ -701,7 +701,7 @@ synth.NOTCH = 3
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
 ---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
----@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote (see `synth.sfx`)
+---@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote or a factory word copied into the project (see `synth.sfx`)
 ---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
 ---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
 ---@field resonance? number   filter resonance `0..1` (default 0)

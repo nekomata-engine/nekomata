@@ -14,8 +14,9 @@
 //!
 //! Plaits gives harmonics' upper two thirds to LPC word banks, whose data
 //! comes from Texas Instruments ROMs; nekomata spreads the three vowel
-//! synths over the whole range instead and ships no words: a part's words
-//! are the author's own (see [`lpc_words`], [`lpc_encoder`]).
+//! synths over the whole range instead and ships none of those: a part's
+//! words are word files of the game's project (see [`lpc_words`],
+//! [`lpc_encoder`]).
 //!
 //! Ported from `plaits/dsp/engine/speech_engine.{h,cc}`. Copyright 2016
 //! Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].

@@ -2183,6 +2183,13 @@ impl Document {
         &self.patch
     }
 
+    /// Whether the selected part lists fewer words than it can
+    /// ([`Command::AddWord`] adds none to a full one).
+    pub(crate) fn takes_a_word(&self) -> bool {
+        let words = &self.patch.part(self.at().part).words;
+        words.as_ref().map_or(0, Vec::len) < MAX_WORDS
+    }
+
     /// The part (and modulator slot) part edits go to, always one the
     /// instrument has.
     pub(crate) fn at(&self) -> At {

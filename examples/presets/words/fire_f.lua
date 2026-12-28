@@ -1,0 +1,3 @@
+-- "fire", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's af_heart (Apache License 2.0).
+return "0008d83e13cad454a4a64629521a93d426b5c8b97770abd5229752c929569b547c9415d92e52d15e111837c885cb5460d2a01526d3c14983dd1475b5c84d6e77d8b16237782dd2d8989d34d644a3e5729c5b128d96ca715d0934d222d758c5614a9a54e3b44026a15259dc9347b459068007"

@@ -56,6 +56,10 @@ cat-art:
 stand-ins:
     python3 scripts/gen_stand_ins.py
 
+# Regenerate the factory words (examples/presets/words/), all of them or the ones named (`just factory-words ready game_over`). Requires uv; downloads a 120 MB voice model once. Listen to a word after changing it.
+factory-words *words:
+    uv run scripts/gen_factory_words.py {{ words }}
+
 [doc("""
 Regenerate THIRD_PARTY_LICENSES.md from the current Cargo.lock. Requires
 `cargo install cargo-about --features cli`. Run as part of release prep;

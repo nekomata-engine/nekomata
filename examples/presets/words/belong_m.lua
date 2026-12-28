@@ -1,0 +1,3 @@
+-- "belong", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "00803a43d9a33d49cbbb36d7c0b5231f423c9bd6b6a2098d327e128ac6c8a625ae2912aca9a4da2eafc07a8a129724b39a169e9392a8678dad6a8a43ba44cf28298c661b3da39430f84d6a7752e2e8b631c3494bb3e82577bbad2ca256d4ed95aec85a0e739cbaa26ad1cd72188acc66132b66ae52d305c38ab11976478d46da2c602c3d0da0a62828c9e84ada9e515c241eb17a520de1ca00000f"

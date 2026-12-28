@@ -10,7 +10,8 @@
 //! Enter gives it to the part), for a sample part its play mode, for
 //! `synth.SIX_OP` its DX7 voice, and for
 //! `synth.SPEECH` its words: the row lists them, and the words picker
-//! removes one or adds a word file from the project's `words/` folder.
+//! removes one, adds a word file from the project's `words/` folder, or
+//! copies a factory word ([`factory_words`]) there and adds the copy.
 //! The display-only [`screen`] shows the selected part (a sample part's
 //! waveform in place of the model controls, marked where its start, loop
 //! start, length and slices fall); four encoders
@@ -62,6 +63,7 @@ use super::bounce;
 use super::editor_file::{self, ConfirmDelete, EditorFiles, Event, scroll_to};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::factory_presets::{self, FactoryPreset};
+use super::factory_words;
 use super::instrument_banks::{self, Selection, View};
 use super::instrument_doc::{
     self, Command, Document, Field, InstrumentDoc, InstrumentKind, Lock, ModChoice, PartDoc,
@@ -74,6 +76,7 @@ use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::{
     DEFAULT_LFO_HZ, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape,
 };
+use crate::plaits::lpc_words::MAX_WORDS;
 use crate::plaits::{FilterType, Model, dx7};
 use crate::sample::PlayMode;
 use crate::tools::theme;
@@ -89,6 +92,9 @@ const VALUE_SECS: f32 = 1.0;
 /// before it is released: no key is holding it.
 const AUTO_RELEASE_SECS: f32 = 0.4;
 
+/// The toast on adding a word outside a project.
+const NO_WORDS_FOLDER: &str = "words live in a project's words/ folder";
+
 /// A list that opens over the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Picker {
@@ -101,7 +107,7 @@ enum Picker {
     /// The selected 6-op FM part's DX7 voice.
     Dx7,
     /// The selected speech part's words: remove one, or add one of the
-    /// project's word files.
+    /// project's word files or a factory word.
     Words,
     /// The factory presets, by category: New's starting point.
     FactoryPresets,
@@ -120,6 +126,8 @@ enum Pick {
     BankVoice(usize),
     /// The project's word file `words/<name>.lua`: read when picked.
     AddWord(String),
+    /// The factory word of this name: copied into the project when picked.
+    FactoryWord(&'static str),
     /// Factory preset `i` of the library.
     FactoryPreset(usize),
     /// A category's label: picks nothing.
@@ -312,6 +320,28 @@ impl State {
                 self.pending.push(Command::FactoryPreset(preset));
                 if !note.is_empty() {
                     self.toast = Some(note);
+                }
+            }
+            Err(reason) => self.toast = Some(reason),
+        }
+    }
+
+    /// Copies factory word `name` into the project and adds the copy to the
+    /// selected part. A full part copies nothing.
+    fn pick_factory_word(&mut self, name: &str) {
+        if self.doc().is_some_and(|doc| !doc.takes_a_word()) {
+            self.toast = Some(format!("a part speaks at most {MAX_WORDS} words"));
+            return;
+        }
+        let Some(project) = self.files.kind_mut().project.clone() else {
+            self.toast = Some(NO_WORDS_FOLDER.into());
+            return;
+        };
+        match factory_words::copy(name, &project) {
+            Ok(copied) => {
+                self.picked_word = Some(name.to_string());
+                if copied {
+                    self.toast = Some(format!("words/{name}.lua is now the project's own"));
                 }
             }
             Err(reason) => self.toast = Some(reason),
@@ -1128,7 +1158,7 @@ pub(super) fn after_draw(state: &mut State) {
         {
             Some(Ok(word)) => state.pending.push(Command::AddWord(word)),
             Some(Err(reason)) => state.toast = Some(reason),
-            None => state.toast = Some("words live in a project's words/ folder".into()),
+            None => state.toast = Some(NO_WORDS_FOLDER.into()),
         }
     }
     for command in std::mem::take(&mut state.pending) {
@@ -1450,7 +1480,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         }
         let r = dx7_button();
         let shown = if words.is_empty() {
-            "add words from words/".to_string()
+            "pick words to speak".to_string()
         } else {
             words.join(", ")
         };
@@ -1692,6 +1722,13 @@ fn picker_entries(
                     .iter()
                     .map(|name| (format!("add {name}"), Pick::AddWord(name.clone()))),
             );
+            entries.push(("FACTORY WORDS".into(), Pick::Heading));
+            entries.extend(
+                factory_words::WORDS
+                    .iter()
+                    .filter(|(name, _)| !project_words.iter().any(|own| own == name))
+                    .map(|&(name, _)| (format!("  add {name}"), Pick::FactoryWord(name))),
+            );
             (entries, None)
         }
         Picker::Source => {
@@ -1806,7 +1843,8 @@ fn draw_picker(
         Some((_, Pick::FactoryPreset(i))) => {
             state.pick_factory_preset(*i);
         }
-        // A label stays open: pick a factory preset under it.
+        Some((_, Pick::FactoryWord(name))) => state.pick_factory_word(name),
+        // A label stays open: pick an entry under it.
         Some((_, Pick::Heading)) => return,
         None => {}
     }
@@ -2809,7 +2847,7 @@ mod tests {
         assert_eq!(current, None);
         let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(
-            labels,
+            labels[..3],
             ["remove a7e832cc...", "add bye", "add hello"],
             "the part's words, then the project's word files"
         );
@@ -2820,6 +2858,99 @@ mod tests {
             hex: String::new(),
         };
         assert_eq!(linked.label(), "hi");
+    }
+
+    #[test]
+    fn the_words_picker_ends_with_the_factory_words_the_project_lacks() {
+        let speech = part("return { model = synth.SPEECH }");
+        let project = ["hello".to_string(), "ready_m".to_string()];
+        let (entries, _) = picker_entries(Picker::Words, &speech, &[], &project, &[], None);
+        assert_eq!(
+            entries[1],
+            ("add ready_m".into(), Pick::AddWord("ready_m".into()))
+        );
+        assert_eq!(entries[2], ("FACTORY WORDS".into(), Pick::Heading));
+        let factory = &entries[3..];
+        assert_eq!(
+            factory.len(),
+            factory_words::WORDS.len() - 1,
+            "all but the one the project has"
+        );
+        assert!(factory.contains(&("  add ready_f".into(), Pick::FactoryWord("ready_f"))));
+        assert!(
+            !factory
+                .iter()
+                .any(|(_, p)| *p == Pick::FactoryWord("ready_m"))
+        );
+    }
+
+    /// A project whose open instrument, `talk`, is a speech part.
+    fn speech_project() -> (tempfile::TempDir, State) {
+        let (dir, mut state) = project();
+        std::fs::write(
+            dir.path().join("instruments/talk.lua"),
+            "return { model = synth.SPEECH }",
+        )
+        .unwrap();
+        state.select("talk");
+        (dir, state)
+    }
+
+    /// The names of the words the open instrument's first part links.
+    fn linked_words(state: &State) -> Vec<String> {
+        let words = &state.doc().unwrap().patch().first.words;
+        words.iter().flatten().map(|w| w.label()).collect()
+    }
+
+    #[test]
+    fn picking_a_factory_word_copies_it_and_links_the_copy() {
+        let (dir, mut state) = speech_project();
+        state.pick_factory_word("ready_m");
+        after_draw(&mut state);
+        assert!(dir.path().join("words/ready_m.lua").exists());
+        assert_eq!(linked_words(&state), ["ready_m"]);
+        assert_eq!(
+            state.toast.as_deref(),
+            Some("words/ready_m.lua is now the project's own")
+        );
+        let saved = std::fs::read_to_string(dir.path().join("instruments/talk.lua")).unwrap();
+        assert!(
+            saved.contains("words = { require(\"words.ready_m\") }"),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn a_factory_word_that_cant_be_saved_is_not_linked() {
+        let (dir, mut state) = speech_project();
+        std::fs::write(dir.path().join("words"), "a file, not a folder").unwrap();
+        state.pick_factory_word("ready_m");
+        after_draw(&mut state);
+        let toast = state.toast.take().unwrap();
+        assert!(
+            toast.starts_with("can't save words/ready_m.lua: "),
+            "{toast}"
+        );
+        assert!(linked_words(&state).is_empty());
+    }
+
+    #[test]
+    fn a_part_that_lists_every_word_it_can_copies_no_factory_word() {
+        let (dir, mut state) = speech_project();
+        let word = "'a7e832cccd6cdffce6378707', ".repeat(MAX_WORDS);
+        std::fs::write(
+            dir.path().join("instruments/full.lua"),
+            format!("return {{ model = synth.SPEECH, words = {{ {word} }} }}"),
+        )
+        .unwrap();
+        state.select("full");
+        state.pick_factory_word("ready_m");
+        after_draw(&mut state);
+        assert_eq!(
+            state.toast.as_deref(),
+            Some("a part speaks at most 32 words")
+        );
+        assert!(!dir.path().join("words").exists());
     }
 
     #[test]

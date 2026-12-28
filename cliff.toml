@@ -66,6 +66,14 @@ sort_commits = "oldest"
 # one standing for several commits, the others skipped below. A pattern
 # quotes enough of the subject to match no later commit, and ends in `.*`.
 commit_preprocessors = [
+  # 4.3.0
+  { pattern = '^feat\(song\): bounce a song to a stereo WAV file with `nekomata bounce --song.*', replace = "feat(song): `nekomata bounce --song` prints a song to a stereo WAV file: the whole song, its loop alone with `--loop`, or a file per track with `--tracks`" },
+  { pattern = '^feat\(synth\): 48 factory words for the speech model, in two voices.*', replace = "feat(synth): 48 factory words for the speech model, in two voices, copied into your project from the instrument editor's WORDS list" },
+  { pattern = '''^feat\(input\): set a game's own default keys and gamepad buttons in _config\(\).*''', replace = "feat(input): `default_keys` and `default_pad` in `_config()` set a game's own default keys and gamepad buttons" },
+  { pattern = '^feat\(util\): util\.stepper runs a frame-counted game at the same speed on.*', replace = "feat(util): `util.stepper` runs a frame-counted game at the same speed on any display" },
+  { pattern = '^feat\(init\): agents know how a game gets on the website and is checked on.*', replace = "feat(init): the guidance for coding agents covers checking a game on GitHub and sharing it on the website" },
+  { pattern = '^feat\(site\): the front page shows games made with Nekomata.*', replace = "feat(site): the front page and the menu lead to the games made with Nekomata" },
+  { pattern = '^feat\(site\): a leaderboard library for games, one Lua file to copy.*', replace = "feat(site): a leaderboard library to copy into your game, one Lua file, which can send a recording of the run to check its score" },
   # 4.1.0
   { pattern = '^feat\(api\): games open ws:// connections and exchange messages on.*', replace = "feat(api): games go online: `net.connect` opens a WebSocket connection to your server, on desktop, web and Android" },
   { pattern = '^feat\(tools\): nekomata tools opens an instrument, song or animation.*', replace = "feat(tools): `nekomata tools` opens an instrument, song or animation file in its tab, also from your code editor" },
@@ -136,7 +144,10 @@ commit_parsers = [
   { footer = '^[Cc]hangelog: *skip', skip = true },
   # The same, for commits already on main without that line.
   # 4.3.0
-  { field = "id", skip = true, pattern = '^(d17e6236e052|b7814e0a1c00)' },
+  { field = "id", skip = true, pattern = '''(?x)^(
+    02a414d7887b|2a79398dc2d5|42f150599f44|59d61d5a5e52|69899c4f8a94|
+    840cdcc44b90|b7814e0a1c00|cd031419946d|d17e6236e052|f9fdbe6819f7
+  )''' },
   # 4.1.0
   { field = "id", skip = true, pattern = '''(?x)^(
     231fde5e361e|24b843094e55|2de69439eec4|3d43bd2876f1|3f75cbf0717b|

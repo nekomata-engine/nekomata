@@ -6,8 +6,8 @@ Date: 2026-12-17
 
 Accepted. Builds on ADR 0021 (instruments) and ADR 0014 (editor files
 linked by `require`). Replaces the instrument editor's nine category
-presets. Amended 2026-12-24: a preset may play a stand-in sample (see the
-end).
+presets. Amended 2026-12-24: a preset may play a stand-in sample. Amended
+2026-12-28: words for the speech model ship the same way (see the end).
 
 ## Context
 
@@ -126,3 +126,31 @@ recording: the envelope, the level and the degrade.
 Rejected: a part that names a model to play until its file exists (a
 mistyped name would play the wrong sound in a shipped game), and a silent
 empty slot (nothing to hear while browsing, and easy to ship).
+
+## Amendment, 2026-12-28 (factory words)
+
+The speech model can say a word only from a word file, and nekomata ships
+none: Plaits' words come from Texas Instruments ROMs. A game author has to
+record one before hearing the model talk.
+
+- **Nekomata ships factory words**: 48 English words picked for games, each
+  in a male (`ready_m`) and a female (`ready_f`) voice.
+- **Copied, never linked**, like the presets. They are word files in
+  `examples/presets/words/`, the only copy, which the engine embeds. The
+  instrument editor copies one into the project's `words/` and links that.
+  A file already there is used as it is: it may be the author's recording.
+- **The voices are generated**, by the Kokoro-82M text-to-speech model
+  (`am_michael` and `af_heart`), which won a listening test of six voices
+  played through the speech model. This is an exception to "our own sound
+  data only". Kokoro's weights and voices are under the Apache License 2.0,
+  and its authors state that it was trained only on permissive or
+  non-copyrighted audio, some of it made by commercial speech models.
+- **The script is kept, the recordings aren't.** A script holds each word's
+  text and settings, so a word can be made again or added.
+
+Rejected: words built into the engine by name, as `dx7 = "bell"` is (a
+retuned word would change games already made, and a name could never be
+taken back); a maintainer's own recordings (each new word would need another
+session that matches the first); the Flite voices (the clearest licence, but
+they sounded worse); and eSpeak NG (the program is under the GPL, and what
+that means for its output is a question we don't need to have).

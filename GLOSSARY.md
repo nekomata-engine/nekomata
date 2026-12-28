@@ -749,13 +749,19 @@ details, no specs.
   voice's name or as hex digits `nekomata dx7` converts from a `.syx` file.
   _Avoid_: DX7 patch (Yamaha's word), preset, cartridge.
 - **Word file** — one word for the speech **model** to speak, recorded by
-  the game author and LPC-10 encoded by `nekomata word` (25 ms frames of
-  energy, pitch and reflection coefficients, the bitstream Plaits' word
-  decoder reads). A Lua module under the **project**'s `words/` folder
+  the game author, or copied from a **factory word**, and LPC-10 encoded by
+  `nekomata word` (25 ms frames of energy, pitch and reflection
+  coefficients, the bitstream Plaits' word decoder reads). A Lua module under the **project**'s `words/` folder
   returning the word as hex digits; a **part** lists up to 32 with
   `words = { require("words.<name>"), ... }` and harmonics picks one.
   _Avoid_: word bank (Plaits' fixed sets of TI words, which nekomata
   doesn't ship), phrase, sample.
+- **Factory word** (ADR 0022) — a **word file** shipped with the engine, in
+  a male and a female voice (`ready_m`, `ready_f`), that the **instrument
+  editor** copies into a **project**'s `words/` when a speech **part** picks
+  it, never over a file already there. As with a **factory preset**, the
+  copy is the project's own: a game never links to a factory word.
+  _Avoid_: word bank, built-in word.
 - **LFO** (ADR 0021) — a **modulator** that repeats a contour at a
   rate in Hz or at a beat division locked to the **song**'s
   tempo; played as a sound effect, with no clock, it keeps 120 bpm.

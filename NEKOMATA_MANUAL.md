@@ -2977,7 +2977,7 @@ end
 ```
 
 Start each word once `synth.is_playing` says the one before it is over.
-`examples/presets` plays every factory word and does this for a whole phrase.
+`examples/presets` plays every factory word and does this for a whole sentence.
 
 #### Writing a DX7 voice
 

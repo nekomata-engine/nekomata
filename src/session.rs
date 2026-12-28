@@ -4169,11 +4169,11 @@ mod tests {
         engine().install_part_renderers_for_test();
         let mut game = load_example("examples/presets/main.lua");
         let lua = &game.frame().lua;
-        lua.load("StopAll() SayPhrase()").exec().unwrap();
+        lua.load("StopAll() SaySentence()").exec().unwrap();
         let mut said: Vec<String> = Vec::new();
         for _ in 0..600 {
             let word: Option<String> = lua
-                .load("_update() return State.phrase and Phrase[State.phrase]")
+                .load("_update() return State.sentence and Sentence[State.sentence]")
                 .eval()
                 .unwrap();
             let Some(word) = word else { break };
@@ -4183,8 +4183,14 @@ mod tests {
             engine().render_for_test(800);
         }
         assert_eq!(said.join(" "), "all your base are belong to us");
-        let over: bool = lua.load("return State.phrase == nil").eval().unwrap();
-        assert!(over, "the phrase ends");
+        let over: bool = lua.load("return State.sentence == nil").eval().unwrap();
+        assert!(over, "the sentence ends");
+        let cut: bool = lua
+            .load("SaySentence() PlayDemo(1) return State.sentence == nil")
+            .eval()
+            .unwrap();
+        assert!(cut, "a demo stops the sentence");
+        lua.load("StopAll()").exec().unwrap();
     }
 
     /// The presets example plays a demo per genre: each compiles headless

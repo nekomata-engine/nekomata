@@ -12,4 +12,5 @@ audio. No recording of a person was made for nekomata.
 
 **How to change them.** Don't edit a file: change the word's line in
 `scripts/gen_factory_words.py` and run `just factory-words <word>`, then
-listen to it.
+listen to it. A new word also goes in the `Words` list of `../main.lua` and in
+the manual.

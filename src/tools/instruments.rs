@@ -92,6 +92,9 @@ const VALUE_SECS: f32 = 1.0;
 /// before it is released: no key is holding it.
 const AUTO_RELEASE_SECS: f32 = 0.4;
 
+/// The toast on adding a word outside a project.
+const NO_WORDS_FOLDER: &str = "words live in a project's words/ folder";
+
 /// A list that opens over the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Picker {
@@ -326,16 +329,12 @@ impl State {
     /// Copies factory word `name` into the project and adds the copy to the
     /// selected part. A full part copies nothing.
     fn pick_factory_word(&mut self, name: &str) {
-        let full = self.doc().is_some_and(|doc| {
-            let words = &doc.patch().part(doc.at().part).words;
-            words.as_ref().is_some_and(|w| w.len() >= MAX_WORDS)
-        });
-        if full {
+        if self.doc().is_some_and(|doc| !doc.takes_a_word()) {
             self.toast = Some(format!("a part speaks at most {MAX_WORDS} words"));
             return;
         }
         let Some(project) = self.files.kind_mut().project.clone() else {
-            self.toast = Some("words live in a project's words/ folder".into());
+            self.toast = Some(NO_WORDS_FOLDER.into());
             return;
         };
         match factory_words::copy(name, &project) {
@@ -1159,7 +1158,7 @@ pub(super) fn after_draw(state: &mut State) {
         {
             Some(Ok(word)) => state.pending.push(Command::AddWord(word)),
             Some(Err(reason)) => state.toast = Some(reason),
-            None => state.toast = Some("words live in a project's words/ folder".into()),
+            None => state.toast = Some(NO_WORDS_FOLDER.into()),
         }
     }
     for command in std::mem::take(&mut state.pending) {
@@ -2872,7 +2871,11 @@ mod tests {
         );
         assert_eq!(entries[2], ("FACTORY WORDS".into(), Pick::Heading));
         let factory = &entries[3..];
-        assert_eq!(factory.len(), 95, "all but the one the project has");
+        assert_eq!(
+            factory.len(),
+            factory_words::WORDS.len() - 1,
+            "all but the one the project has"
+        );
         assert!(factory.contains(&("  add ready_f".into(), Pick::FactoryWord("ready_f"))));
         assert!(
             !factory

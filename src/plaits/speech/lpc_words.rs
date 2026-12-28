@@ -1,8 +1,9 @@
 //! LPC-10 words: the bit-packed format speaking toys stored their
 //! vocabulary in, which Plaits' word banks use. A game author's speech part
 //! lists its own words (`words`), each the hex digits of one word that
-//! `nekomata word` encodes from a recording; nekomata ships none (Plaits'
-//! come from Texas Instruments ROMs).
+//! `nekomata word` encodes from a recording. nekomata's own factory words
+//! (ADR 0022) are copied into a game's project first; it ships none of
+//! Plaits' words, which come from Texas Instruments ROMs.
 //!
 //! A note-on can't carry a list of words (the event ring's events stay
 //! small), so the game thread [`register`]s a part's words once as a

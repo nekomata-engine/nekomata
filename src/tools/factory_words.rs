@@ -5,7 +5,12 @@
 //!
 //! The instrument editor's words picker lists [`WORDS`] and [`copy`]s the
 //! picked one into the project, whose own it is from then on: a game never
-//! links to a factory word. `scripts/gen_factory_words.py` makes the files.
+//! links to a factory word.
+//!
+//! Adding a word is adding it to `scripts/gen_factory_words.py`, which makes
+//! the files, to the example game's `Words` list in
+//! `examples/presets/main.lua` (Lua can't list a folder; a session test
+//! checks the two agree), and to the manual's list.
 
 use super::factory_presets::write_new;
 use std::path::Path;

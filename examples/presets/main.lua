@@ -14,7 +14,7 @@
 --   BTN2 (K / B) : stop every sound and the demo
 --   BTN3 (L / Y) : stop what plays, then play the next genre demo
 --                  (songs/); after the last, stop. On the words' page, say
---                  a phrase
+--                  a sentence
 --   BTN4 (; / X) : on the words' page, change voice
 
 -- Every file in instruments/, in the picker's order: by category, then by
@@ -236,7 +236,7 @@ Words = {
 }
 
 -- What BTN3 says on the words' page.
-Phrase = { "all", "your", "base", "are", "belong", "to", "us" }
+Sentence = { "all", "your", "base", "are", "belong", "to", "us" }
 
 -- An instrument that speaks `words` in `voice`, "m" or "f": one speech part
 -- listing them all. At 100 Hz with morph at 1 a word plays as recorded.
@@ -249,39 +249,39 @@ local function speaker(words, voice)
 end
 
 local speakers = { m = {}, f = {} }
-local phrase_speakers = {}
+local sentence_speakers = {}
 for voice, by_word in pairs(speakers) do
   for i, word in ipairs(Words) do
     by_word[i] = speaker({ word }, voice)
   end
-  phrase_speakers[voice] = speaker(Phrase, voice)
+  sentence_speakers[voice] = speaker(Sentence, voice)
 end
 
--- Says word `i` in `voice` and returns its voice id.
+-- Says word `i` in `voice` and returns the synth's id for it.
 function Say(i, voice)
   return synth.sfx(speakers[voice][i])
 end
 
--- Says word `i` of the phrase. The part lists every word of it, and
+-- Says word `i` of the sentence. The part lists every word of it, and
 -- `harmonics` picks one: they share 0 to 1 equally.
-local function say_phrase_word(i)
-  local talk = phrase_speakers[State.voice]
-  talk.harmonics = (i - 0.5) / #Phrase
-  State.phrase = i
-  State.phrase_id = synth.sfx(talk)
+local function say_sentence_word(i)
+  local talk = sentence_speakers[State.voice]
+  talk.harmonics = (i - 0.5) / #Sentence
+  State.sentence = i
+  State.sentence_id = synth.sfx(talk)
 end
 
--- Starts the phrase; `_update` says each next word once the last one ends.
-function SayPhrase()
-  say_phrase_word(1)
+-- Starts the sentence; `_update` says each next word once the last one ends.
+function SaySentence()
+  say_sentence_word(1)
 end
 
-local function update_phrase()
-  if not State.phrase or synth.is_playing(State.phrase_id) then return end
-  if State.phrase < #Phrase then
-    say_phrase_word(State.phrase + 1)
+local function update_sentence()
+  if not State.sentence or synth.is_playing(State.sentence_id) then return end
+  if State.sentence < #Sentence then
+    say_sentence_word(State.sentence + 1)
   else
-    State.phrase = nil
+    State.sentence = nil
   end
 end
 
@@ -310,25 +310,28 @@ local function stop_demo()
   State.playing = nil
 end
 
+-- Stops every sound: the demo, held and ringing notes, and the sentence.
+local function silence()
+  stop_demo()
+  synth.stop_all()
+  State.sentence = nil
+end
+
 -- Plays demo `i` alone and returns its handle. Everything playing stops
 -- first: the demo before it and any preset still sounding. Stopping
 -- releases notes, so a long pad tail can still fade under the new demo.
 function PlayDemo(i)
-  stop_demo()
-  synth.stop_all()
+  silence()
   State.demo = i
   State.playing = song.compile(Demos[i].song)
   song.play(State.playing)
   return State.playing
 end
 
--- Stops every sound: held presets, ringing ones and the demo. The demo
--- button then starts again from the first demo.
+-- Stops every sound. The demo button then starts again from the first demo.
 function StopAll()
-  stop_demo()
-  synth.stop_all()
+  silence()
   State.demo = #Demos + 1
-  State.phrase = nil
 end
 
 -- How many preset rows fit on the screen.
@@ -355,16 +358,17 @@ end
 function _init()
   -- page: "presets" or "words"; lists: each page's picked row (at) and the
   -- rows above the screen (scroll); demo: the demo last started (past the
-  -- last: none); playing: its song handle; voice: who says the words;
-  -- phrase: the word of the phrase being said, if any; phrase_id: its voice.
+  -- last: none); playing: its song handle; voice: who says the words, "m" or "f";
+  -- sentence: the word of the sentence being said, if any; sentence_id: the
+  -- synth's id for it.
   State = {
     page = "presets",
     lists = { presets = { at = 1, scroll = 0 }, words = { at = 1, scroll = 0 } },
     demo = #Demos + 1,
     playing = nil,
     voice = "m",
-    phrase = nil,
-    phrase_id = nil,
+    sentence = nil,
+    sentence_id = nil,
   }
 end
 
@@ -393,14 +397,18 @@ end
 
 local function update_words()
   update_list(State.lists.words, #Words)
-  if input.pressed(input.BTN4) then State.voice = State.voice == "m" and "f" or "m" end
+  if input.pressed(input.BTN4) then
+    -- One voice says a sentence to its end: changing it stops the sentence.
+    StopAll()
+    State.voice = State.voice == "m" and "f" or "m"
+  end
   if input.pressed(input.BTN1) then
     StopAll()
     Say(State.lists.words.at, State.voice)
   end
   if input.pressed(input.BTN3) then
     StopAll()
-    SayPhrase()
+    SaySentence()
   end
 end
 
@@ -414,7 +422,7 @@ function _update()
   else
     update_words()
   end
-  update_phrase()
+  update_sentence()
 end
 
 -- The demo line at `y`: which demo plays, and how far through it is.
@@ -453,11 +461,11 @@ local function draw_list(list, names, ending)
   end
 end
 
--- The phrase at `y`, up to the word being said.
-local function draw_phrase(y)
-  local said = table.concat(Phrase, " ", 1, State.phrase or 0)
-  gfx.text(State.phrase and said or "phrase: none", 8, y,
-    State.phrase and gfx.COLOR_GREEN or gfx.COLOR_DARK_GRAY)
+-- The sentence at `y`, up to the word being said.
+local function draw_sentence(y)
+  local said = table.concat(Sentence, " ", 1, State.sentence or 0)
+  gfx.text(State.sentence and said or "sentence: none", 8, y,
+    State.sentence and gfx.COLOR_GREEN or gfx.COLOR_DARK_GRAY)
 end
 
 function _draw()
@@ -467,12 +475,12 @@ function _draw()
     gfx.text("factory presets: instruments/<name>.lua", 8, 6, gfx.COLOR_WHITE)
     draw_list(State.lists.presets, Presets, ".lua")
     draw_demo(line)
-    help = "LEFT/RIGHT words  BTN1 play  BTN2 stop  BTN3 demo"
+    help = "RIGHT words  BTN1 play  BTN2 stop  BTN3 demo"
   else
     gfx.text("factory words: words/<word>_<voice>.lua", 8, 6, gfx.COLOR_WHITE)
     draw_list(State.lists.words, Words, "_" .. State.voice .. ".lua")
-    draw_phrase(line)
-    help = "LEFT/RIGHT presets  BTN1 say  BTN3 phrase  BTN4 voice"
+    draw_sentence(line)
+    help = "BTN1 say  BTN2 stop  BTN3 sentence  BTN4 voice"
   end
   gfx.text(help, 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

@@ -391,7 +391,8 @@ details, no specs.
 
 - **Pause menu** — the built-in overlay every game gets, offering
   Continue, **menu items**, **settings** and input remapping, **reset**,
-  Clear Save, and Quit.
+  Clear Save (which wipes the **save data**, then does a **reset**), and
+  Quit.
 - **Menu item** — a game-registered row on the **pause menu**, cleared on
   every **reset**.
 

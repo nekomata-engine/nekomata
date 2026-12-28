@@ -494,6 +494,20 @@ impl Game {
         true
     }
 
+    /// Clears the game's **save data**, then **resets** it ([`Game::reset`]),
+    /// so what it loaded before can't be saved again. Returns whether the
+    /// save was cleared: a clear that fails is logged and leaves the game
+    /// running as it was.
+    pub(crate) fn clear_save(&mut self) -> bool {
+        if let Err(e) = crate::save::clear_save(&self.link.game_id) {
+            crate::msg::err!("save clear failed: {e}");
+            return false;
+        }
+        crate::msg::info!("save data cleared");
+        self.reset();
+        true
+    }
+
     /// Calls the callback of the **menu item** at `idx`, the way picking
     /// its pause-menu row does. Returns whether the pause menu stays open:
     /// the callback returned `true`. A callback error becomes the last
@@ -2643,6 +2657,70 @@ mod tests {
             assert!(stale.is_nil(), "loaded modules from the old run survive");
             assert_eq!((loads, inits), (1, 1), "the chunk and _init run once");
             assert_eq!(hp, 3, "required modules load again");
+        }
+
+        /// A game that keeps its best score in memory, as most do: loaded in
+        /// `_init`, written back by a later save. Each caller names its own
+        /// save, since tests run side by side.
+        #[cfg(desktop)]
+        fn game_with_a_save(game_id: &'static str) -> Game {
+            let vfs = project(&[(
+                "main.lua",
+                r#"
+                function _init() State = neko.load() or { best = 0 } end
+                function Save() neko.save(State) end
+                "#,
+            )]);
+            let id = crate::game_id::GameId::resolve(Some(game_id), None, None);
+            crate::save::write_save(&id, r#"{"best":900}"#).unwrap();
+            let game = Game::build(
+                &vfs,
+                true,
+                crate::config::declared_lua_vm(&vfs),
+                move |_| Ok(EngineLink::headless(id)),
+            )
+            .unwrap();
+            assert_eq!(best(&game), 900, "the game starts from its save");
+            game
+        }
+
+        #[cfg(desktop)]
+        fn best(game: &Game) -> i32 {
+            game.lua.load("return State.best").eval().unwrap()
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn clearing_the_save_resets_the_game_so_old_data_stays_gone() {
+            let _audio = crate::audio_engine::lock_engine_for_test();
+            let mut game = game_with_a_save("com.nekomata.test-clear-save");
+
+            assert!(game.clear_save(), "the save was cleared");
+
+            assert!(game.last_error().is_none(), "{:?}", game.last_error());
+            assert_eq!(best(&game), 0, "the game starts as on its first run");
+            game.lua.load("Save()").exec().unwrap();
+            let saved: i32 = game.lua.load("return neko.load().best").eval().unwrap();
+            assert_eq!(saved, 0, "a later save doesn't bring the old data back");
+
+            crate::save::clear_save(&game.link().game_id).unwrap();
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_clear_that_fails_leaves_the_game_running() {
+            let mut game = game_with_a_save("com.nekomata.test-clear-save-fails");
+            game.lua.load("State.best = 950").exec().unwrap();
+            // A folder where the save file was: removing it as a file fails,
+            // for root too.
+            let path = crate::save::save_path(&game.link().game_id).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+
+            assert!(!game.clear_save(), "the clear reports it failed");
+            assert_eq!(best(&game), 950, "the run goes on");
+
+            std::fs::remove_dir(&path).unwrap();
         }
 
         #[test]

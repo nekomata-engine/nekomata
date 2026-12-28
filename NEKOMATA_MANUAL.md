@@ -4129,6 +4129,10 @@ Engine-level info.
   Save data is one JSON file. Nest your own structure inside it (settings,
   unlocks, run state). There are no slots at the engine level.
 
+  When the player picks **Clear Save Data** in the pause menu, the save is
+  deleted and the game [resets](#reset): `_init` runs again and `neko.load()`
+  returns `nil`, as on the first run.
+
   For achievements, copy the
   [achievements library](https://nekomata-engine.github.io/community/libraries/achievements.html)
   into your game: one Lua file that unlocks each one once, counts towards goals
@@ -4801,7 +4805,8 @@ for some examples.
 ### Reset
 
 Press **F5** (or **Ctrl+R** / **Cmd+R**) to reset the game; the pause menu's
-**Reset Game** item does the same. Where a live reload keeps your game state, a
+**Reset Game** item does the same, and **Clear Save Data** does it once the save
+is deleted. Where a live reload keeps your game state, a
 reset throws it all away without restarting the session: the engine builds a
 fresh Lua state, runs your main script and its `require`s from scratch, calls
 `_config`, and then calls `_init`.
@@ -4825,7 +4830,8 @@ What a reset leaves alone:
   `State`, set in `_init`, for a per-run timer.
 - Music and sound effects already playing. Stop them in `_init` if you want silence on
   reset.
-- On-disk state: save data, pause-menu volumes, the fullscreen setting, and
+- On-disk state: save data (unless **Clear Save Data** did the reset, which
+  deletes it first), pause-menu volumes, the fullscreen setting, and
   keyboard / gamepad remaps.
 - Loaded assets (`sprites.png`, images, samples, music).
 - The window, and every other [`_config`](#_config) setting: changes apply on

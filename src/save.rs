@@ -246,7 +246,7 @@ mod web {
     unsafe extern "C" {
         fn neko_save_write(key: *const c_char, val: *const c_char);
         fn neko_save_read(key: *const c_char) -> *mut c_char;
-        fn neko_save_remove(key: *const c_char);
+        fn neko_save_remove(key: *const c_char) -> i32;
         fn neko_save_free(val: *mut c_char);
     }
 
@@ -284,8 +284,11 @@ mod web {
     /// Generic key/value delete from the JS-side storage shim.
     pub(crate) fn kv_remove(key: &str) -> std::io::Result<()> {
         let key = CString::new(key).map_err(|_| std::io::Error::other("key contained NUL byte"))?;
-        unsafe {
-            neko_save_remove(key.as_ptr());
+        // SAFETY: `key` is a live C string for the length of the call.
+        if unsafe { neko_save_remove(key.as_ptr()) } == 0 {
+            return Err(std::io::Error::other(
+                "the browser refused to remove it from local storage",
+            ));
         }
         Ok(())
     }

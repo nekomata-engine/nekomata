@@ -365,6 +365,37 @@ impl Song {
     }
 }
 
+/// What a **bounce** plays of a song (ADR 0038).
+#[cfg(desktop)]
+impl Song {
+    /// The rows play goes through once from row `from`, in order, as the
+    /// row markers say: to the first loop back or stop it reaches, or the
+    /// last row. Rows of empty song cells, which take no time, are left out.
+    pub fn pass_from(&self, from: usize) -> Vec<usize> {
+        let ends = |row: &usize| {
+            self.markers
+                .get(*row)
+                .is_some_and(|m| m.loop_back || m.stop)
+        };
+        let last = (from..self.rows.len())
+            .find(ends)
+            .unwrap_or(self.rows.len().saturating_sub(1));
+        (from..=last)
+            .filter(|row| self.row_leader(*row).is_some())
+            .collect()
+    }
+
+    /// The song playing `rows` in order, with no row markers: it ends after
+    /// the last.
+    pub fn of_rows(&self, rows: &[usize]) -> Song {
+        Song {
+            rows: rows.iter().map(|row| self.rows[*row]).collect(),
+            markers: vec![RowMarkers::default(); rows.len()],
+            ..self.clone()
+        }
+    }
+}
+
 #[cfg(test)]
 impl Song {
     /// Counts every chain's length again: for tests that edit a compiled

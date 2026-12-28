@@ -304,10 +304,10 @@ impl PatternPlayer {
         player
     }
 
-    /// Seeds every track's `CHA` dice from `seed`. Tests seed them to draw
-    /// the same steps every time; games and the editor get a fresh draw
-    /// every playback.
-    fn seed_tracks(&mut self, seed: u32) {
+    /// Seeds every track's `CHA` dice from `seed`. A **bounce** (ADR 0038)
+    /// and tests seed them to draw the same steps every time; games and the
+    /// editor get a fresh draw every playback.
+    pub fn seed_tracks(&mut self, seed: u32) {
         let mut seeds = Xorshift32::new(seed);
         for track in &mut self.tracks {
             track.chance = Chance(Xorshift32::new(seeds.next_u32()));
@@ -468,6 +468,13 @@ impl PatternPlayer {
         } else {
             self.clock.quiet_samples()
         }
+    }
+
+    /// Moves on `samples` samples, every one of them
+    /// [quiet](Self::quiet_samples).
+    #[cfg(desktop)]
+    pub fn skip(&mut self, samples: u64) {
+        self.clock.skip(samples);
     }
 
     /// Plays `pattern` from its step `from` (0 if `pattern` is shorter)

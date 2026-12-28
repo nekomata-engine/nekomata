@@ -558,6 +558,18 @@ mod tests {
     }
 
     #[test]
+    fn from_project_leaves_out_bounced_songs() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("main.lua");
+        std::fs::write(&script, b"-- main").unwrap();
+        let song = dir.path().join("bounces/theme");
+        std::fs::create_dir_all(&song).unwrap();
+        std::fs::write(song.join("mix.wav"), b"mix").unwrap();
+        let bundle = Bundle::from_project(&script, &mut LeftOut::default()).unwrap();
+        assert_eq!(bundle.names().collect::<Vec<_>>(), ["main.lua"]);
+    }
+
+    #[test]
     fn from_project_works_without_optional_assets() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();

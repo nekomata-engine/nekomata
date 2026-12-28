@@ -4,7 +4,11 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted. Extends the **bounce** from instruments to songs. Not built.
+Accepted. Extends the **bounce** from instruments to songs.
+
+Built: `nekomata bounce --song` with `--row`, `--seed`, `--wet` and
+`--force` (#492). Not built: `--loop` (#493), `--tracks` (#494) and the
+Song tab's button (#495).
 
 ## Context
 

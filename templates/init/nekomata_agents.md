@@ -90,7 +90,7 @@ Files the tools window writes (`instruments/`, `songs/`, `animations/`,
 `sends.lua`) are plain Lua, editable by hand: read their section under
 `## Tools` first, and edit them while the tools window is closed, since it
 saves its own copy. `nekomata bounce` renders an instrument to `sfx/<name>.wav`
-to check it.
+to check it, and `nekomata bounce --song <name>` a song to `bounces/<name>/`.
 
 ## Checking your work
 

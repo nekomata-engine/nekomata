@@ -7,6 +7,50 @@ not edit by hand. The commits left out are in `git log`.
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.3.0] - 2026-12-28
+
+### Highlights
+
+- **Songs as WAV files:** `nekomata bounce --song`, or the Song tab's Bounce button, prints a song to a stereo WAV file. The command can also print its loop alone, or each track apart to finish the mix elsewhere.
+- **Games that talk from the start:** 48 ready-made words for the speech model, each in two voices, in the instrument editor's WORDS list.
+- **Your own default controls:** a game sets its default keys and gamepad buttons in `_config()`, and players can still remap them.
+- **Same speed on any display:** `util.stepper` keeps a game that counts frames at the same speed on 60, 75 or 144 Hz.
+- **Pause menu on phones:** Back opens and closes it, and its rows can be tapped.
+- **Leaderboards and achievements:** two Lua libraries on the website to copy into your game.
+
+### Tools window
+
+- the Song tab's Bounce button prints the open song to a WAV file
+
+### Sound and songs
+
+- 48 factory words for the speech model, in two voices, copied into your project from the instrument editor's WORDS list
+- `nekomata bounce --song` prints a song to a stereo WAV file: the whole song, its loop alone with `--loop`, or a file per track with `--tracks`
+
+### Input
+
+- `default_keys` and `default_pad` in `_config()` set a game's own default keys and gamepad buttons
+- on phones, Back opens and closes the pause menu, and its rows can be tapped
+- **Fixed:** a remapped Nintendo gamepad switches the prompts to gamepad labels
+- **Fixed:** Clear Save Data restarts the game, so old data doesn't come back
+
+### Lua API
+
+- `util.stepper` runs a frame-counted game at the same speed on any display
+
+### Command line and export
+
+- the guidance for coding agents covers checking a game on GitHub and sharing it on the website
+- `export_exclude` in `_config()` leaves tests and development scripts out of an exported game
+
+### Website
+
+- OBSI has an online leaderboard, on the website too
+- the front page and the menu lead to the games made with Nekomata
+- each community game has a cover with its controls, in its own colors
+- a leaderboard library to copy into your game, one Lua file, which can send a recording of the run to check its score
+- an achievements library to copy into your game, ready for shops
+
 ## [4.2.0] - 2026-12-27
 
 ### Highlights

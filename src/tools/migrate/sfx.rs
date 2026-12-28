@@ -9,7 +9,7 @@
 //! `is_playing`, a computed name, a name with no instrument file,
 //! `sfx["play"]`, `local s = sfx`) is left as it is and listed.
 
-use crate::preprocess::{CodeToken, CodeTokenKind, code_tokens};
+use crate::preprocess::{CodeToken, CodeTokenKind, code_tokens, is_field_name};
 use crate::tools::instrument_doc::format_number;
 use crate::tools::step_doc::lua_string;
 use std::path::{Path, PathBuf};
@@ -203,13 +203,6 @@ fn is_sfx_table(text: &str, tokens: &[CodeToken], i: usize) -> bool {
     if t.kind != CodeTokenKind::Name || &text[t.start..t.end] != "sfx" {
         return false;
     }
-    let bytes = text.as_bytes();
-    let before = text[..t.start].trim_end().len().checked_sub(1);
-    let a_field = match before.map(|j| (j, bytes[j])) {
-        Some((_, b':')) => true,
-        Some((j, b'.')) => j == 0 || bytes[j - 1] != b'.',
-        _ => false,
-    };
     let punct = |k: usize| {
         tokens
             .get(k)
@@ -221,7 +214,7 @@ fn is_sfx_table(text: &str, tokens: &[CodeToken], i: usize) -> bool {
         (Some(("=", _)), _) => true,
         _ => false,
     };
-    !a_field && !set
+    !is_field_name(text.as_bytes(), t.start) && !set
 }
 
 /// The index of the member token when the `sfx` table at token `i` (see

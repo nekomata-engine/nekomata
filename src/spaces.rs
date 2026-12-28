@@ -478,7 +478,11 @@ mod tests {
     #[test]
     fn spaces_survive_a_bundle_round_trip() {
         let dir = project(&[(FILE, HALL), ("sends/cave.lua", CAVE)]);
-        let bundle = Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+        let bundle = Bundle::from_project(
+            &dir.path().join("main.lua"),
+            &mut crate::left_out::LeftOut::default(),
+        )
+        .unwrap();
         assert_eq!(bundle.get("sends/cave.lua"), Some(CAVE.as_bytes()));
 
         let mut bytes = Vec::new();
@@ -637,7 +641,11 @@ mod tests {
     #[test]
     fn a_bundle_never_reloads() {
         let dir = project(&[(FILE, HALL), ("sends/cave.lua", CAVE)]);
-        let bundle = Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+        let bundle = Bundle::from_project(
+            &dir.path().join("main.lua"),
+            &mut crate::left_out::LeftOut::default(),
+        )
+        .unwrap();
         let vfs = BundleBacked::new(bundle);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);

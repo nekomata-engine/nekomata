@@ -148,6 +148,12 @@ pub struct Config {
     /// Defaults to `lua55`. An unknown value is reported and keeps the
     /// default. See ADR 0012.
     pub lua_vm: LuaVm,
+    /// The files and folders `nekomata export` leaves out of the
+    /// **bundle**, as paths from the project's folder with `/` separators
+    /// and no trailing one. Empty by default. Set via
+    /// `_config().export_exclude`. Desktop-only, as export is.
+    #[cfg(desktop)]
+    pub export_exclude: Vec<String>,
 }
 
 /// The screen orientation a game runs in on a phone, from
@@ -201,6 +207,8 @@ impl Default for Config {
             orientation: Orientation::Landscape,
             android_field_errors: Vec::new(),
             lua_vm: LuaVm::Lua55,
+            #[cfg(desktop)]
+            export_exclude: Vec::new(),
         }
     }
 }
@@ -288,6 +296,10 @@ impl Config {
             config.max_fps = fps;
         }
         read_android_fields(&tbl, &mut config, error_sink.as_deref_mut());
+        #[cfg(desktop)]
+        {
+            config.export_exclude = export_exclude(&tbl, error_sink.as_deref_mut());
+        }
         if let Some(vm) = lua_vm(&tbl, error_sink) {
             config.lua_vm = vm;
         }
@@ -296,9 +308,9 @@ impl Config {
 
     /// Reads the project's config off-thread of any running session,
     /// for export-time consumers (`game_id::resolve_for_export`,
-    /// `icon::resolve_icns_for_export`, the export gate and template
-    /// choice). Runs `main.lua` in a quiet throwaway VM
-    /// ([`throwaway_vm`]) and pulls the `_config()` table. Any failure
+    /// `icon::resolve_icns_for_export`, the export gate, template choice
+    /// and [`crate::left_out::LeftOut`]). Runs `main.lua` in a quiet
+    /// throwaway VM ([`throwaway_vm`]) and pulls the `_config()` table. Any failure
     /// (script load error, `_config()` raising, etc.) returns defaults so
     /// the export keeps moving rather than aborting over a broken project
     /// file; `lua_vm` then reads `lua55`, as [`declared_lua_vm`] decides.
@@ -453,6 +465,61 @@ fn touch_buttons(tbl: &LuaTable, mut error_sink: Option<&mut Option<String>>) ->
         }
     }
     buttons
+}
+
+/// Reads `_config().export_exclude`, a list of paths from the project's
+/// folder; a trailing `/` is dropped. An entry that can't be such a path
+/// is reported through `error_sink` and skipped. A missing field reads as
+/// an empty list; a field that isn't a list is reported and also reads as
+/// one. Whether an entry names the main script is for
+/// [`crate::left_out::LeftOut`], which knows the script.
+#[cfg(desktop)]
+fn export_exclude(tbl: &LuaTable, mut error_sink: Option<&mut Option<String>>) -> Vec<String> {
+    let mut report = |msg: String| {
+        crate::msg::err!("{}", msg);
+        if let Some(sink) = error_sink.as_deref_mut() {
+            *sink = Some(msg);
+        }
+    };
+    let list = match tbl.get::<LuaValue>("export_exclude") {
+        Ok(LuaValue::Table(list)) => list,
+        Ok(LuaValue::Nil) | Err(_) => return Vec::new(),
+        Ok(other) => {
+            report(format!(
+                "_config: export_exclude must be a list of paths, got {}",
+                other.type_name()
+            ));
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for (i, entry) in list.sequence_values::<LuaValue>().enumerate() {
+        let entry = entry.unwrap_or(LuaValue::Nil);
+        let path = match &entry {
+            LuaValue::String(s) => s.to_str().ok().and_then(|s| project_path(&s)),
+            _ => None,
+        };
+        match path {
+            Some(path) => paths.push(path),
+            None => report(format!(
+                "_config: export_exclude[{}] must be a path from the project's folder, \
+                 like \"tests\" or \"sfx/draft.wav\", got {}, skipped",
+                i + 1,
+                describe(&entry)
+            )),
+        }
+    }
+    paths
+}
+
+/// `text` without its trailing `/`, or `None` when it is empty, absolute
+/// (on any platform) or has `..` in it.
+#[cfg(desktop)]
+fn project_path(text: &str) -> Option<String> {
+    let absolute = text.starts_with(['/', '\\']) || text.as_bytes().get(1) == Some(&b':');
+    let escapes = text.split(['/', '\\']).any(|part| part == "..");
+    let path = text.trim_end_matches('/');
+    (!path.is_empty() && !absolute && !escapes).then(|| path.to_string())
 }
 
 /// Reads `_config().max_fps`, the **frame cap**. `None` (keep the
@@ -695,6 +762,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Config::read_for_export(&script).lua_vm, LuaVm::Luajit);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn export_exclude_lists_paths_and_defaults_to_none() {
+        let (config, err) = read("function _config() return {} end");
+        assert!(config.export_exclude.is_empty());
+        assert_eq!(err, None);
+        let (config, err) = read(
+            r#"function _config()
+                 return { export_exclude = { "tests", "tools/", "sfx/a..b.wav" } }
+               end"#,
+        );
+        assert_eq!(config.export_exclude, ["tests", "tools", "sfx/a..b.wav"]);
+        assert_eq!(err, None);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn export_exclude_reports_a_bad_entry_and_keeps_the_rest() {
+        for bad in [
+            "1",
+            "true",
+            r#""""#,
+            r#""/tests""#,
+            r#""C:/tests""#,
+            r#""\\\\server\\tests""#,
+            r#""../tests""#,
+            r#""tests/../main.lua""#,
+            r#""tests\\..\\main.lua""#,
+        ] {
+            let (config, err) = read(&format!(
+                r#"function _config() return {{ export_exclude = {{ "a", {bad}, "b" }} }} end"#
+            ));
+            assert_eq!(config.export_exclude, ["a", "b"], "entry {bad}");
+            let msg = err.unwrap_or_else(|| panic!("entry {bad} should be reported"));
+            assert!(msg.contains("export_exclude[2]"), "{msg}");
+        }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn export_exclude_that_is_not_a_list_is_reported() {
+        let (config, err) = read(r#"function _config() return { export_exclude = "tests" } end"#);
+        assert!(config.export_exclude.is_empty());
+        let msg = err.expect("should be reported");
+        assert!(msg.contains("export_exclude must be a list"), "{msg}");
     }
 
     fn bundle_vfs(main: &str) -> std::rc::Rc<dyn crate::vfs::VirtualFs> {

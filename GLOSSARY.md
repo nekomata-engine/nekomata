@@ -249,7 +249,8 @@ details, no specs.
 ## Export
 
 - **Bundle** — a single archive (`.neko`) of everything a **project**
-  ships, minus **meta files**. The unit the **VFS** reads a shipped game
+  ships, minus **meta files** and what its `export_exclude` setting leaves
+  out. The unit the **VFS** reads a shipped game
   from.
 - **Fused mode** — running a game from an engine binary with a **bundle**
   appended to it, so a desktop export ships as one executable.

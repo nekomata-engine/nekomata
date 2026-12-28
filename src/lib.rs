@@ -72,6 +72,8 @@ mod gamepad_mappings;
 mod icon;
 mod images;
 mod input;
+#[cfg(desktop)]
+mod left_out;
 mod lua_limit;
 mod lua_vm;
 mod modulator;

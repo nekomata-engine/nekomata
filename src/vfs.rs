@@ -253,7 +253,7 @@ fn space_stem(file: &str) -> Option<String> {
 /// separators, leading/trailing dots, empty segments, or `..`/`.` segments
 /// — anything that would let a bad require escape the project root or
 /// land somewhere unexpected.
-fn module_candidates(name: &str) -> Option<Vec<String>> {
+pub(crate) fn module_candidates(name: &str) -> Option<Vec<String>> {
     if name.is_empty() {
         return None;
     }

@@ -1044,6 +1044,10 @@ Supported fields:
   on live reload or reset (the console says so). The Lua a `luajit` game
   can use, and what `nekomata dev` and `nekomata export` check, is in
   [Writing a `luajit` game](#writing-a-luajit-game).
+- `export_exclude` (default none): a list of files and folders that
+  `nekomata export` leaves out of the game, such as
+  `{ "tests", "tests.lua" }`. See
+  [Leaving Files Out](#leaving-files-out). Optional.
 
 ```lua
 function _config()
@@ -1065,6 +1069,7 @@ function _config()
     -- android_version_name = "1.1",   -- optional; default "1.0"
     -- orientation = "portrait",       -- optional; default "landscape"
     -- lua_vm = "luajit",              -- optional; default "lua55"
+    -- export_exclude = { "tests" },   -- optional; default none
   }
 end
 ```
@@ -1108,8 +1113,8 @@ time (`attempt to assign to const variable 'i'`): copy the value into a local
 instead, `local j = i`. LuaJIT also allows a label repeated in a nested block
 (`::skip::` inside a block that already sees a `::skip::`), which 5.5 rejects.
 Either would run on your machine and fail on web, so `nekomata export` compiles
-every `.lua` file of a `luajit` game on Lua 5.5 first and refuses to export if
-one fails, naming the file and line. Export with `nekomata`, not
+every `.lua` file a `luajit` game ships on Lua 5.5 first and refuses to export
+if one fails, naming the file and line. Export with `nekomata`, not
 `nekomata-jit`, which can't run that check. For each target where the game runs
 on Lua 5.5 (web, macOS, Linux ARM64, Android), export prints a one-line note
 saying so.
@@ -5467,6 +5472,36 @@ $ nekomata export examples/snake --target bundle
 If a platform's template can't be fetched (offline on first use, or a
 development build whose version isn't published), the default export warns,
 skips that platform and still writes the others.
+
+### Leaving Files Out
+
+An export takes every `.lua` file in the project's folder and all of its
+assets, so your tests and development scripts would ship too. List them in
+[`_config`](#_config) to leave them out, on every platform:
+
+```lua
+function _config()
+  return {
+    name = "Snake",
+    export_exclude = { "tests", "tests.lua", "sfx/draft.wav" },
+  }
+end
+```
+
+- Each entry is a path from the project's folder, with `/` between folders on
+  every platform. It names one file, or a folder with everything under it:
+  `"tests"` leaves out `tests/`, but not `tests.lua` or `tests_old/`. There are
+  no wildcards.
+- Anything an export takes can be left out, except the main script: Lua files,
+  images, sounds, music, shaders and `data/`.
+- `nekomata dev`, `run` on the project's folder, `check` and the tools window
+  still see every file.
+- An export warns about an entry that matches nothing, and about a file it ships
+  that has a `require("tests.helpers")` of a module left out, since that call
+  would fail in the exported game. It can't see a name built at runtime, and
+  says nothing of `pcall(require, "tests.helpers")`, which copes with a missing
+  module. An entry that isn't such a path (absolute, or with `..`) is reported
+  and skipped.
 
 ### Cross-Platform Templates
 

@@ -5,6 +5,7 @@
 use crate::bundle::Bundle;
 use crate::cli;
 use crate::game_id;
+use crate::left_out::LeftOut;
 use crate::macos_app;
 use crate::templates;
 use crate::{Error, Result};
@@ -56,7 +57,8 @@ pub struct AndroidKeystore<'a> {
 }
 
 /// Top-level entry from `Command::Export`. Validates flag combinations,
-/// builds the bundle, then dispatches to the target-specific path.
+/// reads `_config()`, builds the bundle, then dispatches to the
+/// target-specific path.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     path_arg: &str,
@@ -78,12 +80,6 @@ pub fn run(
     // the dir's name, not "main" (project_name keys off the script's
     // parent, and "." has no file_name).
     let script_path = script_path.canonicalize().unwrap_or(script_path);
-    let bundle = Bundle::from_project(&script_path).map_err(|e| {
-        Error::Cli(format!(
-            "building bundle from {}: {e}",
-            script_path.display()
-        ))
-    })?;
     let path_hint = path_name_hint(&script_path).to_owned();
 
     let template_target = template_target_for(target);
@@ -105,11 +101,22 @@ pub fn run(
 
     let web_shell_override = resolve_web_shell_override(&script_path, web_shell)?;
     // Read `_config()` once for the whole export (game_id, icon, name,
-    // and any future bundle metadata all consume this struct).
+    // what stays out of the bundle, and any future bundle metadata all
+    // consume this struct).
     // Failures fall back to defaults so a broken project file
     // doesn't fail the export, unless the game names `lua_vm`: then the
     // Lua VM (template, gate) can't be known and the export stops.
     let project_config = crate::config::Config::read_for_export_declaring(&script_path)?;
+    let mut left_out = LeftOut::new(&project_config.export_exclude, &script_path);
+    let bundle = Bundle::from_project(&script_path, &mut left_out).map_err(|e| {
+        Error::Cli(format!(
+            "building bundle from {}: {e}",
+            script_path.display()
+        ))
+    })?;
+    for warning in left_out.warnings(&bundle) {
+        crate::msg::warn!("{warning}");
+    }
     // A `luajit` game runs on `lua55` on every target without LuaJIT, so
     // it must compile there before anything ships (ADR 0012).
     crate::export_gate::check(&bundle, project_config.lua_vm)?;
@@ -1934,5 +1941,39 @@ mod lua55_gate_tests {
         let out = out_dir.path().join("game.neko");
         export_loop_assigning_game("{}", &out).unwrap();
         assert!(out.is_file());
+    }
+
+    /// A file that never ships doesn't have to compile on Lua 5.5.
+    #[test]
+    fn exports_a_luajit_game_whose_only_lua55_error_is_in_an_excluded_file() {
+        let dir = tempdir().unwrap();
+        let export = |config: &str| {
+            let script = dir.path().join("main.lua");
+            std::fs::write(&script, format!("function _config() return {config} end")).unwrap();
+            std::fs::write(
+                dir.path().join("tests.lua"),
+                "for i = 1, 3 do\n  i = 2\nend\n",
+            )
+            .unwrap();
+            let out = dir.path().join("game.neko");
+            run(
+                script.to_str().unwrap(),
+                Some(out.to_str().unwrap()),
+                ExportTarget::Bundle,
+                None,
+                None,
+                false,
+                None,
+                None,
+            )
+            .map(|()| Bundle::load_from_path(&out).unwrap())
+        };
+        let err = export(r#"{ lua_vm = "luajit" }"#)
+            .err()
+            .expect("tests.lua is checked while it ships")
+            .to_string();
+        assert!(err.contains("tests.lua:2:"), "{err}");
+        let bundle = export(r#"{ lua_vm = "luajit", export_exclude = { "tests.lua" } }"#).unwrap();
+        assert_eq!(bundle.names().collect::<Vec<_>>(), ["main.lua"]);
     }
 }

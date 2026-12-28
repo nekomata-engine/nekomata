@@ -14,10 +14,11 @@
 //   symmetric and obvious.
 //
 // Failures (quota exceeded, localStorage disabled in private mode,
-// etc.) are logged to console but don't surface as Rust errors —
-// localStorage can fail per-browser-tab in ways the game code can't
-// usefully recover from. A logged warning is more honest than a
-// fabricated success.
+// etc.) are logged to console. A failed read or write doesn't surface as
+// a Rust error: localStorage can fail per-browser-tab in ways the game
+// code can't usefully recover from. A logged warning is more honest than
+// a fabricated success. A failed remove does surface, because Clear Save
+// Data resets the game only once its save is gone.
 
 mergeInto(LibraryManager.library, {
   neko_save_write: function (keyPtr, valPtr) {
@@ -45,12 +46,15 @@ mergeInto(LibraryManager.library, {
     return ptr;
   },
 
+  // Returns 1 if the key is gone, 0 if the browser refused.
   neko_save_remove: function (keyPtr) {
     var key = UTF8ToString(keyPtr);
     try {
       localStorage.removeItem(key);
+      return 1;
     } catch (e) {
       console.error("[nekomata] save remove failed for key '" + key + "':", e);
+      return 0;
     }
   },
 

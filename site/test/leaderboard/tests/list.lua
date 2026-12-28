@@ -123,4 +123,26 @@ tests["the list stays fresh when only a run was refused, and not when the list w
   Expect.equal(game.board.fresh, false, "fresh after a refused list")
 end
 
+tests["the list that the game shows is still asked for after a refusal"] = function()
+  for _, reason in ipairs({ "too-high", "letters" }) do
+    local game = StandIn.game(StandIn.posting())
+    Leaderboard.post(game.board, { score = 650, seconds = 60 })
+    game.wants_list = true
+    game:open()
+    Expect.equal(game:asked().type, "post")
+    game:answer("refused\t" .. reason)
+    Expect.equal(game:asked().type, "list", reason .. ": the next message")
+  end
+end
+
+tests["a run that can't be posted yet doesn't cut the list's pause short"] = function()
+  local game = StandIn.game()
+  game.wants_list = true
+  game:open()
+  Leaderboard.post(game.board, { score = 650, seconds = 60 })
+  game:lose()
+  game:step(29)
+  Expect.equal(#game.connections, 1, "connections")
+end
+
 return tests

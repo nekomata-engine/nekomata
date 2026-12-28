@@ -90,7 +90,7 @@ local function update_picker()
   if Leaderboard.sign(State.board, letters) then
     go_to("menu")
   else
-    State.was_refused, picker.place = true, 1
+    State.was_refused, picker.slot = true, 1
   end
 end
 
@@ -140,11 +140,11 @@ end
 local function draw_picker()
   local picker = State.picker
   gfx.text("Sign with three letters", RIGHT, 8, gfx.COLOR_YELLOW)
-  for place, letter in ipairs(picker.letters) do
-    local color = place == picker.place and gfx.COLOR_GREEN or gfx.COLOR_WHITE
-    gfx.text_ex(letter, RIGHT + place * 24 - 20, 34, 2, 0, color, 1, 0)
+  for slot, letter in ipairs(picker.letters) do
+    local color = slot == picker.slot and gfx.COLOR_GREEN or gfx.COLOR_WHITE
+    gfx.text_ex(letter, RIGHT + slot * 24 - 20, 34, 2, 0, color, 1, 0)
   end
-  gfx.text("OK", RIGHT + 90, 42, picker.place == Leaderboard.OK and gfx.COLOR_GREEN or gfx.COLOR_WHITE)
+  gfx.text("OK", RIGHT + 90, 42, picker.slot == Leaderboard.OK and gfx.COLOR_GREEN or gfx.COLOR_WHITE)
   gfx.text(State.was_refused and "Those are refused." or "This server refuses " .. REFUSED .. ".", RIGHT, 78, gfx.COLOR_LIGHT_GRAY)
 end
 

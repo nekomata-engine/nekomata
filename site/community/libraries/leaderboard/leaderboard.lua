@@ -42,7 +42,8 @@
 --    letters. When `needs_letters` is true, the server refused them: ask for
 --    others.
 --
--- 4. Post each run when it ends. The best one is kept until the server has it.
+-- 4. Post each run when it ends. The best one is kept until the server has taken
+--    it or refused it for good.
 --
 --      Leaderboard.post(State.board, { score = 1200, seconds = 95 })
 --
@@ -63,11 +64,11 @@ local Leaderboard = {}
 
 ---@class Leaderboard.Board what the library knows. Read it, and change it only through the functions.
 ---@field player Leaderboard.Player
----@field unsent? Leaderboard.Run the best run that the server hasn't taken yet
+---@field unsent? Leaderboard.Run the best run that the server has neither taken nor refused for good
 ---@field list? Leaderboard.List the last list that arrived
 ---@field fresh boolean the list is up to date: false after a restart, and when it couldn't be renewed
----@field posted? Leaderboard.Place the player's place, once the last run has been posted
----@field failed boolean the server couldn't be reached the last time, or gave no answer
+---@field posted? Leaderboard.Place the player's place, once the last run has been posted. nil while a run waits
+---@field failed boolean the last connection that ended did so without an answer, or never opened
 ---@field phase "idle"|"connecting"|"asking"|"closing"
 ---@field pause number seconds until it can connect again
 ---@field patience number seconds that the server still has to answer
@@ -108,7 +109,7 @@ local Leaderboard = {}
 
 ---@class Leaderboard.Picker
 ---@field letters string[]
----@field place integer the letter that turns, from 1 to 3, or Leaderboard.OK. A game with touch or a mouse can set it
+---@field slot integer the letter that turns, from 1 to 3, or Leaderboard.OK. A game with touch or a mouse can set it
 
 local TOP = 10
 local PAUSE, PATIENCE = 30, 15 -- seconds
@@ -121,7 +122,7 @@ local ID_BYTES = 16
 local ID = "^" .. ("[0-9a-f]"):rep(2 * ID_BYTES) .. "$"
 
 ---@type Leaderboard.Settings
-local Settings
+local settings
 
 -- -- Reading what can't be trusted: the save, and the server's answers.
 
@@ -262,7 +263,7 @@ end
 -- Drops what was made under other rules.
 local function drop_old_rules(board)
   for _, name in ipairs({ "unsent", "list" }) do
-    if board[name] and board[name].rules ~= Settings.rules then
+    if board[name] and board[name].rules ~= settings.rules then
       board[name], board.changed = nil, true
       if name == "list" then board.fresh = false end
     end
@@ -290,17 +291,18 @@ local function next_message(board)
   if board.wants_list then return { type = "list", player = player.posting and player.id or nil } end
 end
 
-local function finish(board)
-  board.phase, board.sent = "closing", nil
+local function finish(board, has_failed)
+  board.phase, board.sent, board.failed = "closing", nil, has_failed
   board.connection:close()
 end
 
 local function ask_next(board)
   drop_old_rules(board)
   local message = next_message(board)
-  if not message then return finish(board) end
-  message.rules = Settings.rules
-  board.phase, board.patience, board.hurried, board.sent = "asking", PATIENCE, false, message
+  if not message then return finish(board, false) end
+  message.rules = settings.rules
+  board.phase, board.sent = "asking", message
+  board.patience, board.hurried = PATIENCE, false
   board.connection:send(neko.to_json(message))
 end
 
@@ -310,6 +312,12 @@ local function is_final(sent, answer)
   return sent.type ~= "remove" or answer.removed == true
 end
 
+-- Whether what the player wants of the server is still what `sent` says.
+local function is_current_change(player, sent)
+  if sent.type ~= player.waiting then return false end
+  return sent.type == "remove" or sent.letters == player.letters
+end
+
 -- What an answer changes. The player may have changed something since the
 -- message was sent, which has to stay.
 local function settle(board, sent, answer)
@@ -317,36 +325,34 @@ local function settle(board, sent, answer)
   local is_leaving = player.waiting == "remove"
   if answer.refused == "letters" and sent.letters then
     if not are_refused(player, sent.letters) then table.insert(player.refused, sent.letters) end
-  elseif sent.type == "post" and not is_leaving and sent.rules == Settings.rules then
-    board.posted = answer.list and answer.list.own
+  elseif sent.type == "post" and not is_leaving and sent.rules == settings.rules then
     if unsent and unsent.score <= sent.score then board.unsent = nil end
+    if not board.unsent then board.posted = answer.list and answer.list.own end
   end
-  if sent.type == player.waiting and sent.letters == (sent.type == "letters" and player.letters or nil) then
-    player.waiting = nil
-  end
+  if is_current_change(player, sent) then player.waiting = nil end
 end
 
 local function receive(board, text)
   if board.phase ~= "asking" then return end
   local sent = board.sent
   local answer = read_answer(text, sent.rules)
-  board.failed = not answer
   if sent.type == "list" then board.fresh = false end
-  if not answer or not is_final(sent, answer) then return finish(board) end
+  if not answer then return finish(board, true) end
+  if not is_final(sent, answer) then return finish(board, false) end
   if answer.list then
     -- The place of someone who has left meanwhile isn't theirs any more
     if not board.player.posting or board.player.waiting == "remove" then answer.list.own = nil end
     board.list, board.fresh = answer.list, true
   end
   settle(board, sent, answer)
-  board.wants_list, board.changed = false, true
+  if answer.list or sent.type == "list" then board.wants_list = false end
+  board.changed = true
   ask_next(board)
 end
 
 local function connect(board)
-  board.connection = (Settings.connect or net.connect)(Settings.server .. "/" .. Settings.game_id)
+  board.connection = (settings.connect or net.connect)(settings.server .. "/" .. settings.game_id)
   board.phase, board.patience, board.hurried = "connecting", PATIENCE, false
-  board.failed = true -- until an answer comes
 end
 
 local function read_events(board)
@@ -356,7 +362,9 @@ local function read_events(board)
     elseif event.type == "message" then
       receive(board, event.data)
     elseif event.type == "close" then
-      board.phase, board.pause, board.fresh = "idle", PAUSE, board.fresh and not board.failed
+      if board.phase ~= "closing" then board.failed = true end
+      if board.failed then board.fresh = false end
+      board.phase, board.pause = "idle", PAUSE
       board.connection, board.sent = nil, nil
       return
     end
@@ -366,13 +374,13 @@ end
 -- -- What a game calls.
 
 -- Call it at the top of main.lua, where a live reload runs it again.
----@param settings Leaderboard.Settings
-function Leaderboard.setup(settings)
-  assert(type(settings.server) == "string", "setup needs `server`, the server's address")
-  assert(type(settings.game_id) == "string", "setup needs `game_id`, as in _config")
-  assert(whole(settings.rules, 1), "setup needs `rules`, a whole number from 1 up")
-  assert(not settings.connect or type(settings.connect) == "function", "`connect` must be a function")
-  Settings = settings
+---@param given Leaderboard.Settings
+function Leaderboard.setup(given)
+  assert(type(given.server) == "string", "setup needs `server`, the server's address")
+  assert(type(given.game_id) == "string", "setup needs `game_id`, as in _config")
+  assert(whole(given.rules, 1), "setup needs `rules`, a whole number from 1 up")
+  assert(not given.connect or type(given.connect) == "function", "`connect` must be a function")
+  settings = given
 end
 
 -- The state to keep in State. `saved` is what `to_save` gave, or nil. What's
@@ -380,7 +388,7 @@ end
 ---@param saved any
 ---@return Leaderboard.Board
 function Leaderboard.new(saved)
-  assert(Settings, "call Leaderboard.setup first")
+  assert(settings, "call Leaderboard.setup first")
   local raw = table_or_empty(saved)
   local board = {
     player = read_player(raw.player), unsent = read_run(raw.unsent), list = read_list(raw.list),
@@ -409,16 +417,14 @@ function Leaderboard.update(board, dt, may_connect)
   drop_old_rules(board)
   if board.phase == "idle" then
     board.pause = math.max(0, board.pause - dt)
-    if not next_message(board) then
-      board.hurried = false
-    elseif may_connect and (board.pause == 0 or board.hurried) then
-      connect(board)
-    end
-    if board.phase == "idle" then board.wants_list = false end
+    local message = next_message(board)
+    -- The list is nothing new to send, so it waits for the pause
+    local is_due = message and (board.pause == 0 or board.hurried and message.type ~= "list")
+    if is_due and may_connect then connect(board) else board.wants_list = false end
   else
     read_events(board)
     board.patience = board.patience - dt
-    if board.patience <= 0 and (board.phase == "connecting" or board.phase == "asking") then finish(board) end
+    if board.patience <= 0 and board.phase ~= "closing" and board.phase ~= "idle" then finish(board, true) end
   end
   local changed = board.changed
   board.changed = false
@@ -442,7 +448,7 @@ function Leaderboard.post(board, run)
   if run.score < 1 then return end
   local kept = read_run({
     score = math.floor(run.score), seconds = run.seconds, start_wave = run.start_wave, wave = run.wave,
-    rules = Settings.rules,
+    rules = settings.rules,
   })
   assert(kept, "a run needs a `score` and `seconds` that can be right, and a `wave` from `start_wave` up")
   drop_old_rules(board)
@@ -460,7 +466,9 @@ function Leaderboard.sign(board, letters)
   assert(text_like(letters, LETTERS), "sign with three letters from A to Z")
   local player = board.player
   if are_refused(player, letters) then return false end
-  if player.posting and letters ~= player.letters then player.waiting = player.waiting or "letters" end
+  -- With an id and no answer, the save was damaged: there may be an entry
+  local may_have_entry = player.id and player.posting ~= false
+  if may_have_entry and letters ~= player.letters then player.waiting = player.waiting or "letters" end
   player.id = player.id or new_id()
   player.posting, player.letters = true, letters
   note_change(board)
@@ -489,38 +497,38 @@ end
 
 -- -- The letter picker: plain tables again.
 
-Leaderboard.OK = LETTER_COUNT + 1 -- the place after the letters
+Leaderboard.OK = LETTER_COUNT + 1 -- the slot after the letters
 
 ---@param letters? string to start from, "AAA" without it
 ---@return Leaderboard.Picker
 function Leaderboard.new_picker(letters)
-  local picker = { letters = {}, place = 1 }
+  local picker = { letters = {}, slot = 1 }
   for letter in (letters or "AAA"):gmatch(".") do table.insert(picker.letters, letter) end
   return picker
 end
 
--- Turns the letter at the picker's place: 1 for the next one, -1 for the one
+-- Turns the letter in the picker's slot: 1 for the next one, -1 for the one
 -- before. A comes after Z.
 ---@param picker Leaderboard.Picker
 ---@param by integer
 function Leaderboard.turn(picker, by)
-  local letter = picker.letters[picker.place]
+  local letter = picker.letters[picker.slot]
   if not letter then return end
-  picker.letters[picker.place] = string.char(FIRST_LETTER + (letter:byte() - FIRST_LETTER + by) % ALPHABET)
+  picker.letters[picker.slot] = string.char(FIRST_LETTER + (letter:byte() - FIRST_LETTER + by) % ALPHABET)
 end
 
 -- Moves between the letters and OK.
 ---@param picker Leaderboard.Picker
 ---@param by integer
 function Leaderboard.move(picker, by)
-  picker.place = math.max(1, math.min(picker.place + by, Leaderboard.OK))
+  picker.slot = math.max(1, math.min(picker.slot + by, Leaderboard.OK))
 end
 
--- Goes on to the next place. On OK, it returns the letters.
+-- Goes on to the next slot. On OK, it returns the letters.
 ---@param picker Leaderboard.Picker
 ---@return string?
 function Leaderboard.confirm(picker)
-  if picker.place == Leaderboard.OK then return Leaderboard.word(picker) end
+  if picker.slot == Leaderboard.OK then return Leaderboard.word(picker) end
   Leaderboard.move(picker, 1)
 end
 

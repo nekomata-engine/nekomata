@@ -40,7 +40,7 @@ tests["an answer takes the run, tells the player's place and brings the list"] =
   Expect.equal(#game.connections, 2, "connections, without a pause for something new")
 end
 
-tests["a run counts from wave 1 to 1, unless it says otherwise"] = function()
+tests["a run tells the waves it went through, and loses the fraction of its score"] = function()
   local game = StandIn.game(StandIn.posting())
   Leaderboard.post(game.board, { score = 650.7, seconds = 60.5, start_wave = 3, wave = 5 })
   game:open()
@@ -157,7 +157,26 @@ tests["a better score than the one on its way is sent next"] = function()
     game:answer(answer)
     Expect.equal(game:asked().score, "500", answer .. ": the next score")
     Expect.equal(#game:connection().sent, 2, "messages")
+    Expect.equal(game.board.posted, nil, answer .. ": the place of a run that isn't the last")
+    game:lose()
+    Expect.equal(game.board.failed, true, answer .. ": failed, when the second answer never came")
+    Expect.equal(game.board.unsent.score, 500, answer .. ": the unsent score")
   end
+end
+
+tests["a connection only counts as failed once it is over"] = function()
+  local game = StandIn.game(StandIn.posting())
+  Leaderboard.post(game.board, { score = 300, seconds = 60 })
+  game:open()
+  Expect.equal(game.board.failed, false, "failed while the server is asked")
+  game:lose()
+  Expect.equal(game.board.failed, true, "failed after it was lost")
+  game:step(31)
+  Expect.equal(game.board.phase, "connecting")
+  Expect.equal(game.board.failed, true, "failed until another connection ends well")
+  game:open()
+  game:answer(LIST)
+  Expect.equal(game.board.failed, false, "failed after an answer")
 end
 
 return tests

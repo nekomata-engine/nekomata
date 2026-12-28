@@ -223,4 +223,12 @@ tests["leaving takes the player's place off the list right away"] = function()
   Expect.equal(game.board.posted, nil, "the run's place")
 end
 
+tests["new letters reach an entry whose old ones were damaged in the save"] = function()
+  local game = StandIn.game({ player = { posting = true, id = StandIn.ID, letters = 5 } })
+  Leaderboard.sign(game.board, "NEK")
+  game:open()
+  Expect.equal(game:asked().type, "letters")
+  Expect.equal(game:asked().letters, "NEK")
+end
+
 return tests

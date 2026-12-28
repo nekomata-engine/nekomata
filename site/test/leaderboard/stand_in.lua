@@ -1,6 +1,6 @@
 -- A game with the leaderboard library, whose connections a test answers in the
 -- server's place. A connection behaves as the manual says one from
--- `net.connect` does.
+-- `net.connect` does, with a server that answers a close at once.
 
 local Leaderboard = require("leaderboard")
 
@@ -14,7 +14,11 @@ local Connection = {}
 Connection.__index = Connection
 
 function Connection:events()
-  return function() return table.remove(self.waiting, 1) end
+  return function()
+    local event = table.remove(self.waiting, 1)
+    if event and event.type == "close" then self.status = "closed" end
+    return event
+  end
 end
 
 function Connection:send(text)
@@ -27,7 +31,7 @@ end
 
 function Connection:close()
   if self.status == "closing" or self.status == "closed" then return end
-  self.waiting, self.status = { { type = "close", code = 1000, reason = "", clean = true } }, "closed"
+  self.waiting, self.status = { { type = "close", code = 1000, reason = "", clean = true } }, "closing"
 end
 
 local Game = {}

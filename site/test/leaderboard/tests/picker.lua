@@ -19,21 +19,21 @@ end
 tests["it moves between the three letters and OK, and stops at both ends"] = function()
   local picker = Leaderboard.new_picker("NEK")
   Leaderboard.move(picker, -1)
-  Expect.equal(picker.place, 1)
+  Expect.equal(picker.slot, 1)
   Leaderboard.move(picker, 1)
   Leaderboard.turn(picker, 1)
   Expect.equal(Leaderboard.word(picker), "NFK")
   Leaderboard.move(picker, 9)
-  Expect.equal(picker.place, Leaderboard.OK)
+  Expect.equal(picker.slot, Leaderboard.OK)
   Leaderboard.turn(picker, 1)
   Expect.equal(Leaderboard.word(picker), "NFK", "OK doesn't turn: the letters")
 end
 
 tests["confirming goes on to the next letter, and gives the letters on OK"] = function()
   local picker = Leaderboard.new_picker("NEK")
-  for place = 2, Leaderboard.OK do
+  for slot = 2, Leaderboard.OK do
     Expect.equal(Leaderboard.confirm(picker), nil)
-    Expect.equal(picker.place, place, "the place")
+    Expect.equal(picker.slot, slot, "the slot")
   end
   Expect.equal(Leaderboard.confirm(picker), "NEK")
 end

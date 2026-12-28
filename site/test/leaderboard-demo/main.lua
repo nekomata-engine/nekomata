@@ -1,5 +1,5 @@
 -- Plays the leaderboard library's demo (demo.lua here) by pressing its
--- buttons, for test/leaderboard.test.mjs. `nekomata check` draws each frame,
+-- buttons, and skips the pauses between connections, for test/leaderboard.test.mjs. `nekomata check` draws each frame,
 -- and fails on the first script error. A real connection would be one: the demo
 -- has no network access.
 
@@ -46,8 +46,7 @@ local play = coroutine.wrap(function()
   wait_until("the player's place", function() return board.posted and is_idle() end)
   assert(board.player.letters == "AAD" and board.list.own, "the player is on the list")
 
-  State.choice = 3
-  press(OK) -- break the server
+  press(DOWN, DOWN, OK) -- break the server
   board.pause = 0
   wait_until("the lost connection", function() return board.failed and is_idle() end)
   assert(not board.fresh, "the list is old")

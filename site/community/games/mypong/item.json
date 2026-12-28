@@ -10,18 +10,39 @@
     "two players",
     "gamepad"
   ],
-  "engine": "4.0.0",
+  "engine": "4.3.0",
   "controls": {
     "keyboard": [
-      ["W, S or arrows", "Move"],
-      ["Hold Space", "Twist"],
-      ["Let go", "Swing into the ball"]
+      [
+        "W, S or arrows",
+        "Move"
+      ],
+      [
+        "Hold Space",
+        "Twist"
+      ],
+      [
+        "Let go",
+        "Swing into the ball"
+      ]
     ],
     "gamepad": [
-      ["Left stick", "Move"],
-      ["Hold A", "Twist"],
-      ["Let go", "Swing into the ball"]
+      [
+        "Left stick",
+        "Move"
+      ],
+      [
+        "Hold A",
+        "Twist"
+      ],
+      [
+        "Let go",
+        "Swing into the ball"
+      ]
     ]
   },
-  "cover_colors": { "background": "#15151c", "accent": "#edf171" }
+  "cover_colors": {
+    "background": "#15151c",
+    "accent": "#edf171"
+  }
 }

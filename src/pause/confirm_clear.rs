@@ -6,10 +6,13 @@ use super::PauseAction;
 use super::PauseMenu;
 use super::View;
 use super::inputs::MenuInputs;
+use super::rows::{BODY_Y, Rows};
 use super::{draw_indicator, item_x_for};
 use crate::palette;
 use crate::palette::Pal;
 use sola_raylib::prelude::*;
+
+pub(super) const CONFIRM_COUNT: usize = 2;
 
 impl PauseMenu {
     pub(super) fn handle_confirm_clear(&mut self, inputs: MenuInputs) -> Option<PauseAction> {
@@ -18,7 +21,7 @@ impl PauseMenu {
             return None;
         }
         if inputs.up || inputs.down {
-            self.confirm_selected = (self.confirm_selected + 1) % 2;
+            self.confirm_selected = (self.confirm_selected + 1) % CONFIRM_COUNT;
         }
         if inputs.btn1 {
             let confirmed = self.confirm_selected == 1;
@@ -34,11 +37,10 @@ impl PauseMenu {
         &self,
         d: &mut D,
         font: &Font,
-        mut y: f32,
+        rows: Rows,
         res: crate::config::Resolution,
     ) {
         let size = crate::font::MONOGRAM_SIZE as f32;
-        let line_h = size + 6.0;
         let item_x = item_x_for(res);
 
         let prompt = "Wipe all save data for this game?";
@@ -47,15 +49,15 @@ impl PauseMenu {
         d.draw_text_ex(
             font,
             prompt,
-            Vector2::new(prompt_x, y),
+            Vector2::new(prompt_x, BODY_Y),
             size,
             0.0,
             palette::engine_color(Pal::White),
         );
-        y += line_h * 1.5;
 
         let labels = ["No, cancel", "Yes, clear save data"];
         for (i, text) in labels.iter().enumerate() {
+            let y = rows.y(i);
             d.draw_text_ex(
                 font,
                 text,
@@ -67,7 +69,6 @@ impl PauseMenu {
             if i == self.confirm_selected {
                 draw_indicator(d, self.time, item_x, y + size * 0.5);
             }
-            y += line_h;
         }
     }
 }

@@ -978,6 +978,18 @@ impl Session {
             } else {
                 Vec::new()
             };
+            let config = self.game.config();
+            let tap_y = crate::pause::tap_y(&touches, overlay_presses.owned).map(|y| {
+                let (_, y) = input::screen_to_game(
+                    0.0,
+                    y,
+                    self.rl.get_screen_width(),
+                    self.rl.get_screen_height(),
+                    config.resolution,
+                    config.pixel_perfect,
+                );
+                y as f32
+            });
             let pause_action = self.pause.update(
                 &mut self.rl,
                 crate::pause::PauseFrame {
@@ -987,7 +999,10 @@ impl Session {
                 },
                 &controls,
                 &self.pad_history,
-                &overlay_presses,
+                crate::pause::TouchPresses {
+                    overlay: &overlay_presses,
+                    tap_y,
+                },
                 dt,
             );
             if let Some(action) = pause_action {
@@ -1251,13 +1266,16 @@ impl Session {
     /// out so the borrow-splitting destructure stays local.
     fn draw_paused(&mut self) {
         let family = self.game.link().input.state.get().gamepad_family();
-        // Name the overlay's "1" / "2" when the player is pressing it,
-        // as long as it has both buttons to confirm and back out with.
-        let hint = if self.pause.touch_pressed_last()
-            && self.touch_overlay.has_button(input::ACTION_BTN1)
-            && self.touch_overlay.has_button(input::ACTION_BTN2)
-        {
-            crate::pause::HintSource::Touch
+        // For a finger, name the overlay's "1" / "2" as long as it has
+        // both buttons to confirm and back out with.
+        let hint = if self.pause.touch_pressed_last() {
+            if self.touch_overlay.has_button(input::ACTION_BTN1)
+                && self.touch_overlay.has_button(input::ACTION_BTN2)
+            {
+                crate::pause::HintSource::Touch
+            } else {
+                crate::pause::HintSource::Tap
+            }
         } else {
             crate::pause::HintSource::Device(self.game.link().input.state.get().last_source())
         };

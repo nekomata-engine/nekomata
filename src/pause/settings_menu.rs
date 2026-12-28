@@ -9,7 +9,8 @@ use super::PauseMenu;
 use super::View;
 use super::draw_indicator;
 use super::inputs::MenuInputs;
-use super::volume::{draw_volume_bars, step_volume};
+use super::rows::Rows;
+use super::volume::{draw_volume_bars, next_volume, step_volume};
 use crate::palette;
 use crate::palette::Pal;
 use crate::settings::Settings;
@@ -62,6 +63,16 @@ impl PauseMenu {
         }
         if inputs.btn1 {
             match self.settings_menu_selected {
+                // A finger has no left and right: each tap is a step
+                // louder, and silent comes after the loudest.
+                SETTINGS_ITEM_MUSIC if inputs.tap_y.is_some() => {
+                    return Some(PauseAction::SetMusicVolume(next_volume(
+                        settings.music_volume,
+                    )));
+                }
+                SETTINGS_ITEM_SFX if inputs.tap_y.is_some() => {
+                    return Some(PauseAction::SetSfxVolume(next_volume(settings.sfx_volume)));
+                }
                 SETTINGS_ITEM_FULLSCREEN => return Some(PauseAction::ToggleFullscreen),
                 SETTINGS_ITEM_INPUT => {
                     self.view = View::InputMenu;
@@ -78,11 +89,10 @@ impl PauseMenu {
         d: &mut D,
         font: &Font,
         settings: &Settings,
-        mut y: f32,
+        rows: Rows,
         res: crate::config::Resolution,
     ) {
         let size = crate::font::MONOGRAM_SIZE as f32;
-        let line_h = size + 4.0;
         let item_x = super::item_x_for(res);
 
         let labels = [
@@ -97,6 +107,7 @@ impl PauseMenu {
         debug_assert_eq!(labels.len(), SETTINGS_COUNT);
 
         for (i, text) in labels.iter().enumerate() {
+            let y = rows.y(i);
             d.draw_text_ex(
                 font,
                 text,
@@ -133,7 +144,6 @@ impl PauseMenu {
             if i == self.settings_menu_selected {
                 draw_indicator(d, self.time, item_x, y + size * 0.5);
             }
-            y += line_h;
         }
     }
 }

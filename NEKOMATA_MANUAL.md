@@ -955,7 +955,8 @@ Supported fields:
   gets a backing store that follows whatever box its CSS gives the canvas.
   Optional.
 - `pause_menu` (default `true`): when `true`, the engine intercepts the
-  [pause keys](#shortcuts) (Esc / P / Enter / gamepad Start) to open the
+  [pause keys](#shortcuts) (Esc / P / Enter / gamepad Start / Android's Back)
+  to open the
   built-in pause overlay. Set to `false` and
   those keys flow through to user code so the game can roll its own menu with
   `neko.menu_item`, `neko.toggle_fullscreen`, `neko.quit`, and the
@@ -4609,7 +4610,12 @@ fixed steps with [`util.stepper`](#util), so it plays at the same speed on any d
   [Window sizing and scaling](#window-sizing-and-scaling).
 - Press **Esc**, **P**, **Enter**, or gamepad **Start** to pause. **Esc**, **P**,
   **Start** and **BTN2** close the menu; inside it, **Enter** picks the
-  selected item. While paused, `_update` is skipped but `_draw` still
+  selected item. On Android, the system's **Back** button or gesture opens the
+  menu, goes back one page and closes it. The system bars are hidden, so with
+  gestures the first swipe shows them and the second one is Back. On a touch
+  screen, tap a row to choose
+  it: a tap on a volume makes it one step louder, and silent comes after 100%.
+  While paused, `_update` is skipped but `_draw` still
   runs each frame, with the pause overlay rendered on top. Music pauses on menu
   open and resumes on close.
 - Press **Shift+Esc** in dev mode to quit the game.

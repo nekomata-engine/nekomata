@@ -178,7 +178,7 @@ tests["setup names a setting that's missing or wrong"] = function()
     setup[name] = wrong
     local passed, problem = pcall(Leaderboard.setup, setup --[[@as Leaderboard.Settings]])
     Expect.equal(passed, false, "setup with a wrong " .. name)
-    Expect.equal(tostring(problem):find(name, 1, true) ~= nil, true, "the error names " .. name)
+    Expect.contains(problem, name, "the error")
   end
 end
 

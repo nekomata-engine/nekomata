@@ -4,30 +4,15 @@
 
 require("demo")
 
-local pressed
-
-local function press(...)
-  for _, action in ipairs({ ... }) do
-    pressed = action
-    coroutine.yield()
-    pressed = nil
-    coroutine.yield()
-  end
-end
+local DemoPlayer = require("demo_player")
+local press, wait_until = DemoPlayer.press, DemoPlayer.wait_until
 
 local function wait_for_popup(name)
-  for _ = 1, 300 do
-    local popup = State.popup
-    if (popup and popup.name) == name then return end
-    coroutine.yield()
-  end
-  error("never saw the pop-up " .. tostring(name))
+  wait_until("the pop-up " .. tostring(name), function() return (State.popup or {}).name == name end)
 end
 
-local play = coroutine.wrap(function()
+DemoPlayer.start(function()
   local OK, UP, DOWN = input.BTN1, input.UP, input.DOWN
-  ---@diagnostic disable-next-line: duplicate-set-field
-  input.pressed = function(action) return action == pressed end
 
   press(DOWN, OK) -- beat a boss unhurt: two at once
   assert(State.book.counts.bosses_3 == 1, "the boss counts")
@@ -51,13 +36,4 @@ local play = coroutine.wrap(function()
     assert(not State.popup, "nothing is announced again")
     coroutine.yield()
   end
-  print("played to the end")
-  while true do coroutine.yield() end
 end)
-
-local update = _update
-
-function _update(dt)
-  play()
-  update(dt)
-end

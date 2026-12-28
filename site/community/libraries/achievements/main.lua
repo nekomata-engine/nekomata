@@ -71,14 +71,14 @@ function _update(dt)
   update_popup(dt)
 end
 
--- What `has` holds of the list: the book, or the shop.
-local function draw_list(title, has, y)
+-- `progress` is the game's book, or what the shop has.
+local function draw_list(title, progress, y)
   gfx.text(title, 10, y, gfx.COLOR_YELLOW)
   for i, entry in ipairs(LIST) do
-    local color = has.unlocked[entry.id] and gfx.COLOR_GREEN or gfx.COLOR_LIGHT_GRAY
+    local color = progress.unlocked[entry.id] and gfx.COLOR_GREEN or gfx.COLOR_LIGHT_GRAY
     local line = y + 3 + i * 14
     gfx.text(entry.name, 10, line, color)
-    if entry.goal then gfx.text((has.counts[entry.id] or 0) .. "/" .. entry.goal, 120, line, color) end
+    if entry.goal then gfx.text((progress.counts[entry.id] or 0) .. "/" .. entry.goal, 120, line, color) end
   end
 end
 

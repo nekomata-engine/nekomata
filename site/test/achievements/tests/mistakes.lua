@@ -10,7 +10,7 @@ local tests = {}
 local function expect_error(part, call, ...)
   local passed, problem = pcall(call, ...)
   Expect.equal(passed, false, "the call for " .. part)
-  Expect.equal(tostring(problem):find(part, 1, true) ~= nil, true, ("%q names %q: it"):format(problem, part))
+  Expect.contains(problem, part, "the error")
 end
 
 tests["an id that isn't in the list is an error, which names it"] = function()
@@ -40,7 +40,7 @@ end
 tests["an error names the line of the game that made the mistake"] = function()
   local book = Fixture.start()
   local _, problem = pcall(function() Achievements.unlock(book, "frist_boss") end)
-  Expect.equal(tostring(problem):find("mistakes.lua:", 1, true) ~= nil, true, ("%q names the file: it"):format(problem))
+  Expect.contains(problem, "mistakes.lua:", "the error")
 end
 
 tests["setup names what's wrong in the list"] = function()

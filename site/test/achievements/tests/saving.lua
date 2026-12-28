@@ -46,6 +46,15 @@ tests["achievements that this version doesn't know are kept, out of sight"] = fu
   Expect.equal(updated.unlocked.first_boss, true, "the older version's unlock")
 end
 
+tests["a live reload that lists a kept achievement goes on from what the save had"] = function()
+  local kept = { unlocked = { secret_boss = true }, counts = { coins_9 = 8 } }
+  local book = Fixture.start(kept)
+  Achievements.setup({ list = { { id = "secret_boss" }, { id = "coins_9", goal = 9 } } })
+  Expect.equal(Achievements.unlock(book, "secret_boss"), false, "an unlock from before")
+  Expect.equal(Achievements.add(book, "coins_9"), true, "the last coin")
+  Expect.equal(Fixture.saved(book).counts.coins_9, 9, "the saved count")
+end
+
 tests["an unlock stays when its goal is raised"] = function()
   local book = Fixture.start()
   Achievements.add(book, "bosses_3", 3)

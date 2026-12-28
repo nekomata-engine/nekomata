@@ -144,7 +144,9 @@ is only published when they pass.
 `community/libraries/`, with `nekomata check` on the latest release. The tests are
 Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server and for a
 shop. `test/<library>-demo/` plays the library's demo by pressing the buttons.
-`test/library.mjs` runs both, for a new library too.
+A new library
+gets a `test/<library>.test.mjs` that calls `testLibrary` and `testDemo` from
+`test/library.mjs`.
 
 ## Publishing
 

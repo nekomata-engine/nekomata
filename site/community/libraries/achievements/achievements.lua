@@ -37,9 +37,14 @@
 --    Save the counts at quiet moments too, such as the end of a level: the game
 --    isn't told when the player quits.
 --
--- 4. Show what's new. Take the next one when the last has left the screen.
+-- 4. Show what's new. Take the next one when the last has left the screen, and
+--    save then too: `new` unlocks an achievement when an update lowered its goal
+--    to what the player already did.
 --
---      State.popup = State.popup or Achievements.next_unlocked(State.book)
+--      if not State.popup then
+--        State.popup = Achievements.next_unlocked(State.book)
+--        if State.popup then save() end
+--      end
 --
 --    For a list, go through yours, and read `State.book.unlocked[id]` and
 --    `State.book.counts[id]`. Both are nil until something happens.
@@ -56,7 +61,7 @@
 --    `new` tells the shop everything again, so what it missed while the player
 --    was offline reaches it at the next start: hearing the same thing twice must
 --    do no harm. The shop's own ids, the network and how often to send are for
---    your two functions to handle.
+--    your two functions to handle. An error in them stops the game's call.
 
 local Achievements = {}
 
@@ -84,7 +89,7 @@ local Achievements = {}
 ---@field counts table<string, integer>
 
 -- The largest whole number that JSON and LuaJIT keep exact.
-local MAX_WHOLE = 2 ^ 53
+local MAX_WHOLE = 2 ^ 53 - 1
 
 -- A live reload runs this file again, and then the `setup` in main.lua.
 ---@type { list: Achievements.Entry[], by_id: table<string, Achievements.Entry>, shop?: Achievements.Shop }
@@ -138,6 +143,18 @@ local function record_unlock(book, id)
   table.insert(book.queue, id)
 end
 
+-- Moves what the save held for an achievement among the game's own, once it's in
+-- the list. A live reload can add it at any time.
+local function adopt(book, entry)
+  local id, others = entry.id, book.others
+  if others.unlocked[id] then
+    book.unlocked[id], others.unlocked[id] = true, nil
+  end
+  if others.counts[id] and goal_of(entry) then
+    book.counts[id], others.counts[id] = others.counts[id], nil
+  end
+end
+
 -- Tells the shop all there is to know about an achievement.
 local function tell_shop(book, entry)
   local shop, count, goal = settings.shop, book.counts[entry.id], goal_of(entry)
@@ -156,14 +173,13 @@ function Achievements.new(saved)
   local raw = table_or_empty(saved)
   local book = { unlocked = {}, counts = {}, queue = {}, others = { unlocked = {}, counts = {} } }
   for id, value in pairs(table_or_empty(raw.unlocked)) do
-    local place = settings.by_id[id] and book or book.others
-    if type(id) == "string" and value == true then place.unlocked[id] = true end
+    if type(id) == "string" and value == true then book.others.unlocked[id] = true end
   end
   for id, value in pairs(table_or_empty(raw.counts)) do
-    local place = goal_of(settings.by_id[id]) and book or book.others
-    if type(id) == "string" then place.counts[id] = whole(value) end
+    if type(id) == "string" then book.others.counts[id] = whole(value) end
   end
   for _, entry in ipairs(settings.list) do
+    adopt(book, entry)
     local count, goal = book.counts[entry.id], goal_of(entry)
     if count and count >= goal then
       book.counts[entry.id] = goal
@@ -199,6 +215,7 @@ function Achievements.unlock(book, id)
   local entry = settings.by_id[id]
   check(entry, ("no achievement has the id %q"):format(tostring(id)))
   check(not entry.goal, ("%q has a goal: use Achievements.add"):format(id))
+  adopt(book, entry)
   if book.unlocked[id] then return false end
   record_unlock(book, id)
   tell_shop(book, entry)
@@ -217,6 +234,7 @@ function Achievements.add(book, id, amount)
   check(goal, ("%q has no goal: use Achievements.unlock"):format(id))
   local added = whole(amount == nil and 1 or amount)
   check(added, "the amount must be a whole number from 1 up")
+  adopt(book, entry)
   if book.unlocked[id] then return false end
   local count = math.min((book.counts[id] or 0) + added, goal)
   book.counts[id] = count

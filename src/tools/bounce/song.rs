@@ -1,5 +1,6 @@
 //! Printing a **song** to WAV files in `bounces/<song>/` (ADR 0038):
-//! `nekomata bounce --song <name>` calls [`bounce_song`].
+//! `nekomata bounce --song <name>` and the Song tab's Bounce button both
+//! call [`bounce_song`].
 //!
 //! - The song plays on an offline mixer as the game plays it, from row 0
 //!   or the row given, following its **row markers** to the first loop
@@ -110,6 +111,12 @@ impl SongReport {
             SongFile::HandMade => format!("skipped {file}: it wasn't written by a bounce"),
             SongFile::Failed(why) => format!("skipped {file}: {why}"),
         }
+    }
+
+    /// One line for a toast: what became of each file.
+    pub(crate) fn summary(&self) -> String {
+        let lines: Vec<_> = self.files.iter().map(|(f, o)| Self::line(f, o)).collect();
+        lines.join("; ")
     }
 }
 

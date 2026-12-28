@@ -7,8 +7,8 @@ Date: 2026-12-24
 Accepted. Extends the **bounce** from instruments to songs.
 
 Built: `nekomata bounce --song` with `--row`, `--seed`, `--wet` and
-`--force` (#492), `--loop` (#493) and `--tracks` (#494). Not built: the Song
-tab's button (#495).
+`--force` (#492), `--loop` (#493), `--tracks` (#494) and the Song tab's
+Bounce button (#495).
 
 ## Context
 
@@ -106,7 +106,8 @@ bouncing again gives the same take. `--seed <n>` picks another.
   an instrument name, `--note` or `--hold`.
 - `nekomata bounce` without `--song` still prints every instrument, and no
   song.
-- The Song tab gets a Bounce button once the command works, calling the same
-  code, as the instrument editor's does.
+- The Song tab's Bounce button calls the same code, as the instrument
+  editor's does. It makes the plain dry mix: the loop, the track files and
+  the other options stay on the command line.
 - `nekomata init`'s `.gitignore` leaves `bounces/` out of git: the files can
   be made again from the song.

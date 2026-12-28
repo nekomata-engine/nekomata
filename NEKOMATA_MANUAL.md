@@ -5192,6 +5192,9 @@ nekomata bounce --song theme --tracks        # and a file for each track
   says why.
 - `--song` doesn't go with an instrument's name, `--note` or `--hold`.
 
+The [Song tab](#arrangement-screen)'s Bounce button makes the same `mix.wav`,
+without options.
+
 The game never loads anything in `bounces/`, and `nekomata export` leaves the
 folder out. To stream a bounced song in the game, copy it to `music/`. The
 `.gitignore` of `nekomata init` leaves the folder out of git too, since the
@@ -5233,7 +5236,11 @@ toast reminds you to fix them by hand.
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
   screen), what is playing (for the song, its play time and the tempo it
-  is playing at) and CLEAR UNUSED.
+  is playing at), Bounce and CLEAR UNUSED.
+  **Bounce** writes the open song to `bounces/<song>/mix.wav`, dry, as
+  `nekomata bounce --song <song>` does; the toast says what was written, or why
+  nothing was. The song's loop, its tracks and the rest are options of the
+  command: see [Bouncing songs](#bouncing-songs).
   CLEAR UNUSED counts the chains no song cell names and the phrases no
   placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
   them all; one `Ctrl+Z` puts them back. The song plays the same after.

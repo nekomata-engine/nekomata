@@ -24,7 +24,10 @@
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
 //!   `Ctrl+Shift+N`, `Ctrl+Shift+Delete`), the song's bpm as an encoder, what plays (for the
-//!   song, its play time and tempo), CLEAR UNUSED and SPACE. CLEAR UNUSED counts the song's **unused** chains and
+//!   song, its play time and tempo), Bounce, CLEAR UNUSED and SPACE.
+//!   Bounce prints the open song to `bounces/<song>/mix.wav`, as
+//!   `nekomata bounce --song` does with no other option, and toasts what
+//!   was written or why nothing was. CLEAR UNUSED counts the song's **unused** chains and
 //!   phrases (`2 ch 5 ph`, or a dimmed `none`); a click removes them all
 //!   as one edit, toasts the counts and logs their names. A phrase screen
 //!   left without its phrase shows the song's first.
@@ -124,6 +127,7 @@
 mod arrangement;
 
 use super::audition;
+use super::bounce::song::{SongOptions, bounce_song};
 use super::editor_file::{self, ConfirmDelete, EditorFiles, Event, Outcome};
 use super::encoder::geometry::{Curve, Scale, Snap};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
@@ -687,6 +691,28 @@ impl State {
                 )
             }
             Err(reason) => reason,
+        });
+    }
+
+    /// **Bounces** the open song, as saved, to `bounces/<song>/mix.wav`:
+    /// the toast says what was written, or why nothing was. Renders on an
+    /// engine of its own, so it needs no audio device.
+    fn press_bounce(&mut self) {
+        if self.refuses_mid_turn("bounce the song") {
+            return;
+        }
+        let project = self.files.dir().and_then(Path::parent);
+        let (Some(project), Some(name)) = (project, self.files.open_name()) else {
+            self.toast = Some(self.no_song());
+            return;
+        };
+        self.toast = Some(if self.files.is_unsaved() {
+            format!("not bounced: songs/{name}.lua couldn't be saved with its latest edits")
+        } else {
+            match bounce_song(project, name, &SongOptions::default()) {
+                Ok(report) => report.summary(),
+                Err(why) => format!("not bounced: {why}"),
+            }
         });
     }
 
@@ -2310,7 +2336,7 @@ mod tests {
         }
     }
 
-    const BASS: &str = "return { model = synth.VIRTUAL_ANALOG }\n";
+    const BASS: &str = "return { model = synth.VA }\n";
 
     /// A project with instruments `bass` and `lead`, and `songs/tune.lua`
     /// holding `text`, opened in the tab.
@@ -3137,6 +3163,71 @@ mod tests {
         state.arrange(Arrange::Escape);
         state.click_song_button(next);
         assert_eq!(state.files.open_name(), Some("tune"));
+    }
+
+    /// Where `opened`'s song bounces to.
+    fn bounced(dir: &TempDir) -> PathBuf {
+        dir.path().join("bounces/tune/mix.wav")
+    }
+
+    /// A song of one chain and phrase, made in the tab, with a note on its
+    /// first step.
+    fn with_note() -> (TempDir, State) {
+        let (dir, mut state) = opened(&new_song_text());
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        state.press(Key::Piano(60));
+        (dir, state)
+    }
+
+    #[test]
+    fn bounce_prints_the_open_song_with_its_latest_edits_as_the_command_does() {
+        let (dir, mut state) = with_note();
+        state.press_bounce();
+        let toast = state.toast.take().unwrap();
+        assert!(
+            toast.starts_with("bounced to bounces/tune/mix.wav (stereo, "),
+            "{toast}"
+        );
+        let from_the_tab = std::fs::read(bounced(&dir)).unwrap();
+        bounce_song(dir.path(), "tune", &SongOptions::default()).unwrap();
+        assert!(from_the_tab == std::fs::read(bounced(&dir)).unwrap());
+    }
+
+    #[test]
+    fn a_bounce_that_writes_nothing_says_why_in_the_toast() {
+        let (dir, mut state) = opened(&new_song_text());
+        state.press_bounce();
+        assert_eq!(
+            state.toast.take().unwrap(),
+            "not bounced: songs/tune.lua: it makes no sound"
+        );
+        let (dir_2, mut state) = with_note();
+        std::fs::create_dir_all(bounced(&dir_2).parent().unwrap()).unwrap();
+        std::fs::write(bounced(&dir_2), "mine").unwrap();
+        state.press_bounce();
+        assert_eq!(
+            state.toast.take().unwrap(),
+            "skipped bounces/tune/mix.wav: it wasn't written by a bounce"
+        );
+        assert_eq!(std::fs::read(bounced(&dir_2)).unwrap(), b"mine");
+        assert!(!bounced(&dir).exists());
+    }
+
+    #[test]
+    fn a_song_whose_edits_arent_saved_isnt_bounced_without_them() {
+        let (dir, mut state) = with_note();
+        // A folder in the file's place: the next edit can't be saved.
+        let file = dir.path().join("songs/tune.lua");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        state.press(Key::Piano(62));
+        state.toast = None;
+        state.press_bounce();
+        assert_eq!(
+            state.toast.take().unwrap(),
+            "not bounced: songs/tune.lua couldn't be saved with its latest edits"
+        );
     }
 
     fn song_file(dir: &TempDir, name: &str) -> bool {

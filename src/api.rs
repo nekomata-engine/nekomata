@@ -2700,6 +2700,27 @@ mod tests {
         );
     }
 
+    /// Where frames are shorter than a step, a thing drawn between two
+    /// steps with `progress` moves by the same amount every frame.
+    #[test]
+    fn stepper_progress_moves_evenly_on_a_display_faster_than_the_rate() {
+        run_util_lua(
+            "stepper progress",
+            r#"
+            for _, hz in ipairs({ 72, 75, 90, 100, 144, 165, 240 }) do
+              local s, steps, last = util.stepper(60), 0, 0
+              for i = 1, hz * 10 do
+                steps = steps + s:update(1 / hz)
+                local drawn = steps + s.progress
+                assert(math.abs(drawn - last - 60 / hz) < 1e-6,
+                  hz .. " Hz, frame " .. i .. ": moved " .. drawn - last)
+                last = drawn
+              end
+            end
+            "#,
+        );
+    }
+
     /// Bad arguments, and fields the game broke, raise at the game's own
     /// line. A step count that isn't finite would hang the game's loop.
     #[test]
@@ -2744,6 +2765,10 @@ mod tests {
             (
                 "local s = util.stepper(60); s.carry = nil; s:update(0.1)",
                 "util.stepper:update: carry must be a number, got nil",
+            ),
+            (
+                "local s = util.stepper(60); s.carry = math.huge; s:update(0.1)",
+                "util.stepper:update: carry must be finite, got inf",
             ),
         ];
         assert_errors_at_game_line(cases);

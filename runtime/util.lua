@@ -500,15 +500,17 @@ function util.cooldown(duration)
   return setmetatable({ duration = duration, left = 0 }, Cooldown)
 end
 
--- Steppers: a game-owned table like a timer, which turns the real time
--- of each frame into a number of fixed steps, for a game whose rules
+-- Steppers: a game-owned table like a timer, which turns each
+-- frame's `dt` into a number of fixed steps, for a game whose rules
 -- are counted in frames. Like a timer, it holds only plain fields:
 -- `carry` is the time not yet run, in steps.
 
 -- A frame within this many steps of a whole number is taken to last
 -- that number: the display keeps pace with the steps, and the
--- difference is its frame times wavering.
-local STEADY_FRAME = 0.2
+-- difference is its frame times wavering. Small enough to leave out a
+-- 75 Hz display at 60 steps a second (0.8 step a frame), where rounding
+-- would make `progress` jump.
+local STEADY_FRAME = 0.15
 
 -- How far below 0 or above 1 such frames may take `carry` before a
 -- frame runs one step less or more. The time left over sits wherever
@@ -520,8 +522,8 @@ local STEADY_CARRY = 0.3
 -- The largest `progress`, which stays below 1.
 local MAX_PROGRESS = 1 - 1e-9
 
--- Raises at `level` when `v`, which has passed `check_positive`, is
--- infinite: that many steps would hang the loop that runs them.
+-- Raises at `level` when the number `v` is infinite: that many steps
+-- would hang the loop that runs them.
 local function check_finite(v, name, fn_name, level)
   if v < math.huge then return end
   error(string.format("util.%s: %s must be finite, got %s", fn_name, name, v), level)
@@ -545,6 +547,7 @@ function Stepper:update(dt)
   check_finite(dt, "dt", "stepper:update", 3)
   check_rate(self.rate, "stepper:update")
   check_number(self.carry, "carry", "stepper:update")
+  check_finite(self.carry, "carry", "stepper:update", 3)
   local frame = dt * self.rate
   local total = self.carry + frame
   local steps = math.floor(frame + 0.5)

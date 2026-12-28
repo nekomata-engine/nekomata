@@ -2069,8 +2069,8 @@ function util.stepper(rate) end
 
 ---Adds `dt` seconds and returns how many whole steps to run now, 0 or
 ---more. The rest is carried to the next call, never lost. On a display
----that keeps pace with the steps the number is the same every frame,
----though frame times vary slightly.
+---that keeps pace with the steps the number stays the same, though frame
+---times vary slightly.
 ---@param dt number  seconds, 0 or more
 ---@return integer steps
 function Stepper:update(dt) end

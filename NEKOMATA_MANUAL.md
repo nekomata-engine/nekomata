@@ -3751,7 +3751,7 @@ multiplies its speeds by `dt` doesn't need one.
 
 ```lua
 function _init()
-  State = { clock = util.stepper(60), x = 0, vy = 0, jump = false }
+  State = { clock = util.stepper(60), x = 0, y = 100, vy = 0, jump = false }
 end
 
 -- One frame of the rules.
@@ -3761,6 +3761,8 @@ local function step()
     State.vy = -4
     State.jump = false
   end
+  State.vy = State.vy + 0.25
+  State.y = math.min(State.y + State.vy, 100)  -- the ground is at 100
 end
 
 function _update(dt)
@@ -3776,9 +3778,10 @@ step, and sees it twice when its frame runs two. The same goes for
 `input.released`. `input.held` is safe to read in a step.
 
 - `s:update(dt)` returns `0` or more whole steps and carries the time left over
-  to the next call, so the game keeps to real time on any display. On a 60 Hz
-  display at 60 steps a second, every frame runs exactly one step, though real
-  frame times vary slightly.
+  to the next call, so the game runs at the same speed on any display. On a
+  60 Hz display at 60 steps a second, frames run one step each even though their
+  times vary slightly. A display that isn't exactly 60 Hz, such as 59.94 Hz,
+  runs one step more or less now and then to stay on time.
 - There is no limit on the steps in one call. The engine caps `dt` at 0.1 s, so
   after a stall a game at 60 steps a second runs at most 6 or 7 at once.
 - Like a timer, a stepper is a plain table: keep it in `State`, so it survives
@@ -3801,7 +3804,7 @@ State.last_x = State.x
 function _draw()
   gfx.clear(gfx.COLOR_BLACK)
   local x = util.lerp(State.last_x, State.x, State.clock.progress)
-  gfx.spr(1, util.round(x), 100)
+  gfx.spr(1, util.round(x), util.round(State.y))
 end
 ```
 

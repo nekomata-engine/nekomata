@@ -7,8 +7,8 @@ Date: 2026-12-24
 Accepted. Extends the **bounce** from instruments to songs.
 
 Built: `nekomata bounce --song` with `--row`, `--seed`, `--wet` and
-`--force` (#492), and `--loop` (#493). Not built: `--tracks` (#494) and the
-Song tab's button (#495).
+`--force` (#492), `--loop` (#493) and `--tracks` (#494). Not built: the Song
+tab's button (#495).
 
 ## Context
 

@@ -9,9 +9,13 @@
 //!   its loop has gone round once, and the second pass is kept, cut at its
 //!   exact length. The first pass's tails ring into its start, so the file
 //!   repeats without a gap.
+//! - A file per **track** goes beside it when asked for: the same take
+//!   played whole with the other tracks' voices left out, so every file
+//!   lines up. A track that makes no sound gets none, and one an earlier
+//!   bounce left for it is removed.
 //! - 16-bit stereo at 48 kHz, its **pan** kept. Dry, unless the mix is
 //!   asked for wet: with the **sends** as the project's `sends.lua` sets
-//!   them.
+//!   them. Track files are always dry.
 //! - The `CHA` dice are seeded, so the same options print the same
 //!   samples.
 //! - The files carry the bounce marker, and one without it is left alone
@@ -26,7 +30,7 @@ use crate::audio_engine::{AudioEngine, Event};
 use crate::error::Error;
 use crate::sample::{SampleId, SampleName};
 use crate::sends::Sends;
-use crate::song::{Song, SongHandle};
+use crate::song::{MAX_TRACKS, Song, SongHandle};
 use crate::song_player::SongPlayer;
 use crate::synth::SAMPLE_RATE;
 use crate::tools::{instrument_doc, song_doc};
@@ -43,6 +47,9 @@ pub(crate) struct SongOptions {
     /// Whether the song's loop is printed alone, to `loop.wav`, in place of
     /// the whole song.
     pub only_loop: bool,
+    /// Whether each track that sounds is printed too, to `track_1.wav` to
+    /// `track_8.wav`.
+    pub tracks: bool,
     /// Whether the mix has the **sends** too.
     pub wet: bool,
     /// Whether a file a bounce didn't write is overwritten.
@@ -58,6 +65,7 @@ impl Default for SongOptions {
             row: 0,
             seed: DEFAULT_SEED,
             only_loop: false,
+            tracks: false,
             wet: false,
             force: false,
         }
@@ -78,6 +86,8 @@ pub(crate) struct SongReport {
 pub(crate) enum SongFile {
     /// Written, lasting `ms`.
     Written { ms: usize },
+    /// An earlier bounce of a track that makes no sound now: removed.
+    Removed,
     /// Left alone: no bounce wrote the file that is there.
     HandMade,
     /// Not written, and why.
@@ -87,7 +97,7 @@ pub(crate) enum SongFile {
 impl SongFile {
     /// Whether the bounce did what was asked of it.
     fn is_done(&self) -> bool {
-        matches!(self, SongFile::Written { .. })
+        matches!(self, SongFile::Written { .. } | SongFile::Removed)
     }
 }
 
@@ -96,6 +106,7 @@ impl SongReport {
     fn line(file: &str, outcome: &SongFile) -> String {
         match outcome {
             SongFile::Written { ms } => format!("bounced to {file} (stereo, {ms} ms)"),
+            SongFile::Removed => format!("removed {file}: the track makes no sound"),
             SongFile::HandMade => format!("skipped {file}: it wasn't written by a bounce"),
             SongFile::Failed(why) => format!("skipped {file}: {why}"),
         }
@@ -151,26 +162,47 @@ pub(crate) fn bounce_song(
         files: Vec::new(),
         sends_warnings: Vec::new(),
     };
-    let stem = if opts.only_loop { "loop" } else { "mix" };
-    let file = format!("bounces/{name}/{stem}.wav");
-    let path = dir.join(&file);
-    if !opts.force && is_hand_made(&path) {
-        report.files.push((file, SongFile::HandMade));
-        return Ok(report);
-    }
+    let folder = format!("bounces/{name}");
+    // Prints `take` to the folder's `stem`.wav: `None` when it makes no
+    // sound.
+    let print = |stem: &str, sends, track| {
+        let file = format!("{folder}/{stem}.wav");
+        let path = dir.join(&file);
+        if !opts.force && is_hand_made(&path) {
+            return (file, Some(SongFile::HandMade));
+        }
+        let outcome = take.render(&samples, sends, track).map(|stereo| {
+            match write_wav(&path, 2, &stereo, &source) {
+                Ok(ms) => SongFile::Written { ms },
+                Err(why) => SongFile::Failed(why),
+            }
+        });
+        (file, outcome)
+    };
     let sends = opts.wet.then(|| {
         let (sends, warnings) = project_sends(dir);
         report.sends_warnings = warnings;
         sends
     });
-    let mix = take
-        .render(&samples, sends)
-        .ok_or_else(|| named("it makes no sound".into()))?;
-    let outcome = match write_wav(&path, 2, &mix, &source) {
-        Ok(ms) => SongFile::Written { ms },
-        Err(why) => SongFile::Failed(why),
-    };
-    report.files.push((file, outcome));
+    let (file, mix) = print(if opts.only_loop { "loop" } else { "mix" }, sends, None);
+    let mix = mix.ok_or_else(|| named("it makes no sound".into()))?;
+    report.files.push((file, mix));
+    if opts.tracks {
+        for track in 0..MAX_TRACKS {
+            let (file, outcome) = print(&format!("track_{}", track + 1), None, Some(track));
+            let path = dir.join(&file);
+            let outcome = match outcome {
+                None if path.exists() && !is_hand_made(&path) => {
+                    Some(match std::fs::remove_file(&path) {
+                        Ok(()) => SongFile::Removed,
+                        Err(e) => SongFile::Failed(e.to_string()),
+                    })
+                }
+                outcome => outcome,
+            };
+            report.files.extend(outcome.map(|outcome| (file, outcome)));
+        }
+    }
     Ok(report)
 }
 
@@ -260,15 +292,29 @@ impl Take {
     }
 
     /// The take's samples, interleaved stereo: through `sends`, or dry
-    /// without. `None` when they never rise above the bounce's floor.
-    fn render(&self, samples: &Samples, sends: Option<Sends>) -> Option<Vec<f32>> {
+    /// without, and of `track` alone when one is given. `None` when they
+    /// never rise above the bounce's floor.
+    fn render(
+        &self,
+        samples: &Samples,
+        sends: Option<Sends>,
+        track: Option<usize>,
+    ) -> Option<Vec<f32>> {
+        let mut player = player(&self.song, self.seed);
+        if let Some(track) = track {
+            let plays = |row: &[Option<usize>; MAX_TRACKS]| row[track].is_some();
+            if !self.song.rows.iter().any(plays) {
+                return None;
+            }
+            player = player.only_track(track);
+        }
         let quiet = frames(if sends.is_some() {
             WET_QUIET_MS
         } else {
             QUIET_MS
         });
         // Outlives the engine, which holds a pointer to it.
-        let mut player = Box::new(player(&self.song, self.seed));
+        let mut player = Box::new(player);
         let mut engine = AudioEngine::offline(sends);
         for &(name, id) in samples {
             engine.set_sample(name, Some(id));
@@ -624,6 +670,145 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// Bounces `theme` with its tracks: the files written, and each one's
+    /// left side by its name.
+    fn tracks(dir: &tempfile::TempDir, opts: &SongOptions) -> Vec<(String, Vec<f32>)> {
+        let opts = SongOptions {
+            tracks: true,
+            ..opts.clone()
+        };
+        let report = bounce_song(dir.path(), "theme", &opts).unwrap();
+        report
+            .files
+            .iter()
+            .map(|(file, outcome)| {
+                assert!(matches!(outcome, SongFile::Written { .. }), "{report:?}");
+                let mut wav = read_wav(&dir.path().join(file));
+                assert_eq!(wav.channels, 2);
+                let stem = file.rsplit('/').next().unwrap().replace(".wav", "");
+                (stem, wav.samples.swap_remove(0))
+            })
+            .collect()
+    }
+
+    fn stems(files: &[(String, Vec<f32>)]) -> Vec<&str> {
+        files.iter().map(|(stem, _)| stem.as_str()).collect()
+    }
+
+    /// The frame `side` first sounds on, from `from` on.
+    fn onset(side: &[f32], from: usize) -> usize {
+        from + side[from..].iter().position(|s| *s != 0.0).unwrap()
+    }
+
+    #[test]
+    fn a_track_file_keeps_time_with_the_mix_when_another_track_sets_tempo_and_length() {
+        // Track 1 holds the TPO (240 bpm from its second step: half as long
+        // a step) and the longest chain, and never sounds; track 3 plays
+        // a note at the start of each of two rows.
+        let dir = with_song(&song(
+            &[
+                "\"-\", { note = \"-\", cmd = \"TPOF0\" }, \"-\", \"-\", \"-\", \"-\"",
+                "\"C4\", \"-\", \"-\", \"-\", \"-\", \"-\"",
+                "\"C4\", \"-\"",
+            ],
+            "{ \"a\", false, \"b\" }, { \"a\", false, \"c\" }",
+        ));
+        let files = tracks(&dir, &all());
+        assert_eq!(stems(&files), ["mix", "track_3"]);
+        let (mix, track) = (&files[0].1, &files[1].1);
+        // Row 2 starts a step and five half steps in.
+        let row = STEP + 5 * STEP / 2;
+        assert_eq!(onset(track, 3 * STEP), onset(mix, 3 * STEP));
+        assert!(
+            onset(track, 3 * STEP).abs_diff(row) < 50,
+            "{}",
+            onset(track, 3 * STEP)
+        );
+        assert!(mix == track, "the one track that sounds is the mix");
+    }
+
+    #[test]
+    fn a_wet_mixs_tracks_stay_dry_and_keep_their_pan() {
+        let dir = with_song(&song(&["\"C4\", \"-\""], "{ \"a\" }"));
+        let sending = ORGAN.replace("return {", "return { pan = 1, reverb = 1,");
+        std::fs::write(dir.path().join("instruments/organ.lua"), sending).unwrap();
+        let files = tracks(&dir, &SongOptions { wet: true, ..all() });
+        assert!(files[0].1.iter().any(|s| *s != 0.0), "the reverb is wide");
+        assert!(files[1].1.iter().all(|s| *s == 0.0), "panned right");
+        assert_eq!(files[1].1.len(), 2 * STEP, "no tail");
+    }
+
+    #[test]
+    fn a_step_the_dice_skip_in_the_mix_is_skipped_in_its_tracks_file() {
+        // Track 1's dicey notes on even steps, track 2's on odd ones.
+        let dicey = "{ note = \"C4\", cmd = \"CHA80\" }";
+        let dir = with_song(&song(
+            &[
+                &format!("{dicey}, \"-\",").repeat(8),
+                &format!("\"-\", {dicey},").repeat(8),
+            ],
+            "{ \"a\", \"b\" }",
+        ));
+        let files = tracks(&dir, &all());
+        let heard: Vec<String> = files.iter().map(|(_, side)| steps(side)).collect();
+        let (mix, one, two) = (&heard[0], &heard[1], &heard[2]);
+        let both: String = (one.chars().zip(two.chars()))
+            .map(|(a, b)| if a == 'x' || b == 'x' { 'x' } else { '.' })
+            .collect();
+        assert_eq!(*mix, both, "{one} and {two}");
+        assert!(one.contains('x') && two.contains('x'), "{one} and {two}");
+        assert_ne!(one[..15], two[1..], "each track rolls its own dice");
+    }
+
+    #[test]
+    fn a_track_that_fell_silent_loses_its_bounce_but_never_a_hand_made_file() {
+        let phrases = ["\"C4\"", "\"-\""];
+        let dir = with_song(&song(&phrases, "{ \"a\", \"a\", \"a\" }"));
+        assert_eq!(
+            stems(&tracks(&dir, &all())),
+            ["mix", "track_1", "track_2", "track_3"]
+        );
+        let folder = dir.path().join("bounces/theme");
+        for hand_made in ["track_3.wav", "track_4.wav"] {
+            std::fs::write(folder.join(hand_made), "mine").unwrap();
+        }
+        // Track 2 plays rests, 3 and 4 nothing at all.
+        let text = song(&phrases, "{ \"a\", \"b\" }");
+        std::fs::write(dir.path().join("songs/theme.lua"), text).unwrap();
+        for force in [false, true] {
+            let opts = SongOptions {
+                tracks: true,
+                force,
+                ..all()
+            };
+            bounce_song(dir.path(), "theme", &opts).unwrap();
+            assert!(folder.join("track_1.wav").exists());
+            assert!(!folder.join("track_2.wav").exists());
+            for hand_made in ["track_3.wav", "track_4.wav"] {
+                assert_eq!(std::fs::read(folder.join(hand_made)).unwrap(), b"mine");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tracks_of_a_loop_are_all_as_long_as_it() {
+        let dir = with_song(&song(
+            &["\"C4\", \"-\", \"-\"", "\"C4\""],
+            "{ \"b\" }, { \"a\", \"b\", loop_start = true, loop_back = true }",
+        ));
+        let only_loop = SongOptions {
+            only_loop: true,
+            ..all()
+        };
+        let files = tracks(&dir, &only_loop);
+        assert_eq!(stems(&files), ["loop", "track_1", "track_2"]);
+        for (stem, side) in &files {
+            assert_eq!(side.len(), 3 * STEP, "{stem}");
+        }
+        assert_eq!(steps(&files[1].1), "x..");
+        assert_eq!(steps(&files[2].1), "xxx");
     }
 
     #[test]

@@ -496,8 +496,8 @@ details, no specs.
   `sfx/`, one file per **instrument file**, for every instrument in the
   **project** at once or for the one open in the **instrument editor**; the
   file can come back into the game as a **sample** or leave the engine. A
-  song bounces to a folder of its own in `bounces/`, which the game never
-  loads. Dry by default; the **sends** only when asked for.
+  song bounces to a folder of its own in `bounces/`, whole and, when asked,
+  one file per **track**; the game never loads them. Dry by default; the **sends** only when asked for.
   _Avoid_: export (that is a game for a platform), render (that is
   drawing), bake (that is a font).
 - **Animation editor** — the **tools window** tab for building

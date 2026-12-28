@@ -69,6 +69,9 @@ pub struct SongPlayer {
     sample: u64,
     /// The exact sample the playing row started on.
     row_at: f64,
+    /// The one track that sounds; `None` for them all. The others play on
+    /// unheard: they still set the tempo and give their rows their length.
+    only: Option<usize>,
 }
 
 /// How much shorter than its row a chain is when it repeats to fill it:
@@ -109,6 +112,7 @@ impl SongPlayer {
             bpm: song.bpm,
             sample: 0,
             row_at: 0.0,
+            only: None,
         }
     }
 
@@ -126,6 +130,14 @@ impl SongPlayer {
                 t.player.seed_tracks(seed);
             }
         }
+        self
+    }
+
+    /// The player with only `track` (from 0) sounding: the song plays the
+    /// same, the other tracks' voices left out (ADR 0038).
+    #[cfg(desktop)]
+    pub fn only_track(mut self, track: usize) -> Self {
+        self.only = Some(track);
         self
     }
 
@@ -227,6 +239,12 @@ impl SongPlayer {
         let Some(mut row) = self.row else {
             return false;
         };
+        let only = self.only;
+        let mut heard = |track: usize, action: Action| {
+            if only.is_none_or(|t| t == track) {
+                emit(action);
+            }
+        };
         let mut moved = false;
         // The row ends first, so no track starts its chain again on the
         // sample the next row starts.
@@ -235,12 +253,13 @@ impl SongPlayer {
             let after = self.jump.take().or_else(|| song.row_after(row));
             match song.settle(after) {
                 Some(next) => {
-                    self.start_row(song, next, at, emit);
+                    self.start_row(song, next, at, &mut heard);
                     row = next;
                 }
                 None => {
-                    for t in self.tracks.iter_mut().flatten() {
-                        t.player.cut(emit);
+                    for (track, slot) in self.tracks.iter_mut().enumerate() {
+                        let Some(t) = slot else { continue };
+                        t.player.cut(&mut |action| heard(track, action));
                         t.entry = None;
                     }
                     self.row = None;
@@ -293,7 +312,9 @@ impl SongPlayer {
             let Some(phrase) = song.phrase_at(track, row, entry) else {
                 continue;
             };
-            moved |= t.player.tick(&phrase.pattern, next_voice, emit);
+            moved |= t.player.tick(&phrase.pattern, next_voice, &mut |action| {
+                heard(track, action);
+            });
             if t.player.is_finished() {
                 t.entry = None;
                 moved = true;
@@ -319,8 +340,15 @@ impl SongPlayer {
     }
 
     /// Starts `row` on every track at exact sample `at`: each with a chain
-    /// there plays it from its first step, the others are cut off.
-    fn start_row(&mut self, song: &Song, row: usize, at: f64, emit: &mut impl FnMut(Action)) {
+    /// there plays it from its first step, the others are cut off. `heard`
+    /// takes a track and what it sounds.
+    fn start_row(
+        &mut self,
+        song: &Song,
+        row: usize,
+        at: f64,
+        heard: &mut impl FnMut(usize, Action),
+    ) {
         self.row = Some(row);
         self.row_at = at;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
@@ -332,7 +360,7 @@ impl SongPlayer {
                     t.entry = Some(0);
                 }
                 None => {
-                    t.player.cut(emit);
+                    t.player.cut(&mut |action| heard(track, action));
                     t.entry = None;
                 }
             }

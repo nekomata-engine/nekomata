@@ -5155,6 +5155,7 @@ nekomata bounce --song theme                 # the project in .
 nekomata bounce path/to/game --song theme --wet
 nekomata bounce --song theme --row 4         # from row 4 on
 nekomata bounce --song theme --loop          # just its loop, in loop.wav
+nekomata bounce --song theme --tracks        # and a file for each track
 ```
 
 - The song plays from its first row as its [row markers](#song) say, and ends
@@ -5173,6 +5174,15 @@ nekomata bounce --song theme --loop          # just its loop, in loop.wav
   player that loops the file repeats it without a gap. With `--row <n>` it is
   the first loop reached from row `n`. A song that reaches no loop back has no
   loop to write.
+- `--tracks` also writes `track_1.wav` to `track_8.wav`, one for each track
+  that sounds, numbered as the Song tab's T1 to T8, to finish the mix in a
+  DAW. Each is the whole song with the other tracks left out, so the files
+  line up at their start; with `--loop`, each is that track's part of the loop.
+  They are always dry, also when `--wet` gives the mix its sends. A track that
+  makes no sound gets no file, and one an earlier bounce wrote for it is
+  removed. Played together, the tracks don't add up exactly to the mix: the
+  engine softly rounds off the peaks of everything it plays at once, so a loud
+  mix is rounder than its tracks.
 - `CHA` steps play the same way in every bounce of a song. `--seed <n>` draws
   other dice (the seed is 1 unless set). In the game they stay random.
 - Bouncing again overwrites the file. One of the same name that a bounce didn't

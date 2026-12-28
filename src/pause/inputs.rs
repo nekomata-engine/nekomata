@@ -10,6 +10,7 @@
 //! the integration tests in `pause.rs` cheap to write — they
 //! construct these structs directly without any raylib handle.
 
+use crate::bindings::{Bindings, LayeredBindings};
 use crate::controller::{self, AnalogHistory, ControllerFrame};
 use crate::input::{
     ACTION_BTN1, ACTION_BTN2, ACTION_COUNT, ACTION_DOWN, ACTION_LEFT, ACTION_RIGHT, ACTION_UP,
@@ -142,18 +143,39 @@ pub(super) struct CaptureInputs {
     pub pc: PadConfigInputs,
 }
 
-/// Per-game override maps. Always flow together (input sampling, the
-/// pause draw, the input tester all need both), so bundling them keeps
-/// pause-menu signatures compact. Public so the session can construct
-/// one to pass into `PauseMenu::update` / `::draw`.
+/// The player's remaps, which the capture screens start from, and the
+/// bindings in force, which everything else in the menu reads. Public so
+/// the session can construct one to pass into `PauseMenu::update` /
+/// `::draw`.
 #[derive(Copy, Clone)]
 pub struct Maps<'a> {
-    pub keymap: &'a crate::keymap::Keymap,
-    pub pad_map: &'a crate::pad_map::PadMap,
+    pub keymap: &'a Keymap,
+    pub pad_map: &'a PadMap,
+    pub bindings: Bindings,
+}
+
+impl<'a> Maps<'a> {
+    pub fn of(bindings: &'a LayeredBindings) -> Self {
+        Self {
+            keymap: bindings.keymap(),
+            pad_map: bindings.pad_map(),
+            bindings: *bindings.result(),
+        }
+    }
+
+    /// Test-only maps of a player with these remaps.
+    #[cfg(test)]
+    pub fn new(keymap: &'a Keymap, pad_map: &'a PadMap) -> Self {
+        Self {
+            keymap,
+            pad_map,
+            bindings: Bindings::resolve(keymap, pad_map),
+        }
+    }
 }
 
 /// Read-only per-frame state the pause menu needs from the session.
-/// Bundles `settings`, the input override maps, and the snapshot of
+/// Bundles `settings`, the remaps and bindings, and the snapshot of
 /// `neko.menu_item` labels so `update` / `draw` don't grow a long
 /// tail of positional args (clippy flags 7+, and bundling these is
 /// the cleaner fix than a `#[allow]`).
@@ -177,8 +199,7 @@ pub struct PauseFrame<'a> {
 pub(super) fn read_inputs(
     rl: &RaylibHandle,
     controls: &ControllerFrame,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     history: &AnalogHistory,
     pause_open: bool,
 ) -> MenuInputs {
@@ -190,29 +211,28 @@ pub(super) fn read_inputs(
         || rl.is_key_pressed(KeyboardKey::KEY_P)
         || start_press
         || (enter && !pause_open);
-    let actions = controller::resolve(controls, keymap, pad_map, history);
+    let actions = controller::resolve(controls, bindings, history);
     MenuInputs {
         btn1: actions.pressed(ACTION_BTN1) || (enter && pause_open),
         btn2: actions.pressed(ACTION_BTN2),
         toggle,
         start_press,
         backspace: rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE),
-        ..menu_directions(controls, keymap, pad_map, history)
+        ..menu_directions(controls, bindings, history)
     }
 }
 
 /// The menu's four directions this frame: the direction actions, plus
 /// the arrow keys, which navigate the engine's menu like Enter and Esc
-/// even though they fire no action. An arrow the keymap binds to an
-/// action fires only that action. Only the direction fields are set.
+/// even though they fire no action. An arrow bound to an action
+/// fires only that action. Only the direction fields are set.
 pub(super) fn menu_directions(
     controls: &ControllerFrame,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     history: &AnalogHistory,
 ) -> MenuInputs {
-    let actions = controller::resolve(controls, keymap, pad_map, history);
-    let [left, right, up, down] = controller::free_arrows(&controls.keys_pressed, keymap);
+    let actions = controller::resolve(controls, bindings, history);
+    let [left, right, up, down] = controller::free_arrows(&controls.keys_pressed, bindings);
     MenuInputs {
         up: actions.pressed(ACTION_UP) || up,
         down: actions.pressed(ACTION_DOWN) || down,
@@ -228,14 +248,13 @@ pub(super) fn menu_directions(
 /// overlay's held buttons.
 pub(super) fn snapshot_tester(
     controls: &ControllerFrame,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     history: &AnalogHistory,
     overlay_held: u32,
 ) -> [bool; ACTION_COUNT] {
     // `history` keeps the triggers' liveness, so L2/R2 light up exactly
     // when they fire.
-    let actions = controller::resolve(controls, keymap, pad_map, history);
+    let actions = controller::resolve(controls, bindings, history);
     let mut out = [false; ACTION_COUNT];
     for (i, slot) in out.iter_mut().enumerate() {
         *slot = actions.down((i + 1) as u32) || overlay_held & (1 << i) != 0;
@@ -283,7 +302,11 @@ mod tests {
 
     /// Up, down, left, right the menu reads from `f` under `keymap`.
     fn nav(f: &ControllerFrame, keymap: &Keymap) -> [bool; 4] {
-        let d = menu_directions(f, keymap, &PadMap::default(), &AnalogHistory::new());
+        let d = menu_directions(
+            f,
+            &Bindings::resolve(keymap, &PadMap::default()),
+            &AnalogHistory::new(),
+        );
         [d.up, d.down, d.left, d.right]
     }
 

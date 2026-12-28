@@ -2407,8 +2407,7 @@ mod tests {
                 .borrow_mut()
                 .update(&crate::players::PlayersFrame {
                     controls: &controls,
-                    keymap: &Default::default(),
-                    pad_map: &Default::default(),
+                    bindings: &Default::default(),
                     history: &Default::default(),
                     overlay: &Default::default(),
                     paused: false,

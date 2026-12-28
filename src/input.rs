@@ -13,9 +13,8 @@
 //! The snapshot is everyone's input together. What each **player** does
 //! apart is in `crate::players`, refreshed from the same frame.
 
+use crate::bindings::Bindings;
 use crate::controller::{self, ControllerFrame};
-use crate::keymap::Keymap;
-use crate::pad_map::PadMap;
 use crate::touch::{MAX_TOUCHES, RawTouch, TouchFrame, TouchPoint};
 use crate::touch_overlay::OverlayPresses;
 use sola_raylib::prelude::*;
@@ -61,7 +60,7 @@ pub const MOUSE_MIDDLE: u32 = 2;
 ///
 /// Note: this surface is the documented escape hatch for direct
 /// keyboard reads (dev hotkeys, KB+M-only games). It deliberately
-/// bypasses `Keymap` overrides and gamepad bindings; games that want
+/// bypasses key remaps and gamepad bindings; games that want
 /// remappable cross-device input should use the abstract `input.LEFT`
 /// / `input.BTN1` actions.
 pub const KEY_TABLE: &[(&str, KeyboardKey)] = &[
@@ -170,11 +169,13 @@ pub const STICK_DEADZONE: f32 = 0.3;
 /// **player** a pad belongs to is `crate::players`' business, not its slot's.
 pub const MAX_GAMEPADS: i32 = 4;
 
-/// Bindings for a single action: the keyboard keys, gamepad buttons, and
-/// analog-axis directions that all count as "this action is pressed".
+/// The engine's own binding for a single action: the key, the gamepad
+/// button, and the analog-axis directions that all count as "this action
+/// is pressed".
 pub struct Binding {
-    pub keys: &'static [KeyboardKey],
-    pub buttons: &'static [GamepadButton],
+    pub key: KeyboardKey,
+    /// Nintendo gamepads swap two of these; read [`default_button`].
+    pub button: GamepadButton,
     /// (axis, sign) pairs. Sign is -1 for "tilt negative" or +1 for "tilt
     /// positive"; either direction past the deadzone triggers the action.
     pub axes: &'static [(GamepadAxis, i8)],
@@ -183,7 +184,8 @@ pub struct Binding {
 /// How many actions there are: ids `1..=ACTION_COUNT`.
 pub const ACTION_COUNT: usize = 13;
 
-/// Indexed by action_id - 1. The source of truth for the input map.
+/// Indexed by action_id - 1. The engine's own input map, under what the
+/// player remaps (`crate::bindings`).
 /// Add a new row and a matching `ACTION_*` constant to introduce a new
 /// action; `is_valid_action` and `controller::resolve` will
 /// automatically include it. Each physical button and each default key
@@ -194,82 +196,82 @@ pub const ACTION_COUNT: usize = 13;
 pub const BINDINGS: [Binding; ACTION_COUNT] = [
     // LEFT
     Binding {
-        keys: &[KeyboardKey::KEY_A],
-        buttons: &[GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_LEFT],
+        key: KeyboardKey::KEY_A,
+        button: GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_LEFT,
         axes: &[(GamepadAxis::GAMEPAD_AXIS_LEFT_X, -1)],
     },
     // RIGHT
     Binding {
-        keys: &[KeyboardKey::KEY_D],
-        buttons: &[GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_RIGHT],
+        key: KeyboardKey::KEY_D,
+        button: GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
         axes: &[(GamepadAxis::GAMEPAD_AXIS_LEFT_X, 1)],
     },
     // UP
     Binding {
-        keys: &[KeyboardKey::KEY_W],
-        buttons: &[GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_UP],
+        key: KeyboardKey::KEY_W,
+        button: GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_UP,
         axes: &[(GamepadAxis::GAMEPAD_AXIS_LEFT_Y, -1)],
     },
     // DOWN
     Binding {
-        keys: &[KeyboardKey::KEY_S],
-        buttons: &[GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_DOWN],
+        key: KeyboardKey::KEY_S,
+        button: GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_DOWN,
         axes: &[(GamepadAxis::GAMEPAD_AXIS_LEFT_Y, 1)],
     },
     // BTN1: J; south face (Xbox A, PS Cross). East on Nintendo.
     button(
-        &[KeyboardKey::KEY_J],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN],
+        KeyboardKey::KEY_J,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN,
     ),
     // BTN2: K; east face (Xbox B, PS Circle). South on Nintendo.
     button(
-        &[KeyboardKey::KEY_K],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT],
+        KeyboardKey::KEY_K,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
     ),
     // BTN3: L; north face (Xbox Y, PS Triangle, Switch X).
     button(
-        &[KeyboardKey::KEY_L],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP],
+        KeyboardKey::KEY_L,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP,
     ),
     // BTN4: `;`; west face (Xbox X, PS Square, Switch Y).
     button(
-        &[KeyboardKey::KEY_SEMICOLON],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_LEFT],
+        KeyboardKey::KEY_SEMICOLON,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_LEFT,
     ),
     // L1: U; left bumper (Xbox LB, PS L1, Switch L).
     button(
-        &[KeyboardKey::KEY_U],
-        &[GamepadButton::GAMEPAD_BUTTON_LEFT_TRIGGER_1],
+        KeyboardKey::KEY_U,
+        GamepadButton::GAMEPAD_BUTTON_LEFT_TRIGGER_1,
     ),
     // L2: 7; left trigger (Xbox LT, PS L2, Switch ZL), fires
     // from half pulled (`controller::TRIGGER_THRESHOLD`).
     button(
-        &[KeyboardKey::KEY_SEVEN],
-        &[GamepadButton::GAMEPAD_BUTTON_LEFT_TRIGGER_2],
+        KeyboardKey::KEY_SEVEN,
+        GamepadButton::GAMEPAD_BUTTON_LEFT_TRIGGER_2,
     ),
     // R1: O; right bumper (Xbox RB, PS R1, Switch R).
     button(
-        &[KeyboardKey::KEY_O],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_TRIGGER_1],
+        KeyboardKey::KEY_O,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
     ),
     // R2: 9; right trigger (Xbox RT, PS R2, Switch ZR), fires
     // from half pulled (`controller::TRIGGER_THRESHOLD`).
     button(
-        &[KeyboardKey::KEY_NINE],
-        &[GamepadButton::GAMEPAD_BUTTON_RIGHT_TRIGGER_2],
+        KeyboardKey::KEY_NINE,
+        GamepadButton::GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
     ),
     // SELECT: Tab; Select (Xbox View, PS Share, Switch -).
     button(
-        &[KeyboardKey::KEY_TAB],
-        &[GamepadButton::GAMEPAD_BUTTON_MIDDLE_LEFT],
+        KeyboardKey::KEY_TAB,
+        GamepadButton::GAMEPAD_BUTTON_MIDDLE_LEFT,
     ),
 ];
 
 /// A binding with no analog-stick direction.
-const fn button(keys: &'static [KeyboardKey], buttons: &'static [GamepadButton]) -> Binding {
+const fn button(key: KeyboardKey, button: GamepadButton) -> Binding {
     Binding {
-        keys,
-        buttons,
+        key,
+        button,
         axes: &[],
     }
 }
@@ -278,26 +280,17 @@ fn binding(action: u32) -> Option<&'static Binding> {
     BINDINGS.get(action.checked_sub(1)? as usize)
 }
 
-// Nintendo's UX swaps which face button is "primary": A is east, B is
-// south (vs Xbox/PS where the primary lands on south). To make
-// BTN1=primary and BTN2=cancel feel native on Switch, swap south/east
-// for those two actions only. BTN3, BTN4 and the shoulders stay put.
-const SWITCH_BTN1_BUTTONS: [GamepadButton; 1] = [GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT];
-const SWITCH_BTN2_BUTTONS: [GamepadButton; 1] = [GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN];
-
-/// Gamepad face buttons that fire `action` for the given family. Same
-/// as the static `BINDINGS[i].buttons` for everyone except Switch on
-/// BTN1/BTN2, where south/east are swapped to match Nintendo's
-/// "A=primary, B=cancel" convention.
-pub fn effective_face_buttons(action: u32, family: GamepadFamily) -> &'static [GamepadButton] {
+/// The engine's own gamepad button for `action` on the given family: the
+/// one in [`BINDINGS`], except for BTN1 and BTN2 on Nintendo. Nintendo's
+/// UX swaps which face button is "primary" (A is east, B is south), so
+/// those two swap south and east to make BTN1=primary and BTN2=cancel
+/// feel native. BTN3, BTN4 and the shoulders stay put.
+pub fn default_button(action: u32, family: GamepadFamily) -> Option<GamepadButton> {
     use GamepadFamily::Nintendo;
     match (action, family) {
-        (ACTION_BTN1, Nintendo) => &SWITCH_BTN1_BUTTONS,
-        (ACTION_BTN2, Nintendo) => &SWITCH_BTN2_BUTTONS,
-        _ => match binding(action) {
-            Some(b) => b.buttons,
-            None => &[],
-        },
+        (ACTION_BTN1, Nintendo) => Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT),
+        (ACTION_BTN2, Nintendo) => Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN),
+        _ => binding(action).map(|b| b.button),
     }
 }
 
@@ -494,55 +487,31 @@ fn axis_label(axis: GamepadAxis, sign: i8) -> &'static str {
 }
 
 /// Per-action binding split into keyboard and gamepad strings for the
-/// pause menu's Input Test table. Override-replaces-defaults mirrors
-/// `controller::resolve` on both the keyboard side (Keymap) and the gamepad
-/// side (PadMap).
+/// pause menu's Input Test table.
 pub fn binding_columns(
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     family: GamepadFamily,
 ) -> [(&'static str, String, String); ACTION_COUNT] {
-    let mut out: [(&'static str, String, String); ACTION_COUNT] =
-        std::array::from_fn(|i| (ACTION_NAMES[i], String::new(), String::new()));
-    for (i, b) in BINDINGS.iter().enumerate() {
+    std::array::from_fn(|i| {
         let action = (i + 1) as u32;
-        let kb = match keymap.override_for(action) {
-            Some(k) => key_label(k).to_string(),
-            None => b
-                .keys
-                .iter()
-                .filter(|k| !keymap.is_used_as_override(**k))
-                .map(|k| key_label(*k).to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
-        // Dpad button and stick axis label to the same direction
-        // string ("Left", "Up", ...). Dedupe so the column reads
-        // "Left" instead of "Left, Left" for directional actions.
-        let mut gp: Vec<String> = Vec::new();
-        let push_unique = |gp: &mut Vec<String>, label: String| {
-            if !gp.contains(&label) {
-                gp.push(label);
-            }
-        };
-        match pad_map.override_for(action) {
-            Some(btn) => push_unique(&mut gp, button_label(btn, family).to_string()),
-            None => {
-                for btn in effective_face_buttons(action, family) {
-                    if pad_map.is_used_as_override(*btn) {
-                        continue;
-                    }
-                    push_unique(&mut gp, button_label(*btn, family).to_string());
-                }
-                for (axis, sign) in b.axes {
-                    push_unique(&mut gp, axis_label(*axis, *sign).to_string());
+        let button = bindings.button(action, family);
+        let mut gamepad: Vec<&'static str> = Vec::new();
+        gamepad.extend(button.map(|b| button_label(b, family)));
+        // A direction moved to another button shows that button alone,
+        // though the stick still fires it. The d-pad and the stick label
+        // the same ("Left", "Up", ...), so the column reads "Left"
+        // instead of "Left, Left".
+        if button.is_none() || button == default_button(action, family) {
+            for (axis, sign) in BINDINGS[i].axes {
+                let label = axis_label(*axis, *sign);
+                if !gamepad.contains(&label) {
+                    gamepad.push(label);
                 }
             }
         }
-        out[i].1 = kb;
-        out[i].2 = gp.join(", ");
-    }
-    out
+        let key = bindings.key(action).map_or("", key_label);
+        (ACTION_NAMES[i], key.to_string(), gamepad.join(", "))
+    })
 }
 
 /// Which input source most recently fired any bound action. Drives
@@ -567,54 +536,34 @@ impl InputSource {
     }
 }
 
-/// Label of the primary binding for `action` on the given input source,
-/// honoring `keymap` overrides and the suppress-overridden-defaults
-/// rule. Returns `None` for unknown actions or when no source-side
-/// binding exists (e.g. every keyboard default for the action has been
-/// claimed as another action's override).
+/// Label of the primary binding for `action` on the given input source.
+/// Returns `None` for unknown actions or when nothing on that source
+/// fires the action (e.g. its key now belongs to another action).
 pub fn mapping_for(
     action: u32,
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     source: InputSource,
     family: GamepadFamily,
 ) -> Option<&'static str> {
-    let b = binding(action)?;
     match source {
-        InputSource::Keyboard => {
-            if let Some(k) = keymap.override_for(action) {
-                return Some(key_label(k));
+        InputSource::Keyboard => bindings.key(action).map(key_label),
+        InputSource::Gamepad => match bindings.button(action, family) {
+            Some(btn) => Some(button_label(btn, family)),
+            None => {
+                let (axis, sign) = binding(action)?.axes.first()?;
+                Some(axis_label(*axis, *sign))
             }
-            for k in b.keys {
-                if !keymap.is_used_as_override(*k) {
-                    return Some(key_label(*k));
-                }
-            }
-            None
-        }
-        InputSource::Gamepad => {
-            if let Some(btn) = pad_map.override_for(action) {
-                return Some(button_label(btn, family));
-            }
-            let buttons = effective_face_buttons(action, family);
-            for btn in buttons {
-                if !pad_map.is_used_as_override(*btn) {
-                    return Some(button_label(*btn, family));
-                }
-            }
-            b.axes.first().map(|(axis, sign)| axis_label(*axis, *sign))
-        }
+        },
     }
 }
 
 /// `mapping_for` for every action, indexed by `action - 1`.
 pub(crate) fn mapping_table(
-    keymap: &Keymap,
-    pad_map: &PadMap,
+    bindings: &Bindings,
     source: InputSource,
     family: GamepadFamily,
 ) -> [Option<&'static str>; ACTION_COUNT] {
-    std::array::from_fn(|i| mapping_for((i + 1) as u32, keymap, pad_map, source, family))
+    std::array::from_fn(|i| mapping_for((i + 1) as u32, bindings, source, family))
 }
 
 /// Gamepad slots to poll this frame. Empty while the window is
@@ -786,14 +735,13 @@ pub struct SampleConfig {
 }
 
 /// State-side context for `InputState::sample`: this frame's keys and
-/// pads as sampled once from raylib, the per-game override maps, last
+/// pads as sampled once from raylib, what fires each action, last
 /// frame's analog history, and the previous frame's source/pad so glyphs
 /// stay stable across idle frames.
 #[derive(Copy, Clone)]
 pub struct SampleContext<'a> {
     pub controls: &'a ControllerFrame,
-    pub keymap: &'a Keymap,
-    pub pad_map: &'a PadMap,
+    pub bindings: &'a Bindings,
     pub history: &'a controller::AnalogHistory,
     pub prior_source: InputSource,
     pub prior_pad: Option<i32>,
@@ -862,19 +810,18 @@ impl InputState {
         let SampleConfig { res, pixel_perfect } = cfg;
         let SampleContext {
             controls,
-            keymap,
-            pad_map,
+            bindings,
             history,
             prior_source,
             prior_pad,
         } = ctx;
-        let actions = controller::resolve(controls, keymap, pad_map, history);
+        let actions = controller::resolve(controls, bindings, history);
         let m = rl.get_mouse_position();
         let sw = rl.get_screen_width();
         let sh = rl.get_screen_height();
         let (mx, my) = screen_to_game(m.x, m.y, sw, sh, res, pixel_perfect);
         let (last_source, fired_pad) =
-            controller::detect_source(controls, keymap, pad_map, history, prior_source);
+            controller::detect_source(controls, bindings, history, prior_source);
         // Carry the slot forward when nothing fired so a stretch of
         // idle frames doesn't wipe the glyph identity.
         let last_pad = fired_pad.or(prior_pad);
@@ -887,13 +834,13 @@ impl InputState {
         };
         let analog = controller::resolve_analog(
             controls,
-            keymap,
+            bindings,
             history,
             last_source,
             last_pad,
             actions.actions_down,
         );
-        let mapping = mapping_table(keymap, pad_map, last_source, gamepad_family);
+        let mapping = mapping_table(bindings, last_source, gamepad_family);
         let mut keys_held = 0u128;
         let mut keys_pressed = 0u128;
         let mut keys_released = 0u128;
@@ -1181,7 +1128,7 @@ impl InputState {
         let source = InputSource::Keyboard;
         let family = GamepadFamily::default();
         Self {
-            mapping: mapping_table(&Keymap::default(), &PadMap::default(), source, family),
+            mapping: mapping_table(&Bindings::default(), source, family),
             last_source: source,
             gamepad_family: family,
             ..Self::default()
@@ -1190,7 +1137,7 @@ impl InputState {
 
     /// Test-only snapshot with these action bitmasks (bit `i` = action
     /// `i + 1`) and `mapping_for` labels for `source` / `family` under
-    /// the default keymap and pad map.
+    /// the engine's own bindings.
     #[cfg(test)]
     pub fn for_test(
         down: u32,
@@ -1203,7 +1150,7 @@ impl InputState {
             actions_down: down,
             actions_pressed: pressed,
             actions_released: released,
-            mapping: mapping_table(&Keymap::default(), &PadMap::default(), source, family),
+            mapping: mapping_table(&Bindings::default(), source, family),
             last_source: source,
             gamepad_family: family,
             ..Self::default()
@@ -1342,6 +1289,8 @@ fn still_there(down: bool, pressed: bool, released: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::Keymap;
+    use crate::pad_map::PadMap;
 
     #[test]
     fn all_known_actions_are_valid() {
@@ -1376,7 +1325,7 @@ mod tests {
     fn binding_columns_cover_every_action_with_filled_keyboard_and_gamepad() {
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
-        let cols = binding_columns(&keymap, &pad_map, GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
         assert_eq!(cols.len(), BINDINGS.len());
         for (i, (name, kb, gp)) in cols.iter().enumerate() {
             assert_eq!(*name, ACTION_NAMES[i]);
@@ -1406,7 +1355,7 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.overrides[ACTION_LEFT as usize - 1] = Some(KeyboardKey::KEY_W);
         let pad_map = PadMap::default();
-        let cols = binding_columns(&keymap, &pad_map, GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
         let (_, kb, gp) = &cols[ACTION_LEFT as usize - 1];
         assert_eq!(kb, "W");
         assert!(!gp.contains('W'));
@@ -1422,17 +1371,32 @@ mod tests {
         let pad_map = PadMap::default();
         let xbox = GamepadFamily::Xbox;
         assert_eq!(
-            mapping_for(ACTION_LEFT, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_LEFT,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("A"),
         );
         keymap.overrides[ACTION_LEFT as usize - 1] = Some(KeyboardKey::KEY_W);
         assert_eq!(
-            mapping_for(ACTION_LEFT, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_LEFT,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("W"),
         );
         // Unknown action.
         assert_eq!(
-            mapping_for(99, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                99,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             None,
         );
     }
@@ -1443,7 +1407,12 @@ mod tests {
         let pad_map = PadMap::default();
         let xbox = GamepadFamily::Xbox;
         let label = |keymap: &Keymap, action| {
-            mapping_for(action, keymap, &pad_map, InputSource::Keyboard, xbox)
+            mapping_for(
+                action,
+                &Bindings::resolve(keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox,
+            )
         };
         assert_eq!(label(&keymap, ACTION_BTN4), Some(";"));
         keymap.overrides[ACTION_BTN1 as usize - 1] = Some(KeyboardKey::KEY_COMMA);
@@ -1465,15 +1434,30 @@ mod tests {
         keymap.overrides[ACTION_BTN2 as usize - 1] = Some(KeyboardKey::KEY_I);
         keymap.overrides[ACTION_BTN3 as usize - 1] = Some(KeyboardKey::KEY_O);
         assert_eq!(
-            mapping_for(ACTION_BTN1, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_BTN1,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("U"),
         );
         assert_eq!(
-            mapping_for(ACTION_BTN2, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_BTN2,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("I"),
         );
         assert_eq!(
-            mapping_for(ACTION_BTN3, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_BTN3,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("O"),
         );
     }
@@ -1487,11 +1471,21 @@ mod tests {
         let xbox = GamepadFamily::Xbox;
         keymap.overrides[ACTION_RIGHT as usize - 1] = Some(KeyboardKey::KEY_A);
         assert_eq!(
-            mapping_for(ACTION_LEFT, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_LEFT,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             None,
         );
         assert_eq!(
-            mapping_for(ACTION_RIGHT, &keymap, &pad_map, InputSource::Keyboard, xbox),
+            mapping_for(
+                ACTION_RIGHT,
+                &Bindings::resolve(&keymap, &pad_map),
+                InputSource::Keyboard,
+                xbox
+            ),
             Some("A"),
         );
     }
@@ -1504,8 +1498,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Xbox
             ),
@@ -1515,8 +1508,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::PlayStation,
             ),
@@ -1527,8 +1519,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_LEFT,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::PlayStation
             ),
@@ -1546,8 +1537,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1556,8 +1546,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN2,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1568,8 +1557,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN3,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1589,8 +1577,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Xbox,
             ),
@@ -1599,8 +1586,7 @@ mod tests {
         assert_eq!(
             mapping_for(
                 ACTION_BTN1,
-                &keymap,
-                &pad_map,
+                &Bindings::resolve(&keymap, &pad_map),
                 InputSource::Gamepad,
                 GamepadFamily::Nintendo,
             ),
@@ -1617,7 +1603,7 @@ mod tests {
         let mut pad_map = PadMap::default();
         pad_map.overrides[ACTION_BTN1 as usize - 1] =
             Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
-        let cols = binding_columns(&keymap, &pad_map, GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
         let (_, _, btn1_gp) = &cols[ACTION_BTN1 as usize - 1];
         let (_, _, btn2_gp) = &cols[ACTION_BTN2 as usize - 1];
         assert_eq!(btn1_gp, "B", "BTN1 column shows its single override");
@@ -1628,27 +1614,21 @@ mod tests {
     }
 
     #[test]
-    fn effective_face_buttons_swaps_only_btn1_and_btn2_on_nintendo() {
+    fn only_btn1_and_btn2_swap_buttons_on_nintendo() {
         use GamepadButton::*;
-        // Xbox: untouched defaults from BINDINGS.
-        let xbox = effective_face_buttons(ACTION_BTN1, GamepadFamily::Xbox);
-        assert_eq!(xbox.first().copied(), Some(GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
-        // Nintendo: swapped.
-        let n_btn1 = effective_face_buttons(ACTION_BTN1, GamepadFamily::Nintendo);
-        assert_eq!(
-            n_btn1.first().copied(),
+        use GamepadFamily::*;
+        let (south, east) = (
+            Some(GAMEPAD_BUTTON_RIGHT_FACE_DOWN),
             Some(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT),
         );
-        let n_btn2 = effective_face_buttons(ACTION_BTN2, GamepadFamily::Nintendo);
-        assert_eq!(
-            n_btn2.first().copied(),
-            Some(GAMEPAD_BUTTON_RIGHT_FACE_DOWN),
-        );
-        // Every other action is untouched on Nintendo.
+        assert_eq!(default_button(ACTION_BTN1, Xbox), south);
+        assert_eq!(default_button(ACTION_BTN2, Xbox), east);
+        assert_eq!(default_button(ACTION_BTN1, Nintendo), east);
+        assert_eq!(default_button(ACTION_BTN2, Nintendo), south);
         for action in ACTION_BTN3..=ACTION_SELECT {
             assert_eq!(
-                effective_face_buttons(action, GamepadFamily::Nintendo),
-                effective_face_buttons(action, GamepadFamily::Xbox),
+                default_button(action, Nintendo),
+                default_button(action, Xbox),
                 "action {action}",
             );
         }
@@ -1683,7 +1663,7 @@ mod tests {
         // should show one entry per direction, not two identical ones.
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
-        let cols = binding_columns(&keymap, &pad_map, GamepadFamily::Xbox);
+        let cols = binding_columns(&Bindings::resolve(&keymap, &pad_map), GamepadFamily::Xbox);
         for action in [ACTION_LEFT, ACTION_RIGHT, ACTION_UP, ACTION_DOWN] {
             let (_, _, gp) = &cols[action as usize - 1];
             let tokens: Vec<&str> = gp.split(", ").collect();
@@ -1700,7 +1680,10 @@ mod tests {
     fn binding_columns_reflects_nintendo_face_swap() {
         let keymap = Keymap::default();
         let pad_map = PadMap::default();
-        let cols = binding_columns(&keymap, &pad_map, GamepadFamily::Nintendo);
+        let cols = binding_columns(
+            &Bindings::resolve(&keymap, &pad_map),
+            GamepadFamily::Nintendo,
+        );
         // BTN1's gamepad column starts with the Nintendo-A label.
         assert!(
             cols[ACTION_BTN1 as usize - 1].2.starts_with("A"),
@@ -1753,17 +1736,6 @@ mod tests {
 
     /// Each action should have at least one source bound, otherwise
     /// `action_down` / `action_pressed` can never be true.
-    #[test]
-    fn every_action_has_at_least_one_binding() {
-        for (i, b) in BINDINGS.iter().enumerate() {
-            assert!(
-                !b.keys.is_empty() || !b.buttons.is_empty() || !b.axes.is_empty(),
-                "action {} has no bindings",
-                i + 1
-            );
-        }
-    }
-
     /// Mouse constants must match raylib's enum values, since
     /// `mouse_button_from_u32` casts through them. If raylib renumbers
     /// these in a future release, this test catches it before users hit

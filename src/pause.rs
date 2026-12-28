@@ -170,25 +170,12 @@ impl PauseMenu {
         overlay: &OverlayPresses,
         dt: f32,
     ) -> Option<PauseAction> {
-        let device_inputs = read_inputs(
-            rl,
-            controls,
-            frame.maps.keymap,
-            frame.maps.pad_map,
-            history,
-            self.open,
-        );
+        let device_inputs = read_inputs(rl, controls, &frame.maps.bindings, history, self.open);
         self.touch_last = touch_pressed_last(self.touch_last, &device_inputs, overlay);
         let menu_inputs = device_inputs.with_overlay(overlay);
 
         // Snapshot the held actions so `draw` doesn't need `rl`.
-        self.tester_input = snapshot_tester(
-            controls,
-            frame.maps.keymap,
-            frame.maps.pad_map,
-            history,
-            overlay.held,
-        );
+        self.tester_input = snapshot_tester(controls, &frame.maps.bindings, history, overlay.held);
 
         // Only drain raylib's key queue while capturing, so presses
         // on other views aren't silently consumed.
@@ -469,8 +456,8 @@ fn hint_text(maps: Maps<'_>, family: GamepadFamily, hint: HintSource) -> Option<
     let (confirm, back) = match hint {
         HintSource::Touch => ("1", "2"),
         HintSource::Device(source) => (
-            mapping_for(ACTION_BTN1, maps.keymap, maps.pad_map, source, family)?,
-            mapping_for(ACTION_BTN2, maps.keymap, maps.pad_map, source, family)?,
+            mapping_for(ACTION_BTN1, &maps.bindings, source, family)?,
+            mapping_for(ACTION_BTN2, &maps.bindings, source, family)?,
         ),
     };
     Some(format!("Confirm: {confirm} • Back: {back}"))
@@ -627,10 +614,7 @@ mod tests {
     ) -> PauseFrame<'a> {
         PauseFrame {
             settings: s,
-            maps: Maps {
-                keymap: k,
-                pad_map: p,
-            },
+            maps: Maps::new(k, p),
             menu_items,
         }
     }
@@ -1558,10 +1542,7 @@ mod tests {
         let mut k = Keymap::default();
         let mut p = PadMap::default();
         let xbox = GamepadFamily::Xbox;
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, xbox, HintSource::Device(InputSource::Gamepad)).as_deref(),
             Some("Confirm: A • Back: B"),
@@ -1575,10 +1556,7 @@ mod tests {
         k.overrides[crate::input::ACTION_BTN2 as usize - 1] = Some(KeyboardKey::KEY_I);
         p.overrides[ACTION_BTN1 as usize - 1] = Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP);
         p.overrides[ACTION_BTN2 as usize - 1] = Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_LEFT);
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, xbox, HintSource::Device(InputSource::Keyboard)).as_deref(),
             Some("Confirm: U • Back: I"),
@@ -1602,10 +1580,7 @@ mod tests {
     fn hint_footer_names_the_overlay_buttons_for_touch_players() {
         let k = Keymap::default();
         let p = PadMap::default();
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, GamepadFamily::Xbox, HintSource::Touch).as_deref(),
             Some("Confirm: 1 • Back: 2"),

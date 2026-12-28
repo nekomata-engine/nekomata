@@ -46,6 +46,7 @@ mod api;
 mod art;
 mod assets;
 mod audio_engine;
+mod bindings;
 mod bundle;
 mod camera;
 mod cell_edits;
@@ -131,7 +132,7 @@ mod settings;
 
 // Per-game keyboard remapping. Sits next to settings.json in the same
 // per-game data dir; the pause menu's Configure Keys flow writes into
-// it and `input::action_*` reads through it to override defaults.
+// it, and `bindings` lays it over the defaults.
 mod keymap;
 // Per-game gamepad remapping for every action. Sibling to
 // keymap.rs: same data dir, same shim on web, same Pico-8-style

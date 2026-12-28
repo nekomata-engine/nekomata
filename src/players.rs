@@ -7,10 +7,9 @@
 //! `InputState::sample` reads, and never touches raylib, so tests feed it
 //! frames built by hand.
 
+use crate::bindings::Bindings;
 use crate::controller::{self, Analog, AnalogHistory, ControllerFrame, ResolvedInput};
 use crate::input::{self, ACTION_COUNT, GamepadFamily, InputSource, MAX_GAMEPADS};
-use crate::keymap::Keymap;
-use crate::pad_map::PadMap;
 use crate::touch_overlay::OverlayPresses;
 
 /// How many players can join, numbered from 1.
@@ -40,8 +39,7 @@ const DEVICES: [Device; MAX_GAMEPADS as usize + 2] = [
 #[derive(Copy, Clone)]
 pub struct PlayersFrame<'a> {
     pub controls: &'a ControllerFrame,
-    pub keymap: &'a Keymap,
-    pub pad_map: &'a PadMap,
+    pub bindings: &'a Bindings,
     pub history: &'a AnalogHistory,
     pub overlay: &'a OverlayPresses,
     /// The pause menu is open or just closed: presses belong to it, so
@@ -154,9 +152,9 @@ fn connected(device: Device, controls: &ControllerFrame) -> bool {
 
 fn device_actions(device: Device, frame: &PlayersFrame<'_>) -> ResolvedInput {
     match device {
-        Device::Keyboard => controller::resolve_keys(frame.controls, frame.keymap),
+        Device::Keyboard => controller::resolve_keys(frame.controls, frame.bindings),
         Device::Pad(slot) => {
-            controller::resolve_pad(frame.controls, frame.pad_map, frame.history, slot)
+            controller::resolve_pad(frame.controls, frame.bindings, frame.history, slot)
         }
         Device::Touch => ResolvedInput {
             actions_down: frame.overlay.held,
@@ -169,9 +167,10 @@ fn device_actions(device: Device, frame: &PlayersFrame<'_>) -> ResolvedInput {
 fn device_analog(device: Device, frame: &PlayersFrame<'_>, held: u32) -> Analog {
     match device {
         Device::Pad(slot) => controller::pad_analog(frame.controls, frame.history, slot),
-        Device::Keyboard => {
-            controller::held_analog(held, controller::arrow_stick(frame.controls, frame.keymap))
-        }
+        Device::Keyboard => controller::held_analog(
+            held,
+            controller::arrow_stick(frame.controls, frame.bindings),
+        ),
         Device::Touch => controller::held_analog(held, frame.overlay.stick.unwrap_or_default()),
     }
 }
@@ -193,7 +192,7 @@ fn device_mapping(
         Device::Pad(slot) => frame.controls.pad_family(slot),
         Device::Keyboard | Device::Touch => GamepadFamily::default(),
     };
-    input::mapping_table(frame.keymap, frame.pad_map, device_source(device), family)
+    input::mapping_table(frame.bindings, device_source(device), family)
 }
 
 #[cfg(test)]
@@ -204,7 +203,7 @@ mod tests {
 
     const SOUTH: GamepadButton = GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN;
 
-    /// Players fed frames by hand, with the default maps.
+    /// Players fed frames by hand, with the default bindings.
     #[derive(Default)]
     struct Rig {
         players: Players,
@@ -232,8 +231,7 @@ mod tests {
         fn step(&mut self) {
             self.players.update(&PlayersFrame {
                 controls: &self.controls,
-                keymap: &Keymap::default(),
-                pad_map: &PadMap::default(),
+                bindings: &Bindings::default(),
                 history: &self.history,
                 overlay: &self.overlay,
                 paused: self.paused,

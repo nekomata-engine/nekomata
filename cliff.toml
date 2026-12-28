@@ -135,6 +135,8 @@ commit_parsers = [
   # covers: `Changelog: skip` at the end of the commit message.
   { footer = '^[Cc]hangelog: *skip', skip = true },
   # The same, for commits already on main without that line.
+  # 4.3.0
+  { field = "id", skip = true, pattern = '^(d17e6236e052|b7814e0a1c00)' },
   # 4.1.0
   { field = "id", skip = true, pattern = '''(?x)^(
     231fde5e361e|24b843094e55|2de69439eec4|3d43bd2876f1|3f75cbf0717b|

@@ -68,6 +68,7 @@ pub struct SongPlayer {
     /// The sample the next tick plays, from the first.
     sample: u64,
     /// The exact sample the playing row started on.
+    #[cfg(desktop)]
     row_at: f64,
     /// The one track that sounds; `None` for them all. The others play on
     /// unheard: they still set the tempo and give their rows their length.
@@ -111,6 +112,7 @@ impl SongPlayer {
             tracks,
             bpm: song.bpm,
             sample: 0,
+            #[cfg(desktop)]
             row_at: 0.0,
             only: None,
         }
@@ -350,7 +352,10 @@ impl SongPlayer {
         heard: &mut impl FnMut(usize, Action),
     ) {
         self.row = Some(row);
-        self.row_at = at;
+        #[cfg(desktop)]
+        {
+            self.row_at = at;
+        }
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             match song.phrase_at(track, row, 0) {

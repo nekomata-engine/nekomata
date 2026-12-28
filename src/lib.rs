@@ -398,6 +398,10 @@ enum Command {
         /// same seed play the same ones.
         #[arg(long, requires = "song", default_value_t = tools::bounce::song::DEFAULT_SEED)]
         seed: u32,
+        /// Bounce the song's loop alone, to `loop.wav` in place of
+        /// `mix.wav`: it repeats without a gap.
+        #[arg(long = "loop", requires = "song")]
+        only_loop: bool,
     },
     /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
     /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
@@ -555,6 +559,7 @@ pub fn main() -> ExitCode {
                 song: Some(song),
                 row,
                 seed,
+                only_loop,
                 ..
             }) => tools::bounce::song::run(
                 path.as_deref().unwrap_or("."),
@@ -562,6 +567,7 @@ pub fn main() -> ExitCode {
                 &tools::bounce::song::SongOptions {
                     row,
                     seed,
+                    only_loop,
                     wet,
                     force,
                 },
@@ -977,7 +983,7 @@ mod tests {
         let parse = |args: &str| {
             Cli::try_parse_from(["nekomata", "bounce"].into_iter().chain(args.split(' ')))
         };
-        let cli = parse("game --song theme --row 2 --seed 7 --wet --force").unwrap();
+        let cli = parse("game --song theme --row 2 --seed 7 --loop --wet --force").unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Bounce {
@@ -988,6 +994,7 @@ mod tests {
                 song: Some(s),
                 row: 2,
                 seed: 7,
+                only_loop: true,
                 ..
             }) if p == "game" && s == "theme"
         ));
@@ -997,6 +1004,7 @@ mod tests {
             "--song theme --hold 500",
             "--row 2",
             "--seed 7",
+            "--loop",
         ] {
             assert!(parse(refused).is_err(), "{refused}");
         }

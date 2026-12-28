@@ -5154,6 +5154,7 @@ it in another program or hand it to someone:
 nekomata bounce --song theme                 # the project in .
 nekomata bounce path/to/game --song theme --wet
 nekomata bounce --song theme --row 4         # from row 4 on
+nekomata bounce --song theme --loop          # just its loop, in loop.wav
 ```
 
 - The song plays from its first row as its [row markers](#song) say, and ends
@@ -5165,6 +5166,13 @@ nekomata bounce --song theme --row 4         # from row 4 on
 - The file is stereo, with every pan kept, 16-bit PCM at 48 kHz, as loud as
   the game plays the song. It is dry unless `--wet` adds the
   [sends](#sends), as the project's `sends.lua` sets them.
+- `--loop` writes the song's loop on its own, to `loop.wav` in place of
+  `mix.wav`: the rows from the loop start to the loop back, without what comes
+  before them. It is the loop's second time round, cut at its exact length, so
+  what was still ringing at the end of the first is heard at the start, and a
+  player that loops the file repeats it without a gap. With `--row <n>` it is
+  the first loop reached from row `n`. A song that reaches no loop back has no
+  loop to write.
 - `CHA` steps play the same way in every bounce of a song. `--seed <n>` draws
   other dice (the seed is 1 unless set). In the game they stay random.
 - Bouncing again overwrites the file. One of the same name that a bounce didn't

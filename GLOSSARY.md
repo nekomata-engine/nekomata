@@ -492,7 +492,7 @@ details, no specs.
   instrument files.
   _Avoid_: patch file (retired, ADR 0021).
 - **Bounce** (ADR 0038) — printing an **instrument** played at one note, or
-  a **song** played once through, to a WAV file. Instruments bounce to
+  a **song** played once through or its loop alone, to a WAV file. Instruments bounce to
   `sfx/`, one file per **instrument file**, for every instrument in the
   **project** at once or for the one open in the **instrument editor**; the
   file can come back into the game as a **sample** or leave the engine. A

@@ -5,6 +5,10 @@
 //!   or the row given, following its **row markers** to the first loop
 //!   back or stop, or past its last row. Its notes are released there, and
 //!   the file ends once the sound has died away, or 10 s later.
+//! - The loop alone is asked for in place of the mix: the song plays until
+//!   its loop has gone round once, and the second pass is kept, cut at its
+//!   exact length. The first pass's tails ring into its start, so the file
+//!   repeats without a gap.
 //! - 16-bit stereo at 48 kHz, its **pan** kept. Dry, unless the mix is
 //!   asked for wet: with the **sends** as the project's `sends.lua` sets
 //!   them.
@@ -36,6 +40,9 @@ pub(crate) struct SongOptions {
     pub row: usize,
     /// What the `CHA` dice are drawn from.
     pub seed: u32,
+    /// Whether the song's loop is printed alone, to `loop.wav`, in place of
+    /// the whole song.
+    pub only_loop: bool,
     /// Whether the mix has the **sends** too.
     pub wet: bool,
     /// Whether a file a bounce didn't write is overwritten.
@@ -50,6 +57,7 @@ impl Default for SongOptions {
         Self {
             row: 0,
             seed: DEFAULT_SEED,
+            only_loop: false,
             wet: false,
             force: false,
         }
@@ -133,12 +141,18 @@ pub(crate) fn bounce_song(
     let named = |why: String| format!("{source}: {why}");
     let (song, samples) = load(dir, &source).map_err(named)?;
     song.check_row(opts.row).map_err(named)?;
-    let take = Take::once_through(&song, opts).map_err(named)?;
+    let take = if opts.only_loop {
+        Take::of_loop(&song, opts)
+    } else {
+        Take::once_through(&song, opts)
+    }
+    .map_err(named)?;
     let mut report = SongReport {
         files: Vec::new(),
         sends_warnings: Vec::new(),
     };
-    let file = format!("bounces/{name}/mix.wav");
+    let stem = if opts.only_loop { "loop" } else { "mix" };
+    let file = format!("bounces/{name}/{stem}.wav");
     let path = dir.join(&file);
     if !opts.force && is_hand_made(&path) {
         report.files.push((file, SongFile::HandMade));
@@ -188,14 +202,19 @@ fn load(dir: &Path, source: &str) -> Result<(Song, Samples), String> {
 /// refused in place of filling the memory.
 const MAX_SONG_FRAMES: usize = SAMPLE_RATE as usize * 60 * 60;
 
-/// A song set to be printed: what plays, and where it ends. Every file of a
+/// A song set to be printed: what plays, and which of it is kept. Every file of a
 /// bounce is printed from the one take, so they line up.
 struct Take {
     /// The rows played, in order, with no markers.
     song: Song,
     seed: u32,
-    /// The frame the song ends on, where its notes are released.
+    /// The first frame kept.
+    start: usize,
+    /// The frame the kept part ends on.
     end: usize,
+    /// Whether the song ends on `end`, its notes released, and what rings
+    /// out after it is kept too.
+    rings_out: bool,
 }
 
 impl Take {
@@ -206,7 +225,37 @@ impl Take {
         Ok(Self {
             song,
             seed: opts.seed,
+            start: 0,
             end,
+            rings_out: true,
+        })
+    }
+
+    /// The second pass of the first loop `song` reaches from its starting
+    /// row.
+    fn of_loop(song: &Song, opts: &SongOptions) -> Result<Self, String> {
+        let (before, round) = song.loop_from(opts.row).ok_or_else(|| {
+            format!(
+                "played from row {}, it ends in place of looping: a loop needs a loop back",
+                opts.row
+            )
+        })?;
+        let first = before.len();
+        let next = first + round.len();
+        // The row the third pass starts on ends the second.
+        let rows = [&before[..], &round, &round[..1]].concat();
+        let song = song.of_rows(&rows);
+        let starts = row_starts(&song, opts.seed)?;
+        let start = starts[first].frame;
+        // Its own length, to the nearest sample: the frames its ends round
+        // to may be one more or one less apart.
+        let length = (starts[next].exact - starts[first].exact).round() as usize;
+        Ok(Self {
+            song,
+            seed: opts.seed,
+            start,
+            end: start + length,
+            rings_out: false,
         })
     }
 
@@ -229,8 +278,8 @@ impl Take {
             player: &mut *player,
             song: &self.song,
         });
-        let max = self.end + frames(MAX_MS);
-        let mut stereo = Vec::with_capacity(self.end * 2);
+        let max = self.end + if self.rings_out { frames(MAX_MS) } else { 0 };
+        let mut stereo = Vec::with_capacity(max * 2);
         // Frames up to and including the last audible one.
         let mut audible = 0;
         while stereo.len() / 2 < max {
@@ -245,7 +294,8 @@ impl Take {
             stereo.extend(block);
         }
         stereo.truncate(audible.max(self.end) * 2);
-        (audible > 0).then_some(stereo)
+        stereo.drain(..self.start * 2);
+        (audible > self.start).then_some(stereo)
     }
 }
 
@@ -259,10 +309,12 @@ fn player(song: &Song, seed: u32) -> SongPlayer {
 struct RowStart {
     /// The frame it first sounds on.
     frame: usize,
+    /// Its exact start, in frames, before rounding.
+    exact: f64,
 }
 
 /// Plays `song`, whose rows play in order, without sounding it: where each
-/// row starts, then where the song ends. An error when it runs for over an
+/// row starts, then the frame the song ends on. An error when it runs for over an
 /// hour.
 fn row_starts(song: &Song, seed: u32) -> Result<Vec<RowStart>, String> {
     let mut player = player(song, seed);
@@ -273,7 +325,10 @@ fn row_starts(song: &Song, seed: u32) -> Result<Vec<RowStart>, String> {
         player.tick(song, &mut || 0, &mut |_| {});
         if player.row() != row || player.is_finished() {
             row = player.row();
-            starts.push(RowStart { frame });
+            starts.push(RowStart {
+                frame,
+                exact: player.row_started_at(),
+            });
         }
         if player.is_finished() {
             return Ok(starts);
@@ -473,6 +528,102 @@ mod tests {
         .unwrap();
         let wav = mix(&dir, &all());
         assert!(wav.samples[0].iter().any(|s| s.abs() > 0.05));
+    }
+
+    /// Bounces `theme`'s loop and reads it.
+    fn looped(dir: &tempfile::TempDir, opts: &SongOptions) -> Wav {
+        let opts = SongOptions {
+            only_loop: true,
+            ..opts.clone()
+        };
+        let report = bounce_song(dir.path(), "theme", &opts).unwrap();
+        let [(file, SongFile::Written { .. })] = &report.files[..] else {
+            panic!("{report:?}");
+        };
+        assert_eq!(file, "bounces/theme/loop.wav");
+        read_wav(&dir.path().join(file))
+    }
+
+    #[test]
+    fn a_loop_is_printed_alone_from_its_start_to_its_loop_back() {
+        let dir = with_song(&song(
+            &["\"C4\", \"C4\"", "\"C4\", \"-\"", "\"-\", \"C4\", \"-\""],
+            "{ \"a\" }, { \"b\", loop_start = true }, { \"c\", loop_back = true }, \
+             { \"a\", loop_back = true, loop_start = true }",
+        ));
+        assert_eq!(steps(&looped(&dir, &all()).samples[0]), "x..x.");
+        assert!(!dir.path().join("bounces/theme/mix.wav").exists());
+        for (row, want) in [(1, "x..x."), (2, "x..x."), (3, "xx")] {
+            let from = SongOptions { row, ..all() };
+            let wav = looped(&dir, &from);
+            assert_eq!(steps(&wav.samples[0]), want, "from row {row}");
+            assert_eq!(wav.samples[0].len(), want.len() * STEP);
+        }
+    }
+
+    #[test]
+    fn a_loops_length_is_its_second_passs_to_the_nearest_sample() {
+        // 71 bpm: a step is 10140.845 samples. A TPO8E (142 bpm) on the
+        // third of the loop's four steps stays set, so the second pass is
+        // all at 142 bpm: 4 steps of 5070.42 samples, 20281.69 in all.
+        let text = song(
+            &[
+                "\"C4\"",
+                "\"C4\", \"-\", { note = \"C4\", cmd = \"TPO8E\" }, \"-\"",
+            ],
+            "{ \"a\" }, { \"b\", loop_start = true, loop_back = true }",
+        )
+        .replace("bpm = 120", "bpm = 71");
+        let wav = looped(&with_song(&text), &all());
+        assert_eq!(wav.samples[0].len(), 20_282);
+    }
+
+    #[test]
+    fn the_first_passs_tails_ring_at_the_loops_start() {
+        // The loop starts with a rest and ends on a note.
+        let text = song(&["\"-\", \"-\", \"C4\""], "{ \"a\", loop_back = true }");
+        let dir = with_song(&text);
+        let peak = |wav: &Wav, from: usize| {
+            wav.samples[0][from..from + 1000]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let dry = looped(&dir, &all());
+        assert!(peak(&dry, 0) > 0.05, "the note's release");
+        assert!(peak(&dry, STEP) < 0.001, "which has died by step 1");
+        assert_eq!(peak(&mix(&dir, &all()), 0), 0.0, "the song starts silent");
+        let sending = ORGAN.replace("return {", "return { reverb = 1,");
+        std::fs::write(dir.path().join("instruments/organ.lua"), sending).unwrap();
+        let wet = looped(&dir, &SongOptions { wet: true, ..all() });
+        assert!(peak(&wet, STEP) > 0.01, "the reverb's tail");
+        assert_eq!(wet.samples[0].len(), 3 * STEP);
+    }
+
+    #[test]
+    fn a_song_that_never_goes_round_a_loop_has_none_to_print() {
+        let only_loop = SongOptions {
+            only_loop: true,
+            ..all()
+        };
+        for (rows, row) in [
+            ("{ \"a\" }", 0),
+            ("{ \"a\", stop = true }, { \"a\", loop_back = true }", 0),
+            // Row 1 loops back to row 0, which stops.
+            ("{ \"a\", stop = true }, { \"a\", loop_back = true }", 1),
+        ] {
+            let dir = with_song(&song(&["\"C4\""], rows));
+            let opts = SongOptions {
+                row,
+                ..only_loop.clone()
+            };
+            assert_eq!(
+                bounce_song(dir.path(), "theme", &opts).unwrap_err(),
+                format!(
+                    "songs/theme.lua: played from row {row}, it ends in place of looping: \
+                     a loop needs a loop back"
+                )
+            );
+        }
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub struct SongPlayer {
     bpm: f32,
     /// The sample the next tick plays, from the first.
     sample: u64,
+    /// The exact sample the playing row started on.
+    row_at: f64,
 }
 
 /// How much shorter than its row a chain is when it repeats to fill it:
@@ -106,6 +108,7 @@ impl SongPlayer {
             tracks,
             bpm: song.bpm,
             sample: 0,
+            row_at: 0.0,
         }
     }
 
@@ -124,6 +127,13 @@ impl SongPlayer {
             }
         }
         self
+    }
+
+    /// The exact sample the playing row started on, before the clock
+    /// rounded it to the one it sounds on.
+    #[cfg(desktop)]
+    pub fn row_started_at(&self) -> f64 {
+        self.row_at
     }
 
     pub fn id(&self) -> u64 {
@@ -312,6 +322,7 @@ impl SongPlayer {
     /// there plays it from its first step, the others are cut off.
     fn start_row(&mut self, song: &Song, row: usize, at: f64, emit: &mut impl FnMut(Action)) {
         self.row = Some(row);
+        self.row_at = at;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             match song.phrase_at(track, row, 0) {

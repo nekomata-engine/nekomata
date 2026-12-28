@@ -33,6 +33,15 @@ tests["the player, the unsent run and the list come back from the save"] = funct
   end
 end
 
+tests["a recording waits in the save, with the version that made it"] = function()
+  local game = StandIn.game(StandIn.posting(), { version = "1.2.0" })
+  Leaderboard.post(game.board, { score = 700, seconds = 60, recording = "7:12-3-9" })
+  game = StandIn.game(saved(game.board), { version = "1.3.0" })
+  game:open()
+  Expect.equal(game:asked().recording, "7:12-3-9")
+  Expect.equal(game:asked().version, "1.2.0")
+end
+
 tests["a no, a removal and refused letters come back from the save"] = function()
   local game = StandIn.game(StandIn.posting())
   Leaderboard.post(game.board, { score = 700, seconds = 60 })

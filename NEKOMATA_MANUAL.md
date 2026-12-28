@@ -4131,6 +4131,10 @@ Games on the nekomata website can connect to one server only, the project's own
 scores for the games it lists. For any other address, `net.connect` gives
 `error`, then `close` there.
 
+To give your game an online top 10 on that server, copy the
+[leaderboard library](https://nekomata-engine.github.io/community/libraries/leaderboard.html)
+into it: one Lua file that connects, posts the scores and reads the answers.
+
 #### Connections
 
 - **`net.connect(url, opts)`** returns a connection at once and connects in the

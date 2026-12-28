@@ -61,3 +61,7 @@ Policy. Every other address stays blocked.
 - Any game on the website can reach the server, a shared link's code included.
   The server refuses game ids it doesn't list and limits how often anyone sends.
 - Going past the free plan's daily limits stops the online list until they reset.
+- Each game's Lua client was written again, so the client became a library
+  that a game copies in: `site/community/libraries/leaderboard/` (#588). A change
+  to the server's messages has to work with the copies already in games. The
+  server's own tests run the library against it.

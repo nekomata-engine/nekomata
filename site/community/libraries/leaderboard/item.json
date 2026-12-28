@@ -1,0 +1,8 @@
+{
+  "title": "Leaderboard",
+  "author": "Nekomata",
+  "license": "MIT",
+  "description": "Gives your game an online top 10 on the project's leaderboard server: it connects, posts the best run and keeps the player's choices, and you draw it.",
+  "tags": ["online", "scores"],
+  "files": ["leaderboard.lua"]
+}

@@ -24,6 +24,7 @@ use std::time::Duration;
 use mlua::prelude::*;
 
 use crate::api::draw_fns::{PIXEL_READS, StandIns};
+use crate::bindings::Bindings;
 use crate::config::Config;
 use crate::game::{EngineLink, Game, PhaseWatch};
 use crate::lua_vm::LuaVm;
@@ -316,15 +317,22 @@ fn fail_on_error(game: &Game, frame: u32, deadline: &Deadline) -> Result<(), Fai
 }
 
 /// The engine link a check builds the game on: no window, no audio
-/// device, input with nothing held, and a save of the check's own,
+/// device, input with nothing held on the game's default bindings, and a save of the check's own,
 /// emptied first, so every check starts as a fresh install would and
 /// none touches the developer's save.
-fn headless_link(_config: &Config) -> crate::Result<EngineLink> {
+fn headless_link(config: &Config) -> crate::Result<EngineLink> {
     let id = save_id();
     crate::save::clear_save(&id)
         .map_err(|e| crate::Error::Cli(format!("clearing the check's save: {e}")))?;
     let link = EngineLink::headless(id);
-    link.input.state.set(crate::input::InputState::idle());
+    let bindings = Bindings::resolve(
+        &config.default_bindings,
+        &Default::default(),
+        &Default::default(),
+    );
+    link.input
+        .state
+        .set(crate::input::InputState::idle(&bindings));
     Ok(link)
 }
 
@@ -431,6 +439,30 @@ mod tests {
              end\n",
         );
         assert_eq!(check(&vfs, 1).unwrap(), Outcome::Ran { frames: 1 });
+    }
+
+    #[test]
+    fn a_check_names_the_games_own_default_keys() {
+        let vfs = project(
+            "function _config() return { default_keys = { BTN1 = 'I' } } end\n\
+             function _init()\n\
+             \x20 assert(input.mapping_for(input.BTN1) == 'I', input.mapping_for(input.BTN1))\n\
+             \x20 assert(input.mapping_for(input.BTN2) == 'K', input.mapping_for(input.BTN2))\n\
+             end\n",
+        );
+        assert_eq!(check(&vfs, 1).unwrap(), Outcome::Ran { frames: 1 });
+    }
+
+    #[test]
+    fn a_mistake_in_the_default_bindings_fails_the_check() {
+        for mistake in [
+            "default_keys = { BTN1 = 'F1' }",
+            "default_pad = { BTN3 = 'FaceRight' }",
+        ] {
+            let vfs = project(&format!("function _config() return {{ {mistake} }} end\n"));
+            let err = script_error(check(&vfs, 1));
+            assert!(err.starts_with("_config: default_"), "{err}");
+        }
     }
 
     #[test]

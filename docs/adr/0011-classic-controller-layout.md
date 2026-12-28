@@ -116,3 +116,25 @@ Options rejected for placement: a fixed base where the face diamond is,
 which forces the diamond somewhere else in a layout already tight in
 portrait; and dropping the diamond while the stick is on, which takes
 BTN1–4 away from games that need both.
+
+## Amendment, 2026-12-28 (default bindings, #514)
+
+The decision gave every game the same bindings, and only the player could
+change them. A game whose layout doesn't suit them had to send every
+player through the pause menu.
+
+- **A game sets its own in `_config()`**, the only project config (ADR
+  0008): `default_keys` and `default_pad`, from action names to the names
+  the saved remaps use. They are strings because physical gamepad buttons
+  have no `input.*` constants, and two fields because players remap the
+  keyboard and the gamepad apart too.
+- **Three layers:** the player's remap, then the game's default, then the
+  engine's. A layer takes its keys from every layer under it, and an
+  action that loses its key has none: one key still fires one action.
+- **A game default is a physical button**, like a remap, so it isn't
+  swapped on Nintendo pads.
+- **Only remaps are saved.** An empty remap file means the game's
+  defaults, so a reset returns to them and a later version of the game
+  can change them.
+- **The keys and buttons a player can't bind stay out of reach** for the
+  game too: Start still belongs to the engine.

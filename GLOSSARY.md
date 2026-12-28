@@ -343,6 +343,16 @@ details, no specs.
   controller family), the shoulder buttons `L1` `L2` `R1` `R2`, and
   `SELECT`. Start is not an action: it belongs to the **pause menu**.
   _Avoid_: button (that is the physical control).
+- **Binding** — the key or gamepad button that fires an **action**. Each
+  fires one **action** at most. For each **action** the player's
+  **remap** comes first, then the game's **default bindings**, then the
+  engine's own. The left stick fires the directions whatever they are
+  bound to.
+- **Remap** — a **binding** the player chose in the **pause menu**. Only
+  remaps are saved.
+  _Avoid_: override (that is the code's word), custom key.
+- **Default bindings** — the **bindings** a game starts its players on,
+  from `_config()`'s `default_keys` and `default_pad`.
 - **Player** — one of the people playing on the same machine, numbered
   from 1, whose devices fire their own **actions**. An **action** read
   for no player in particular is fired by anyone's device.

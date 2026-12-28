@@ -2,11 +2,11 @@
 //! override per action, stored beside `settings.json` (web: same
 //! localStorage shim) as `pad_map.json`, keyed by action name.
 //!
-//! Override "replaces" the gamepad buttons of the binding: when an
-//! override is set, the default button for that action no longer
-//! fires, and the Nintendo south/east swap does not apply (the player
-//! picked the specific physical button they want). The left stick
-//! keeps firing the directions whatever the overrides say.
+//! An override replaces the action's default button, and the Nintendo
+//! south/east swap does not apply (the player picked the specific
+//! physical button they want). The left stick keeps firing the
+//! directions whatever the overrides say. These are the player's own
+//! choices, as saved; `crate::bindings` lays them over the defaults.
 
 use crate::game_id::GameId;
 use crate::input::ACTION_COUNT;
@@ -27,23 +27,6 @@ impl Default for PadMap {
         Self {
             overrides: [None; ACTION_COUNT],
         }
-    }
-}
-
-impl PadMap {
-    /// Override for `action` (1-based) if one is set.
-    pub fn override_for(&self, action: u32) -> Option<GamepadButton> {
-        let i = action.checked_sub(1)? as usize;
-        self.overrides.get(i).copied().flatten()
-    }
-
-    /// True if `b` is bound as any action's override. Lets the input
-    /// layer suppress default buttons whose physical button was
-    /// remapped elsewhere, so each button fires only its current owner.
-    pub fn is_used_as_override(&self, b: GamepadButton) -> bool {
-        self.overrides
-            .iter()
-            .any(|slot| matches!(slot, Some(x) if *x == b))
     }
 }
 
@@ -151,7 +134,8 @@ fn write_blob(game_id: &GameId, body: &str) -> std::io::Result<()> {
 }
 
 /// Buttons the pad config flow accepts as overrides, with their
-/// canonical, family-agnostic names in `pad_map.json`: the d-pad, the
+/// canonical, family-agnostic names in `pad_map.json` and a game's
+/// `default_pad`: the d-pad, the
 /// four face buttons, the shoulders and triggers, and Select. Start
 /// (the pause menu), Guide and the stick clicks are reserved, so
 /// capture can't bind them and a hand-edited file can't name them.
@@ -218,31 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn override_for_returns_set_button_and_none_otherwise() {
-        let mut m = PadMap::default();
-        m.overrides[ACTION_BTN1 as usize - 1] =
-            Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
-        assert_eq!(m.override_for(crate::input::ACTION_LEFT), None);
-        assert_eq!(
-            m.override_for(ACTION_BTN1),
-            Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT),
-        );
-        // Unknown ids stay None rather than panic.
-        assert_eq!(m.override_for(0), None);
-        assert_eq!(m.override_for(99), None);
-    }
-
-    #[test]
-    fn is_used_as_override_finds_buttons_in_any_slot() {
-        let mut m = PadMap::default();
-        let face_right = GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT;
-        assert!(!m.is_used_as_override(face_right));
-        m.overrides[2] = Some(face_right);
-        assert!(m.is_used_as_override(face_right));
-        assert!(!m.is_used_as_override(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP));
-    }
-
-    #[test]
     fn bindable_buttons_round_trip_through_canonical() {
         for b in BINDABLE_BUTTONS {
             let label = button_canonical(*b).expect("bindable has canonical name");
@@ -280,16 +239,19 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(body).unwrap();
         let m = parse(&value);
         assert_eq!(
-            m.override_for(ACTION_BTN1),
+            m.overrides[ACTION_BTN1 as usize - 1],
             Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)
         );
         assert_eq!(
-            m.override_for(ACTION_BTN2),
+            m.overrides[ACTION_BTN2 as usize - 1],
             Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_TRIGGER_1)
         );
         // BTN3 had an unknown button label; PAUSE isn't an action.
-        assert_eq!(m.override_for(ACTION_BTN3), None);
-        assert!(!m.is_used_as_override(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
+        assert_eq!(m.overrides[ACTION_BTN3 as usize - 1], None);
+        assert!(
+            !m.overrides
+                .contains(&Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
+        );
     }
 
     #[test]
@@ -303,19 +265,19 @@ mod tests {
         let m = parse(&value);
         use GamepadButton::*;
         assert_eq!(
-            m.override_for(ACTION_BTN1),
+            m.overrides[ACTION_BTN1 as usize - 1],
             Some(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)
         );
         assert_eq!(
-            m.override_for(ACTION_BTN2),
+            m.overrides[ACTION_BTN2 as usize - 1],
             Some(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)
         );
         assert_eq!(
-            m.override_for(ACTION_BTN3),
+            m.overrides[ACTION_BTN3 as usize - 1],
             Some(GAMEPAD_BUTTON_LEFT_TRIGGER_1)
         );
         for action in 8..=13 {
-            assert_eq!(m.override_for(action), None, "action {action}");
+            assert_eq!(m.overrides[action - 1], None, "action {action}");
         }
     }
 
@@ -344,8 +306,8 @@ mod tests {
         }
         let back = parse(&to_json(&m));
         assert_eq!(back, m);
-        for (action, b) in (1..=13u32).zip(buttons) {
-            assert_eq!(back.override_for(action), Some(b), "action {action}");
+        for (action, b) in (1..=13).zip(buttons) {
+            assert_eq!(back.overrides[action - 1], Some(b), "action {action}");
         }
     }
 

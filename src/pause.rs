@@ -170,25 +170,12 @@ impl PauseMenu {
         overlay: &OverlayPresses,
         dt: f32,
     ) -> Option<PauseAction> {
-        let device_inputs = read_inputs(
-            rl,
-            controls,
-            frame.maps.keymap,
-            frame.maps.pad_map,
-            history,
-            self.open,
-        );
+        let device_inputs = read_inputs(rl, controls, &frame.maps.bindings, history, self.open);
         self.touch_last = touch_pressed_last(self.touch_last, &device_inputs, overlay);
         let menu_inputs = device_inputs.with_overlay(overlay);
 
         // Snapshot the held actions so `draw` doesn't need `rl`.
-        self.tester_input = snapshot_tester(
-            controls,
-            frame.maps.keymap,
-            frame.maps.pad_map,
-            history,
-            overlay.held,
-        );
+        self.tester_input = snapshot_tester(controls, &frame.maps.bindings, history, overlay.held);
 
         // Only drain raylib's key queue while capturing, so presses
         // on other views aren't silently consumed.
@@ -469,8 +456,8 @@ fn hint_text(maps: Maps<'_>, family: GamepadFamily, hint: HintSource) -> Option<
     let (confirm, back) = match hint {
         HintSource::Touch => ("1", "2"),
         HintSource::Device(source) => (
-            mapping_for(ACTION_BTN1, maps.keymap, maps.pad_map, source, family)?,
-            mapping_for(ACTION_BTN2, maps.keymap, maps.pad_map, source, family)?,
+            mapping_for(ACTION_BTN1, &maps.bindings, source, family)?,
+            mapping_for(ACTION_BTN2, &maps.bindings, source, family)?,
         ),
     };
     Some(format!("Confirm: {confirm} • Back: {back}"))
@@ -627,10 +614,7 @@ mod tests {
     ) -> PauseFrame<'a> {
         PauseFrame {
             settings: s,
-            maps: Maps {
-                keymap: k,
-                pad_map: p,
-            },
+            maps: Maps::new(k, p),
             menu_items,
         }
     }
@@ -1160,6 +1144,116 @@ mod tests {
         assert!(m.key_config.is_none());
     }
 
+    #[test]
+    fn a_capture_knows_nothing_of_the_games_defaults() {
+        use crate::bindings::{DefaultBindings, LayeredBindings};
+        use KeyboardKey::*;
+        let mut game = DefaultBindings::default();
+        game.keys[ACTION_BTN1 as usize - 1] = Some(KEY_I);
+        let mut bindings = LayeredBindings::new(game, Keymap::default(), PadMap::default());
+        let mut m = PauseMenu::new();
+        let s = Settings::default();
+        let mut go = |bindings: &LayeredBindings, inputs, kc| {
+            let frame = PauseFrame {
+                settings: &s,
+                maps: Maps::of(bindings),
+                menu_items: &[],
+            };
+            let cap = CaptureInputs {
+                kc,
+                ..Default::default()
+            };
+            m.update_with(inputs, frame, cap, 0.016)
+        };
+        let none = KeyConfigInputs::default;
+        go(&bindings, toggle(), none());
+        for _ in 0..item_settings_0() {
+            go(&bindings, down(), none());
+        }
+        go(&bindings, btn1(), none());
+        for _ in 0..SETTINGS_ITEM_INPUT {
+            go(&bindings, down(), none());
+        }
+        for input in [btn1(), down(), btn1()] {
+            go(&bindings, input, none());
+        }
+
+        // LEFT takes the game's own key for BTN1, and BTN1 another.
+        let pressed = [
+            KEY_I, KEY_D, KEY_W, KEY_S, KEY_X, KEY_K, KEY_L, KEY_H, KEY_Q, KEY_ONE, KEY_E,
+            KEY_THREE, KEY_SPACE,
+        ];
+        let mut emitted = Vec::new();
+        for key in pressed {
+            let kc = KeyConfigInputs {
+                captured_key: Some(key),
+                ..Default::default()
+            };
+            emitted.extend(go(&bindings, MenuInputs::default(), kc));
+        }
+        let [PauseAction::SetKeymap(remaps)] = &emitted[..] else {
+            panic!("expected one SetKeymap, got {emitted:?}");
+        };
+        assert_eq!(remaps.overrides, pressed.map(Some));
+        bindings.set_keymap(remaps.clone());
+        assert_eq!(bindings.resolved().key(ACTION_LEFT), Some(KEY_I));
+        assert_eq!(bindings.resolved().key(ACTION_BTN1), Some(KEY_X));
+    }
+
+    /// Configure Gamepad starts from the remaps, not from the bindings in
+    /// force, and both of its resets return to the game's defaults.
+    #[test]
+    fn the_gamepad_capture_ignores_the_games_defaults_and_resets_to_them() {
+        use crate::bindings::{DefaultBindings, LayeredBindings, per_action};
+        use GamepadButton::*;
+        let game = DefaultBindings {
+            buttons: per_action(&[(ACTION_BTN1, GAMEPAD_BUTTON_RIGHT_FACE_UP)]),
+            ..DefaultBindings::default()
+        };
+        let s = Settings::default();
+        let remapped = PadMap {
+            overrides: per_action(&[(ACTION_BTN2, GAMEPAD_BUTTON_LEFT_TRIGGER_1)]),
+        };
+        let delete = PadConfigInputs {
+            delete: true,
+            ..Default::default()
+        };
+        for (inputs, pc) in [
+            (MenuInputs::default(), delete),
+            (start(), PadConfigInputs::default()),
+        ] {
+            let mut bindings =
+                LayeredBindings::new(game.clone(), Keymap::default(), remapped.clone());
+            let mut m = PauseMenu::new();
+            let k = Keymap::default();
+            open_to_pad_config(&mut m, &s, &k, bindings.pad_map());
+            m.view = View::InputMenu;
+            let frame = PauseFrame {
+                settings: &s,
+                maps: Maps::of(&bindings),
+                menu_items: &[],
+            };
+            m.update_with(btn1(), frame, CaptureInputs::default(), 0.016);
+            assert_eq!(m.view, View::PadConfig);
+            assert_eq!(m.pad_config.as_ref().unwrap().staging, remapped);
+
+            let cap = CaptureInputs {
+                pc,
+                ..Default::default()
+            };
+            let Some(PauseAction::SetGamepadMap(emptied)) =
+                m.update_with(inputs, frame, cap, 0.016)
+            else {
+                panic!("the reset emits a pad map");
+            };
+            bindings.set_pad_map(emptied);
+            assert_eq!(bindings.pad_map(), &PadMap::default());
+            let button = |action| bindings.resolved().button(action, GamepadFamily::Xbox);
+            assert_eq!(button(ACTION_BTN1), Some(GAMEPAD_BUTTON_RIGHT_FACE_UP));
+            assert_eq!(button(ACTION_BTN2), Some(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT));
+        }
+    }
+
     fn open_to_pad_config(m: &mut PauseMenu, s: &Settings, k: &Keymap, p: &PadMap) {
         // Top -> Settings -> Input -> InputMenu (Test selected by default).
         step_with_pad(m, s, k, p, toggle());
@@ -1558,10 +1652,7 @@ mod tests {
         let mut k = Keymap::default();
         let mut p = PadMap::default();
         let xbox = GamepadFamily::Xbox;
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, xbox, HintSource::Device(InputSource::Gamepad)).as_deref(),
             Some("Confirm: A • Back: B"),
@@ -1575,10 +1666,7 @@ mod tests {
         k.overrides[crate::input::ACTION_BTN2 as usize - 1] = Some(KeyboardKey::KEY_I);
         p.overrides[ACTION_BTN1 as usize - 1] = Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP);
         p.overrides[ACTION_BTN2 as usize - 1] = Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_LEFT);
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, xbox, HintSource::Device(InputSource::Keyboard)).as_deref(),
             Some("Confirm: U • Back: I"),
@@ -1602,10 +1690,7 @@ mod tests {
     fn hint_footer_names_the_overlay_buttons_for_touch_players() {
         let k = Keymap::default();
         let p = PadMap::default();
-        let maps = Maps {
-            keymap: &k,
-            pad_map: &p,
-        };
+        let maps = Maps::new(&k, &p);
         assert_eq!(
             hint_text(maps, GamepadFamily::Xbox, HintSource::Touch).as_deref(),
             Some("Confirm: 1 • Back: 2"),

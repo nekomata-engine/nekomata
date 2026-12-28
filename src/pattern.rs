@@ -392,6 +392,14 @@ impl PatternClock {
         started
     }
 
+    /// Counts `samples` samples that start no tick, as that many
+    /// [`PatternClock::tick`]s would.
+    #[cfg(desktop)]
+    pub fn skip(&mut self, samples: u64) {
+        debug_assert!(samples <= self.quiet_samples());
+        self.elapsed += samples;
+    }
+
     /// The sample tick `n` (step × 6 + tick, at or after `base_tick`)
     /// starts on: the base step's start plus a step per step since and a
     /// sixth of a step per tick, rounded once.

@@ -241,7 +241,9 @@ Run with:
   [Migrating from `loop`](#migrating-from-loop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
-  [Bouncing instruments](#bouncing-instruments).
+  [Bouncing instruments](#bouncing-instruments). With `--song <name>` it
+  bounces a song instead, to `bounces/<name>/`. See
+  [Bouncing songs](#bouncing-songs).
 - `nekomata export path/to/my_game` packages a game for distribution: a zip
   for each desktop platform and the web, an Android APK, and a portable `.neko`
   bundle. See [Export](#export).
@@ -5142,6 +5144,62 @@ nekomata bounce --note 48 --wet        # all at C3, with the reverb and delay
 Bouncing only happens when you ask: live reload and `nekomata export` never
 bounce.
 
+#### Bouncing songs
+
+`nekomata bounce --song <name>` plays `songs/<name>.lua` once through and
+writes it to `bounces/<name>/mix.wav`, to hear it outside the engine, finish
+it in another program or hand it to someone:
+
+```sh
+nekomata bounce --song theme                 # the project in .
+nekomata bounce path/to/game --song theme --wet
+nekomata bounce --song theme --row 4         # from row 4 on
+nekomata bounce --song theme --loop          # just its loop, in loop.wav
+nekomata bounce --song theme --tracks        # and a file for each track
+```
+
+- The song plays from its first row as its [row markers](#song) say, and ends
+  at the first loop back or stop it reaches, or after its last row. Its notes
+  are released there, and the file ends once the sound has died away, or 10
+  seconds later. `--row <n>` starts at row `n`, counted from 0 as
+  `song.play(handle, row)` counts it: that is how to bounce a section only
+  `song.jump` reaches.
+- The file is stereo, with every pan kept, 16-bit PCM at 48 kHz, as loud as
+  the game plays the song. It is dry unless `--wet` adds the
+  [sends](#sends), as the project's `sends.lua` sets them.
+- `--loop` writes the song's loop on its own, to `loop.wav` in place of
+  `mix.wav`: the rows from the loop start to the loop back, without what comes
+  before them. It is the loop's second time round, cut at its exact length, so
+  what was still ringing at the end of the first is heard at the start, and a
+  player that loops the file repeats it without a gap. With `--row <n>` it is
+  the first loop reached from row `n`. A song that reaches no loop back has no
+  loop to write.
+- `--tracks` also writes `track_1.wav` to `track_8.wav`, one for each track
+  that sounds, numbered as the Song tab's T1 to T8, to finish the mix in a
+  DAW. Each is the whole song with the other tracks left out, so the files
+  line up at their start; with `--loop`, each is that track's part of the loop.
+  They are always dry, also when `--wet` gives the mix its sends. A track that
+  makes no sound gets no file, and one an earlier bounce wrote for it is
+  removed. Played together, the tracks don't add up exactly to the mix: the
+  engine softly rounds off the peaks of everything it plays at once, so a loud
+  mix is rounder than its tracks.
+- `CHA` steps play the same way in every bounce of a song. `--seed <n>` draws
+  other dice (the seed is 1 unless set). In the game they stay random.
+- Bouncing again overwrites the file. One of the same name that a bounce didn't
+  write is skipped and left as it is; `--force` overwrites it.
+- A song that doesn't compile, makes no sound, plays for more than an hour, or
+  has an instrument or sample that can't be read isn't bounced, and the command
+  says why.
+- `--song` doesn't go with an instrument's name, `--note` or `--hold`.
+
+The [Song tab](#arrangement-screen)'s Bounce button makes the same `mix.wav`,
+without options.
+
+The game never loads anything in `bounces/`, and `nekomata export` leaves the
+folder out. To stream a bounced song in the game, copy it to `music/`. The
+`.gitignore` of `nekomata init` leaves the folder out of git too, since the
+files can be made again.
+
 ### Songs
 
 The Song tab edits the song files under `songs/` (see [`song`](#song)) on two
@@ -5178,7 +5236,11 @@ toast reminds you to fix them by hand.
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
   screen), what is playing (for the song, its play time and the tempo it
-  is playing at) and CLEAR UNUSED.
+  is playing at), Bounce and CLEAR UNUSED.
+  **Bounce** writes the open song to `bounces/<song>/mix.wav`, dry, as
+  `nekomata bounce --song <song>` does; the toast says what was written, or why
+  nothing was. The song's loop, its tracks and the rest are options of the
+  command: see [Bouncing songs](#bouncing-songs).
   CLEAR UNUSED counts the chains no song cell names and the phrases no
   placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
   them all; one `Ctrl+Z` puts them back. The song plays the same after.

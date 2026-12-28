@@ -362,12 +362,13 @@ enum Command {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
     },
-    /// Bounce instruments to WAV files: each `instruments/<name>.lua`,
-    /// played at one note, becomes `sfx/<name>.wav`. A one-shot rings out;
-    /// a sustained instrument is held, then released; each file ends once
-    /// the sound dies away (at most 10 s). Dry and mono unless `--wet`.
-    /// A sound in `sfx/` a bounce didn't write is skipped unless
-    /// `--force`.
+    /// Bounce instruments, or a song (`--song`), to WAV files. Each
+    /// `instruments/<name>.lua`, played at one note, becomes
+    /// `sfx/<name>.wav`: a one-shot rings out, a sustained instrument is
+    /// held, then released, and the file ends once the sound dies away (at
+    /// most 10 s), mono unless `--wet`. A song becomes a stereo
+    /// `bounces/<name>/mix.wav`. A file a bounce didn't write is skipped
+    /// unless `--force`.
     Bounce {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
@@ -381,12 +382,31 @@ enum Command {
         #[arg(long, default_value_t = tools::bounce::DEFAULT_HOLD_MS)]
         hold: usize,
         /// Bounce the reverb and delay too, as the project's `sends.lua`
-        /// sets them: stereo files.
+        /// sets them: an instrument's file is then stereo.
         #[arg(long)]
         wet: bool,
-        /// Overwrite a sound in `sfx/` that a bounce didn't write.
+        /// Overwrite a file that a bounce didn't write.
         #[arg(long)]
         force: bool,
+        /// Bounce a song instead, by name or file: `songs/<name>.lua`,
+        /// played once through, to `bounces/<name>/mix.wav` in stereo.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["instrument", "note", "hold"])]
+        song: Option<String>,
+        /// The row the song starts at, from 0, as `song.play` counts it.
+        #[arg(long, requires = "song", default_value_t = 0)]
+        row: usize,
+        /// Picks other dice for the song's `CHA` steps: bounces with the
+        /// same seed play the same ones.
+        #[arg(long, requires = "song", default_value_t = tools::bounce::song::DEFAULT_SEED)]
+        seed: u32,
+        /// Bounce the song's loop alone, to `loop.wav` in place of
+        /// `mix.wav`: it repeats without a gap.
+        #[arg(long = "loop", requires = "song")]
+        only_loop: bool,
+        /// Bounce each track that sounds too, to `track_1.wav` to
+        /// `track_8.wav`, always dry.
+        #[arg(long, requires = "song")]
+        tracks: bool,
     },
     /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
     /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
@@ -539,11 +559,34 @@ pub fn main() -> ExitCode {
             Some(Command::Migrate { path }) => tools::migrate::run(path.as_deref().unwrap_or(".")),
             Some(Command::Bounce {
                 path,
+                wet,
+                force,
+                song: Some(song),
+                row,
+                seed,
+                only_loop,
+                tracks,
+                ..
+            }) => tools::bounce::song::run(
+                path.as_deref().unwrap_or("."),
+                &song,
+                &tools::bounce::song::SongOptions {
+                    row,
+                    seed,
+                    only_loop,
+                    tracks,
+                    wet,
+                    force,
+                },
+            ),
+            Some(Command::Bounce {
+                path,
                 instrument,
                 note,
                 hold,
                 wet,
                 force,
+                ..
             }) => tools::bounce::run(
                 path.as_deref().unwrap_or("."),
                 &tools::bounce::Options {
@@ -917,6 +960,8 @@ mod tests {
                 hold: 500,
                 wet: false,
                 force: false,
+                song: None,
+                ..
             })
         ));
         let cli = Cli::try_parse_from([
@@ -933,9 +978,46 @@ mod tests {
                 hold: 1200,
                 wet: true,
                 force: true,
+                song: None,
+                ..
             }) if p == "game" && i == "laser"
         ));
         assert!(Cli::try_parse_from(["nekomata", "bounce", "--note", "128"]).is_err());
+    }
+
+    #[test]
+    fn bounce_takes_a_song_and_refuses_the_flags_that_arent_its_own() {
+        let parse = |args: &str| {
+            Cli::try_parse_from(["nekomata", "bounce"].into_iter().chain(args.split(' ')))
+        };
+        let cli =
+            parse("game --song theme --row 2 --seed 7 --loop --tracks --wet --force").unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Bounce {
+                path: Some(p),
+                instrument: None,
+                wet: true,
+                force: true,
+                song: Some(s),
+                row: 2,
+                seed: 7,
+                only_loop: true,
+                tracks: true,
+                ..
+            }) if p == "game" && s == "theme"
+        ));
+        for refused in [
+            "game laser --song theme",
+            "--song theme --note 60",
+            "--song theme --hold 500",
+            "--row 2",
+            "--seed 7",
+            "--loop",
+            "--tracks",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

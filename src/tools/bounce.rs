@@ -1,5 +1,7 @@
-//! **Bounce**: printing each **instrument file** of a project, played at
-//! one note, to a WAV file in `sfx/`: `instruments/<name>.lua` becomes
+//! **Bounce**: printing to WAV files. A **song** goes to `bounces/`: see
+//! [`song`]. The rest of this module prints each **instrument
+//! file** of a project, played at one note, to a WAV file in `sfx/`:
+//! `instruments/<name>.lua` becomes
 //! `sfx/<name>.wav`, where a sample part (`sample = "<name>"`)
 //! finds it.
 //! `nekomata bounce` and the instrument editor's Bounce and Bounce all
@@ -29,6 +31,8 @@
 //! - An instrument that can't be read, plays a sample that can't be,
 //!   or makes no sound, is skipped with the reason; the others are still
 //!   bounced.
+
+pub(crate) mod song;
 
 use super::instrument_doc::{self, InstrumentDoc, holds_a_part};
 use crate::audio_engine::{AudioEngine, Bus, Event};
@@ -159,12 +163,7 @@ impl Report {
 /// The `nekomata bounce` command: bounces the project at `path` and says
 /// what became of each instrument. Fails when one wasn't bounced.
 pub(crate) fn run(path: &str, opts: &Options) -> crate::error::Result<()> {
-    let dir = Path::new(path);
-    let dir = if dir.is_file() {
-        dir.parent().unwrap_or(Path::new("."))
-    } else {
-        dir
-    };
+    let dir = project_dir(path);
     let report = bounce_project(dir, opts).map_err(crate::error::Error::Cli)?;
     for (name, outcome) in &report.instruments {
         match outcome {
@@ -198,6 +197,43 @@ pub(crate) fn run(path: &str, opts: &Options) -> crate::error::Result<()> {
     }
 }
 
+/// The project folder a command's `path` names: the folder itself, or the
+/// one its script is in.
+fn project_dir(path: &str) -> &Path {
+    let dir = Path::new(path);
+    if dir.is_file() {
+        dir.parent().unwrap_or(Path::new("."))
+    } else {
+        dir
+    }
+}
+
+/// The name a command's `name` gives: a file's, without its folder and
+/// extension, or the name itself.
+fn file_name(name: &str) -> String {
+    let path = Path::new(name);
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The **sends** a wet bounce plays through, and the problems in their
+/// file. Read as the game reads the default space (`spaces::read_space`):
+/// lossily, the defaults when there is no file.
+fn project_sends(dir: &Path) -> (crate::sends::Sends, Vec<String>) {
+    match std::fs::read(dir.join(crate::sends::FILE)) {
+        Ok(bytes) => crate::sends::read(&String::from_utf8_lossy(&bytes)),
+        Err(_) => Default::default(),
+    }
+}
+
+/// Whether a file is at `path` that no bounce wrote. One that can't be
+/// read is no bounce's either.
+fn is_hand_made(path: &Path) -> bool {
+    path.exists() && !std::fs::read(path).is_ok_and(|b| is_bounce(&b))
+}
+
 /// `e`, an error on `what`, as a message.
 fn io_error(what: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", what.display())
@@ -210,11 +246,7 @@ pub(crate) fn bounce_project(dir: &Path, opts: &Options) -> Result<Report, Strin
     let instruments = dir.join("instruments");
     let files: Vec<PathBuf> = match &opts.only {
         Some(name) => {
-            let path = Path::new(name);
-            let name = path
-                .file_stem()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy();
+            let name = file_name(name);
             let file = instruments.join(format!("{name}.lua"));
             if !file.is_file() {
                 return Err(format!("no instruments/{name}.lua in {}", dir.display()));
@@ -232,13 +264,8 @@ pub(crate) fn bounce_project(dir: &Path, opts: &Options) -> Result<Report, Strin
         }
     };
     let mut report = Report::default();
-    // Read as the game reads the default space (`spaces::read_space`):
-    // lossily, the defaults when there is no file.
     let sends = opts.wet.then(|| {
-        let Ok(bytes) = std::fs::read(dir.join(crate::sends::FILE)) else {
-            return crate::sends::Sends::default();
-        };
-        let (sends, warnings) = crate::sends::read(&String::from_utf8_lossy(&bytes));
+        let (sends, warnings) = project_sends(dir);
         report.sends_warnings = warnings;
         sends
     });
@@ -279,8 +306,7 @@ fn bounce_one(
             "it plays sfx/{name}.wav, the file its bounce would write"
         )));
     }
-    // A file there that can't be read is no bounce's either.
-    if !opts.force && path.exists() && !std::fs::read(&path).is_ok_and(|b| is_bounce(&b)) {
+    if !opts.force && is_hand_made(&path) {
         return Outcome::Skipped(Skip::HandMade);
     }
     let samples = match load_samples(&sfx, &doc) {
@@ -290,20 +316,27 @@ fn bounce_one(
     let Some((channels, samples)) = bounce_samples(&doc, &samples, opts.hold_ms, sends) else {
         return Outcome::Skipped(Skip::Silent);
     };
-    let marker = format!("{MARKER}instruments/{name}.lua");
-    let written = std::fs::create_dir_all(&sfx)
-        .map_err(|e| io_error(&sfx, e))
-        .and_then(|()| {
-            std::fs::write(&path, wav(channels, &samples, &marker)).map_err(|e| io_error(&path, e))
-        });
-    match written {
-        Ok(()) => Outcome::Written {
-            ms: samples.len() / usize::from(channels) * 1000 / SAMPLE_RATE as usize,
-            path,
-            channels,
-        },
+    match write_wav(
+        &path,
+        channels,
+        &samples,
+        &format!("instruments/{name}.lua"),
+    ) {
+        Ok(ms) => Outcome::Written { ms, path, channels },
         Err(why) => Outcome::Skipped(Skip::Failed(why)),
     }
+}
+
+/// Writes `samples`, interleaved over `channels`, to the WAV file `path`,
+/// making its folder and marking it as a bounce of the project file
+/// `source`. Returns how long it lasts, in ms.
+fn write_wav(path: &Path, channels: u16, samples: &[f32], source: &str) -> Result<usize, String> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| io_error(folder, e))?;
+    }
+    let bytes = wav(channels, samples, &format!("{MARKER}{source}"));
+    std::fs::write(path, bytes).map_err(|e| io_error(path, e))?;
+    Ok(samples.len() / usize::from(channels) * 1000 / SAMPLE_RATE as usize)
 }
 
 /// The samples `doc`'s sample parts play, read from the project's `sfx`
@@ -333,8 +366,8 @@ pub(super) fn load_samples(
 
 /// The level a bounce ends below: -60 dBFS, linear.
 const FLOOR: f32 = 0.001;
-/// The longest a bounce runs, in ms, so a sound that never dies away
-/// still ends.
+/// The longest an instrument's bounce runs, and a song's after the song
+/// has ended, in ms, so a sound that never dies away still ends.
 const MAX_MS: usize = 10_000;
 /// How long a bounce renders on past the last audible sample before it
 /// decides the sound has ended, in ms.
@@ -419,8 +452,8 @@ fn bounce_samples(
 }
 
 /// How a bounced WAV's marker starts: the software tag (`ISFT`) of its
-/// `LIST`/`INFO` chunk, which WAV readers skip. The source instrument
-/// file's path follows.
+/// `LIST`/`INFO` chunk, which WAV readers skip. The path of the
+/// instrument or song file it came from follows.
 const MARKER: &str = "nekomata bounce of ";
 
 /// Whether the WAV file `bytes` carries a bounce's [`MARKER`].
@@ -492,7 +525,7 @@ mod tests {
     use super::*;
 
     /// A project folder holding `files` (path, text).
-    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub(super) fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in files {
             let path = dir.path().join(path);
@@ -503,15 +536,15 @@ mod tests {
     }
 
     /// A WAV file read back: its format and each channel's samples.
-    struct Wav {
-        channels: u16,
-        rate: u32,
-        bits: u16,
-        samples: Vec<Vec<f32>>,
+    pub(super) struct Wav {
+        pub channels: u16,
+        pub rate: u32,
+        pub bits: u16,
+        pub samples: Vec<Vec<f32>>,
     }
 
     /// Reads the 16-bit PCM WAV at `path`.
-    fn read_wav(path: &Path) -> Wav {
+    pub(super) fn read_wav(path: &Path) -> Wav {
         let data = std::fs::read(path).unwrap();
         assert_eq!(&data[..4], b"RIFF");
         assert_eq!(&data[8..12], b"WAVE");
@@ -569,9 +602,9 @@ mod tests {
         Options::default()
     }
 
-    const PLUCK: &str =
+    pub(super) const PLUCK: &str =
         "return { model = synth.STRING, harmonics = 0.2, timbre = 0.5, morph = 0.4 }\n";
-    const PAD: &str = "return { model = synth.VA, shape = synth.ADSR, attack = 0.01, \
+    pub(super) const PAD: &str = "return { model = synth.VA, shape = synth.ADSR, attack = 0.01, \
                        decay = 0.1, sustain = 0.8, release = 0.1 }\n";
 
     #[test]

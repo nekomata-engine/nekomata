@@ -28,6 +28,8 @@
 //! Pure and allocation-free once built, like [`PatternPlayer`]: the main
 //! thread builds it and hands it to the mixer, which ticks it once a sample.
 
+#[cfg(desktop)]
+use crate::effect::Xorshift32;
 use crate::pattern_player::{Action, PatternPlayer, PhraseEnd};
 use crate::song::{MAX_TRACKS, Song};
 
@@ -65,6 +67,12 @@ pub struct SongPlayer {
     bpm: f32,
     /// The sample the next tick plays, from the first.
     sample: u64,
+    /// The exact sample the playing row started on.
+    #[cfg(desktop)]
+    row_at: f64,
+    /// The one track that sounds; `None` for them all. The others play on
+    /// unheard: they still set the tempo and give their rows their length.
+    only: Option<usize>,
 }
 
 /// How much shorter than its row a chain is when it repeats to fill it:
@@ -104,7 +112,42 @@ impl SongPlayer {
             tracks,
             bpm: song.bpm,
             sample: 0,
+            #[cfg(desktop)]
+            row_at: 0.0,
+            only: None,
         }
+    }
+
+    /// The player with every track's `CHA` dice drawn from `seed`: the same
+    /// steps play every time, as a **bounce** needs (ADR 0038). A game's
+    /// playback keeps the fresh dice [`starting_at`](Self::starting_at)
+    /// gives it.
+    #[cfg(desktop)]
+    pub fn seeded(mut self, seed: u32) -> Self {
+        // Spread out, so seeds next to each other draw unlike dice.
+        let mut seeds = Xorshift32::new(seed.wrapping_mul(0x9E37_79B9));
+        for slot in &mut self.tracks {
+            let seed = seeds.next_u32();
+            if let Some(t) = slot {
+                t.player.seed_tracks(seed);
+            }
+        }
+        self
+    }
+
+    /// The player with only `track` (from 0) sounding: the song plays the
+    /// same, the other tracks' voices left out (ADR 0038).
+    #[cfg(desktop)]
+    pub fn only_track(mut self, track: usize) -> Self {
+        self.only = Some(track);
+        self
+    }
+
+    /// The exact sample the playing row started on, before the clock
+    /// rounded it to the one it sounds on.
+    #[cfg(desktop)]
+    pub fn row_started_at(&self) -> f64 {
+        self.row_at
     }
 
     pub fn id(&self) -> u64 {
@@ -165,6 +208,25 @@ impl SongPlayer {
             .unwrap_or(u64::MAX)
     }
 
+    /// Moves on over the [quiet samples](Self::quiet_samples) before the
+    /// next one the song acts on, as that many [`tick`](Self::tick)s
+    /// would, and returns how many: what lets a **bounce** find where a
+    /// song's rows start without playing it. None once the song has ended.
+    #[cfg(desktop)]
+    pub fn skip_quiet(&mut self) -> u64 {
+        let quiet = match self.quiet_samples() {
+            u64::MAX => 0,
+            quiet => quiet,
+        };
+        for t in self.tracks.iter_mut().flatten() {
+            if t.entry.is_some() {
+                t.player.skip(quiet);
+            }
+        }
+        self.sample += quiet;
+        quiet
+    }
+
     /// Advances one output sample on every track, sending what to sound to
     /// `emit`; `next_voice` hands out fresh voice ids. True when a position
     /// moved: a step started on a track, a track fell silent (which a
@@ -179,6 +241,12 @@ impl SongPlayer {
         let Some(mut row) = self.row else {
             return false;
         };
+        let only = self.only;
+        let mut heard = |track: usize, action: Action| {
+            if only.is_none_or(|t| t == track) {
+                emit(action);
+            }
+        };
         let mut moved = false;
         // The row ends first, so no track starts its chain again on the
         // sample the next row starts.
@@ -187,12 +255,13 @@ impl SongPlayer {
             let after = self.jump.take().or_else(|| song.row_after(row));
             match song.settle(after) {
                 Some(next) => {
-                    self.start_row(song, next, at, emit);
+                    self.start_row(song, next, at, &mut heard);
                     row = next;
                 }
                 None => {
-                    for t in self.tracks.iter_mut().flatten() {
-                        t.player.cut(emit);
+                    for (track, slot) in self.tracks.iter_mut().enumerate() {
+                        let Some(t) = slot else { continue };
+                        t.player.cut(&mut |action| heard(track, action));
                         t.entry = None;
                     }
                     self.row = None;
@@ -245,7 +314,9 @@ impl SongPlayer {
             let Some(phrase) = song.phrase_at(track, row, entry) else {
                 continue;
             };
-            moved |= t.player.tick(&phrase.pattern, next_voice, emit);
+            moved |= t.player.tick(&phrase.pattern, next_voice, &mut |action| {
+                heard(track, action);
+            });
             if t.player.is_finished() {
                 t.entry = None;
                 moved = true;
@@ -271,9 +342,20 @@ impl SongPlayer {
     }
 
     /// Starts `row` on every track at exact sample `at`: each with a chain
-    /// there plays it from its first step, the others are cut off.
-    fn start_row(&mut self, song: &Song, row: usize, at: f64, emit: &mut impl FnMut(Action)) {
+    /// there plays it from its first step, the others are cut off. `heard`
+    /// takes a track and what it sounds.
+    fn start_row(
+        &mut self,
+        song: &Song,
+        row: usize,
+        at: f64,
+        heard: &mut impl FnMut(usize, Action),
+    ) {
         self.row = Some(row);
+        #[cfg(desktop)]
+        {
+            self.row_at = at;
+        }
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             match song.phrase_at(track, row, 0) {
@@ -283,7 +365,7 @@ impl SongPlayer {
                     t.entry = Some(0);
                 }
                 None => {
-                    t.player.cut(emit);
+                    t.player.cut(&mut |action| heard(track, action));
                     t.entry = None;
                 }
             }
@@ -633,6 +715,35 @@ mod tests {
         ))
         .unwrap();
         assert_quiet_holds(&one_shot, 6 * STEP);
+    }
+
+    #[test]
+    fn skipping_the_quiet_samples_plays_every_note_on_the_same_sample() {
+        use crate::step_command::{StepCommand, StepCommands};
+        let mut song = arranged_at(
+            70.0,
+            false,
+            &[("tri", "E4,E4,E4", 3.0), ("eig", "C2,D2", 2.0)],
+            &[("a", &[("tri", 0.0), ("eig", 0.0)]), ("b", &[("eig", 0.0)])],
+            &[&["a", "b"], &["", "b"]],
+        );
+        // A tempo change mid-row, off the sample.
+        let steps = &mut song.phrases[1].pattern.tracks[0].steps;
+        let cmd = StepCommand::parse("TPO5B", steps[1].kind()).unwrap();
+        steps[1] = steps[1].with_cmds(StepCommands::one(Some(cmd)));
+        let ticked = onsets(&song, 41_143 * 6);
+        let mut player = SongPlayer::new(3, &song);
+        let mut skipped = Vec::new();
+        let mut sample = 0;
+        while !player.is_finished() {
+            player.tick(&song, &mut || 0, &mut |a| {
+                if let Action::NoteOn { note, .. } = a {
+                    skipped.push((sample, note.patch.freq_hz.unwrap()));
+                }
+            });
+            sample += 1 + player.skip_quiet();
+        }
+        assert_eq!(skipped, ticked);
     }
 
     #[test]

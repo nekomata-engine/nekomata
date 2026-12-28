@@ -245,7 +245,8 @@ mod tests {
         run(dir.path().to_str().unwrap(), None).unwrap();
         assert!(dir.path().join("main.lua").is_file());
         assert!(dir.path().join(".luarc.json").is_file());
-        assert!(dir.path().join(".gitignore").is_file());
+        let ignored = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+        assert!(ignored.lines().any(|l| l == "bounces/"), "{ignored}");
         assert!(dir.path().join("NEKOMATA_MANUAL.md").is_file());
         assert!(dir.path().join("meta/nekomata.lua").is_file());
     }

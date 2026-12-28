@@ -1,8 +1,8 @@
 //! The Songs tab's arrangement screen (ADR 0028, layout A of #318): the
 //! **song grid** (rows by 8 tracks, each **song cell** naming a chain or
 //! empty) with the **chain pane** beside it (the chain under the cursor,
-//! one line per **chain entry**), the song's `bpm` and CLEAR UNUSED
-//! above, and the **song overview** along the bottom: the song in time
+//! one line per **chain entry**), the song's `bpm`, Bounce and CLEAR
+//! UNUSED above, and the **song overview** along the bottom: the song in time
 //! order, its rows lined up across a lane per track, laid out by
 //! [`TimeLayout`]. The grid's row-number column shows each row's **row
 //! markers** (ADR 0036): `[` loop start, `]` loop back and `■` stop,
@@ -10,8 +10,8 @@
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
-//! raylib. A refused action changes nothing, shows nothing, and writes
-//! one line to the log.
+//! raylib. A refused edit changes nothing, shows nothing, and writes one
+//! line to the log; Bounce, which edits nothing, always toasts.
 
 use super::super::encoder::{self, Entry};
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
@@ -630,6 +630,17 @@ impl State {
         }
     }
 
+    /// A click at `point`: bounces the open song when it's on the header's
+    /// Bounce, and says whether it was. The click does nothing while a
+    /// name, a search or a knob's value is being typed.
+    pub(super) fn click_bounce(&mut self, point: Vector2) -> bool {
+        let on_bounce = bounce_button().check_collision_point_rec(point);
+        if on_bounce && !self.has_open_box() {
+            self.press_bounce();
+        }
+        on_bounce
+    }
+
     fn copy_entries(&mut self, entries: Range<usize>) {
         if let Some(chain) = self.cursor_chain() {
             self.arr.entries_clip = Some(chain.entries[entries].to_vec());
@@ -1143,6 +1154,15 @@ fn clear_unused_field() -> Rectangle {
     Rectangle::new(SPACE_X - w - 2.0 * CHAR_W, HEADER_Y, w, 56.0)
 }
 
+/// The header's Bounce button, left of CLEAR UNUSED.
+fn bounce_button() -> Rectangle {
+    let w = (BOUNCE.len() + 2) as f32 * CHAR_W;
+    let x = clear_unused_field().x - w - 2.0 * CHAR_W;
+    Rectangle::new(x, HEADER_Y + 12.0, w, ROW_H + 4.0)
+}
+
+const BOUNCE: &str = "Bounce";
+
 const CLEAR_UNUSED: &str = "CLEAR UNUSED";
 
 /// What the CLEAR UNUSED field shows under its label: what a click
@@ -1394,6 +1414,7 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     if state.click_song_button(mouse)
         || state.click_song_delete(mouse)
         || state.click_song_name(mouse)
+        || state.click_bounce(mouse)
     {
         return;
     }
@@ -1500,6 +1521,12 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let (label_y, value_y) = (HEADER_Y, HEADER_Y + 24.0);
     draw_song_field(d, font, state);
+    let r = bounce_button();
+    let hovered = r.check_collision_point_rec(d.get_mouse_position()) && !state.has_open_box();
+    d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+    let color = if hovered { theme::ACCENT } else { theme::TEXT };
+    text(d, font, BOUNCE, r.x + CHAR_W, r.y + 1.0, color);
     let Some(song) = state.view() else { return };
     let bpm = song.bpm;
     let center = bpm_knob();

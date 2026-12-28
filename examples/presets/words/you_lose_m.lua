@@ -1,0 +1,3 @@
+-- "you lose", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "80ca0cb0bad58caa0707cd8e48ae9c8104236685bc6552369be3f2e84c396c51c893d40a9325a1ec5e8a4dad9aa250c9328966f220b254b4694a9bd470d5a8250aa6ca6c26a7205a2ff11915fc60bc9c6b740882f372cdd12176362b4d6fbb2219cb609963daa8345b68aee882b10ce2a56c8c5ad288e7923e49f236aa4dfa2434dc75266b0b13f7909ba6fdcd421c9422e0376f02fc9a4d80dfbd09f0723600003c"

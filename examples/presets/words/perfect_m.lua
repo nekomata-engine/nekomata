@@ -1,0 +1,3 @@
+-- "perfect", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "a6ebd1bc82e211a0068b5465bda585b1421a7a91b5c549715846d91a374561097769dd10852932a54d4312867217370d79f0e16ed634d53399a8b2d550af529ece9610b04a450a0bf3b0b65b2529dc725a2795bc2a8d299bd5dea6dc6a6c62a85b128ab241a42e0e30324b0300018e8b56c4f6ddea98c6b43b8472d2165175e726828fd8d78d982b5f42eff0ec213405e001"

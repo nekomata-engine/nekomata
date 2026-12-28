@@ -12,6 +12,7 @@ mod color_space;
 mod editor_file;
 mod encoder;
 pub(crate) mod factory_presets;
+pub(crate) mod factory_words;
 mod instrument_banks;
 mod instrument_doc;
 mod instrument_rename;

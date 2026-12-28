@@ -1,0 +1,3 @@
+-- "pause", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's af_heart (Apache License 2.0).
+return "2aadc622c2a311a0e9e8646555056e569b144719a5da6962eaed546a7988a9747098e521a552e6a566879273848e59197a715e366a65d83568d88a9de654231923529293ad64b7847166909e791cd99899abc69855a34d9fae29661030633a0266c820c08c690818291d001e"

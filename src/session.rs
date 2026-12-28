@@ -4117,6 +4117,76 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// The presets example's words page lists every factory word and speaks
+    /// each one in both voices.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_lists_and_speaks_every_factory_word() {
+        use crate::audio_engine::engine;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        engine().install_part_renderers_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let mut listed: Vec<String> = lua
+            .load(
+                "local files = {}
+                 for _, word in ipairs(Words) do
+                   for _, voice in ipairs({ 'm', 'f' }) do
+                     files[#files + 1] = word .. '_' .. voice
+                   end
+                 end
+                 return files",
+            )
+            .eval()
+            .unwrap();
+        listed.sort();
+        let shipped: Vec<&str> = crate::tools::factory_words::WORDS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(listed, shipped);
+        let words: Vec<String> = lua.load("return Words").eval().unwrap();
+        for (i, name) in words.iter().enumerate() {
+            for voice in ["m", "f"] {
+                lua.load(format!("StopAll() Say({}, '{voice}')", i + 1))
+                    .exec()
+                    .unwrap();
+                let mix = engine().render_for_test(24_000);
+                let peak = mix.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                assert!(peak > 0.05, "{name}_{voice} sounds: peak {peak}");
+            }
+        }
+        lua.load("StopAll()").exec().unwrap();
+    }
+
+    /// The words page says "all your base are belong to us" with one part,
+    /// a note per word, each once the word before it ends.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_says_all_your_base_a_note_per_word() {
+        use crate::audio_engine::engine;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        engine().install_part_renderers_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        lua.load("StopAll() SayPhrase()").exec().unwrap();
+        let mut said: Vec<String> = Vec::new();
+        for _ in 0..600 {
+            let word: Option<String> = lua
+                .load("_update() return State.phrase and Phrase[State.phrase]")
+                .eval()
+                .unwrap();
+            let Some(word) = word else { break };
+            if said.last() != Some(&word) {
+                said.push(word);
+            }
+            engine().render_for_test(800);
+        }
+        assert_eq!(said.join(" "), "all your base are belong to us");
+        let over: bool = lua.load("return State.phrase == nil").eval().unwrap();
+        assert!(over, "the phrase ends");
+    }
+
     /// The presets example plays a demo per genre: each compiles headless
     /// and plays only factory presets.
     #[cfg(desktop)]

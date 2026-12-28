@@ -1,0 +1,3 @@
+-- "danger", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "00a0faca94c5356acbaa32f1cacb236b9635abc78cac1bb2aa2c5d92a6c8662d6a8a8741ed56a729ea02a34d1ba7b8328e519dede2c82d42b38a8ab5d1e689982ae5ce4b3a2dba3c232d778f9bea1b59d8d54eaadf9aa110b902d8fd2fd56b5ea3b39c54f720222e6b4a539c9a96b5296d4ae251b65a00a9a8bb31b4f01c5dace850c3ab6d3602d24e01d2a4ee6245b1519d9aa91634028007"

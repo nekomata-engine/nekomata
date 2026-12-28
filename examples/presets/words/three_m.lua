@@ -1,0 +1,3 @@
+-- "three", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "000818b69200cb742260da4c024c1fa980aed4539d13b7b8367165186aee16cde4feb066685c93f8c3d2a975431c07c994362d51cecc533aab04c518c57aa51255a6126b954adc25b36f544ee994cc72593a154b11eb45e8500fc92c97815d3705896c1576fd94c4bc51ca0c8313f34561334eaf481791453b0da3bd86627577c8bd6294d45592ae4b54000078"

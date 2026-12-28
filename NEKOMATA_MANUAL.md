@@ -1939,7 +1939,7 @@ Sound generated and mixed on the audio thread: tones from the models, and
 like music as readily as it fires a one-shot effect; `examples/jumper.lua` uses
 it for both a bass riff and a sustained pad chord progression, and
 `examples/sound` plays `.wav` sound effects. See also `examples/presets`, which plays every
-factory preset and a short demo song per genre. The tools window's [instrument editor](#instrument-editor) shapes
+factory preset, every [factory word](#factory-words) and a short demo song per genre. The tools window's [instrument editor](#instrument-editor) shapes
 a voice's opts by ear and saves them as an instrument file you `require`.
 
 A voice is started on one of two volume buses, matching the two pause-menu
@@ -2800,6 +2800,8 @@ up or slows it down toward either end. A word shapes its own loudness, so left
 without an envelope it plays out in full and the voice ends after it (see the
 struck models below). A string that isn't an encoded word is an error.
 
+No recording at hand? Nekomata ships [factory words](#factory-words).
+
 Noise models: textures and effects, pitched loosely by `freq`.
 
 - `synth.SWARM`, eight sawtooth voices scattered around the note in short
@@ -2939,6 +2941,43 @@ Each **model init** sits within 3 dB of the `synth.VA` init's loudness, about
 sounds rather than levels. Held models reach that with a low sustain, which
 makes most of them start as plucks that still hold while the key is down:
 raise the sustain (and lower `amp` or `volume`) for a pad or an organ.
+
+#### Factory words
+
+Nekomata ships 48 words, so a game can talk before you record anything. Each
+comes in a male and a female voice, `ready_m` and `ready_f`:
+
+- `zero` to `nine`
+- `ready`, `set`, `go`, `start`, `pause`, `continue`, `game_over`, `time_up`
+- `you_win`, `you_lose`, `level`, `score`, `bonus`, `high_score`, `perfect`
+- `warning`, `danger`, `fire`, `jump`, `extra_life`, `player`
+- `power`, `up`, `down`, `speed`, `damage`, `hurry`, `laser`, `shotgun`,
+  `missile`, `save`
+- `all`, `your`, `base`, `are`, `belong`, `to`, `us`
+
+Pick one from the **WORDS** list of the [instrument editor](#instrument-editor),
+or copy its file from `examples/presets/words/` into your project's `words/`.
+Either way it's a word file of your own from then on: a newer nekomata never
+changes how it sounds. The editor never writes over a word file you already
+have.
+
+To say several words in a row, list them in one part and play a note per
+word, `harmonics` picking each:
+
+```lua
+local talk = {
+  model = synth.SPEECH, freq = 100, morph = 1,
+  words = { require("words.game_over_m"), require("words.you_win_m") },
+}
+
+local function say(i)
+  talk.harmonics = (i - 0.5) / #talk.words
+  return synth.sfx(talk)
+end
+```
+
+Start each word once `synth.is_playing` says the one before it is over.
+`examples/presets` plays every factory word and does this for a whole phrase.
 
 #### Writing a DX7 voice
 
@@ -4836,7 +4875,9 @@ The editor shows one part at a time. The row under the file name picks it:
 - A `SPEECH` part lists its words beside its **WORDS** button, which opens a
   list over the screen: pick one of the part's words to remove it, or one of
   the project's word files (`words/*.lua`) to add it, linked as
-  `require("words.<name>")`. With no words left, the part speaks its vowels.
+  `require("words.<name>")`. Under them are the
+  [factory words](#factory-words): picking one copies it into the project's
+  `words/` first. With no words left, the part speaks its vowels.
 
 The screen shows the part: its model's name and controls (or its sample's
 name and waveform);

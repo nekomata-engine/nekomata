@@ -1,0 +1,3 @@
+-- "extra life", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "d0ceac3d66a2508bab95ccacc22d2d81bd33cb982c59b60a0b0d0458ba4a006fe718e8bdd9500b0b808056cc4da48b5b8ec50ab157d5ded2daa599d3b6735b9147a2bd8149586ee90dbbc416b9a3bf141a3ba4416f1bc5e494c53449366152165317665b2e7972351415797c39545376e8d4661f255181425f9da66815326355ece51e50cc5532f56861d215ce14eb85495b3593b58c050000000078"

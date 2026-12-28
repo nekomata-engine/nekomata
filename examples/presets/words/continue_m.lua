@@ -1,0 +1,3 @@
+-- "continue", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "20805a2214d07ce9488ab1888c3223c92e3caa8a9434bbd4a80c6bb2a2a820b2b549b3c4c18a862a0b9297b362b1c22b3795980c0438be4300c7752b60f82b024c5f5e82ae483b2d72f39be0988c3225a85473d2ca84b812f50aadac12e52c3526b4c8a5d7b28cc8a212ce2d534a99ba63cc4c8962da6541623cb2eba647e6f259ae1b8199526fb9be47664e5de5fa6ad8bc751500903ea9ac745882faa4bdcbb00afa9cef72e52000000f"

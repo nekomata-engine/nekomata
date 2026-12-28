@@ -1,0 +1,3 @@
+-- "time up", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "008080e53b15b07c4580bb29378b2a2de9a6d39923b7b8da2a568f5ca25453a5cc7189622ab352c7254a25d5c66cb738d7341e8bd5e2e222a932744b9ad590c8502deb4ed43c07a5a25851ef1ca5caa8612a348a2aa2c271cbbaa6c80ac63dea862cb1ec74ae5cf24aa3436556cb0b8b49d1c9ad2c3c27c426b536cb1c179b54da22725c6c72e893ca4dd1d16aac9a26942a030008bc7b134f6ec6902ed5bd790d41a651b3c12d00000f"

@@ -118,7 +118,7 @@ pub(crate) fn copy_stand_ins(
 /// Writes `bytes` to a new file at `path`, making its folder; whether it
 /// did (`false`: something is there already). A write that fails partway
 /// leaves no file, which a later copy would take for the author's.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     use std::io::{ErrorKind, Write};
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

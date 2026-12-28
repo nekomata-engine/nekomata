@@ -1,0 +1,3 @@
+-- "game over", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's am_michael (Apache License 2.0).
+return "00d0da5ddd23d84ccba760d3a9c9231d865527678f6458669f9c5c921989623d4a4a6626f4b168259d5e50c7ca843c0b5775996df2a2a0d5a289c98bc6168dbaa108798adca71020e9de9046d32b6cb3421265ad33ae0eb133b3cafcc4a55ee5a6c05a5358b5eb066d435d8c7aa4464efd48e92e643a743354ba8ba530761beac9510c98b2662baf7143ecae95fc1a01718a829a524dcee5c6a4ccbd589b63a33eef606ab10d00f0"

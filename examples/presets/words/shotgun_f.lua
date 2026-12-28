@@ -1,0 +1,3 @@
+-- "shotgun", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's af_heart (Apache License 2.0).
+return "4080db3709704707026edf24c09d950a9842b289a9455a68d426e596c9ed568b947b0695462d526e1e3a22b548257aeab255a125a76d2e76014000a38b1533da180b8e53dc1ca2b4c46af24ad6b012abc92fdecd93a326bf048970891afc6c2d32c8aaf282968c967066084ad347c22b27680e1f35679c2454bd299af2ba3191c630e21b3134974b03c003"

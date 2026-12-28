@@ -1,0 +1,3 @@
+-- "five", an LPC-10 word for a synth.SPEECH part's `words`: a nekomata
+-- factory word, spoken by Kokoro-82M's af_heart (Apache License 2.0).
+return "60ccc2d92d3c0a02b6cf40c089950458beb249a96472ab9d26a752296d628a9c6b0597582d722e655c6ca748b994698ad522e71aee29d68a9a63a516d92d46f15e9e243739c55847a29de056c3dd8176835b15d5245b755e91bcd564273845d1d4b01463174d1523b28553158ba65731f64ce59c6e1901c3870300c003"

@@ -8,7 +8,9 @@
 //! `$OUT_DIR/factory_presets.rs` as a slice of `(name, text)` pairs that
 //! the instrument editor embeds with `include!`; and their stand-in
 //! samples, every `.wav` in `examples/presets/sfx/`, written to
-//! `$OUT_DIR/stand_ins.rs` as `(stem, bytes)` pairs.
+//! `$OUT_DIR/stand_ins.rs` as `(stem, bytes)` pairs. The factory words,
+//! every `.lua` file in `examples/presets/words/`, go to
+//! `$OUT_DIR/factory_words.rs` as `(name, text)` pairs.
 
 use cfg_aliases::cfg_aliases;
 use std::path::Path;
@@ -17,6 +19,8 @@ use std::path::Path;
 const PRESETS_DIR: &str = "examples/presets/instruments";
 /// The folder of the samples they play, under the crate root.
 const STAND_INS_DIR: &str = "examples/presets/sfx";
+/// The factory words' folder, under the crate root.
+const WORDS_DIR: &str = "examples/presets/words";
 
 fn main() {
     cfg_aliases! {
@@ -30,8 +34,10 @@ fn main() {
     // reruns this.
     println!("cargo:rerun-if-changed={PRESETS_DIR}");
     println!("cargo:rerun-if-changed={STAND_INS_DIR}");
+    println!("cargo:rerun-if-changed={WORDS_DIR}");
     write_embedded(PRESETS_DIR, "lua", "include_str", "factory_presets.rs");
     write_embedded(STAND_INS_DIR, "wav", "include_bytes", "stand_ins.rs");
+    write_embedded(WORDS_DIR, "lua", "include_str", "factory_words.rs");
 }
 
 /// Writes `$OUT_DIR/<out>`: a slice of the stem and `<include>!` of every
@@ -39,11 +45,11 @@ fn main() {
 fn write_embedded(dir: &str, extension: &str, include: &str, out_file: &str) {
     let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let dir = Path::new(&root).join(dir);
-    // The instrument editor needs factory presets: a build from a source
-    // tree missing the folder, or with it empty, fails here rather than
-    // embed none.
+    // The instrument editor needs these files: a build from a source tree
+    // missing the folder, or with it empty, fails here rather than embed
+    // none.
     let entries = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("the factory presets' {}: {e}", dir.display()));
+        .unwrap_or_else(|e| panic!("the instrument editor's {}: {e}", dir.display()));
     let mut files: Vec<(String, String)> = entries
         .map(|e| {
             e.unwrap_or_else(|e| panic!("listing {}: {e}", dir.display()))
@@ -63,7 +69,7 @@ fn write_embedded(dir: &str, extension: &str, include: &str, out_file: &str) {
         .collect();
     assert!(
         !files.is_empty(),
-        "the factory presets' {} holds no .{extension} file",
+        "the instrument editor's {} holds no .{extension} file",
         dir.display()
     );
     files.sort();

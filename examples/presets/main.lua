@@ -1,20 +1,25 @@
--- Presets example: every factory preset, by its file name. The files in
+-- Presets example: every factory preset and factory word, by its file name,
+-- on a page each. The files in
 -- instruments/ are the engine's factory presets, their only copy: the
 -- instrument editor's factory preset picker lists them, and its New copies
--- one into your project as `<name>_1`.
+-- one into your project as `<name>_1`. The files in words/ are the engine's
+-- factory words, for `synth.SPEECH`: the editor's WORDS list copies them.
 --
 -- Open them with `nekomata tools examples/presets`; a saved edit plays here
 -- at the next live reload.
 --
---   UP / DOWN    : pick a preset
+--   LEFT / RIGHT : the presets' page or the words'
+--   UP / DOWN    : pick a preset or a word
 --   BTN1 (J / A) : play it at its own pitch
 --   BTN2 (K / B) : stop every sound and the demo
 --   BTN3 (L / Y) : stop what plays, then play the next genre demo
---                  (songs/); after the last, stop
+--                  (songs/); after the last, stop. On the words' page, say
+--                  a phrase
+--   BTN4 (; / X) : on the words' page, change voice
 
 -- Every file in instruments/, in the picker's order: by category, then by
--- name. A new preset file goes here too. Global, like `Demos`, `Play`,
--- `PlayDemo` and `StopAll` below, so the engine's tests can check the list against the
+-- name. A new preset file goes here too. Global, like the other names in
+-- capitals below, so the engine's tests can check the list against the
 -- factory presets and play each one.
 Presets = {
   "drums_analog_hat",
@@ -178,6 +183,108 @@ function Play(i)
   return synth.sfx(instruments[i])
 end
 
+-- Every word in words/, each a file per voice: `ready_m` and `ready_f`.
+Words = {
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ready",
+  "set",
+  "go",
+  "start",
+  "pause",
+  "continue",
+  "game_over",
+  "time_up",
+  "you_win",
+  "you_lose",
+  "level",
+  "score",
+  "bonus",
+  "high_score",
+  "perfect",
+  "warning",
+  "danger",
+  "fire",
+  "jump",
+  "extra_life",
+  "player",
+  "power",
+  "up",
+  "down",
+  "speed",
+  "damage",
+  "hurry",
+  "laser",
+  "shotgun",
+  "missile",
+  "save",
+  "all",
+  "your",
+  "base",
+  "are",
+  "belong",
+  "to",
+  "us",
+}
+
+-- What BTN3 says on the words' page.
+Phrase = { "all", "your", "base", "are", "belong", "to", "us" }
+
+-- An instrument that speaks `words` in `voice`, "m" or "f": one speech part
+-- listing them all. At 100 Hz with morph at 1 a word plays as recorded.
+local function speaker(words, voice)
+  local files = {}
+  for i, word in ipairs(words) do
+    files[i] = require("words." .. word .. "_" .. voice)
+  end
+  return { model = synth.SPEECH, freq = 100, morph = 1, words = files }
+end
+
+local speakers = { m = {}, f = {} }
+local phrase_speakers = {}
+for voice, by_word in pairs(speakers) do
+  for i, word in ipairs(Words) do
+    by_word[i] = speaker({ word }, voice)
+  end
+  phrase_speakers[voice] = speaker(Phrase, voice)
+end
+
+-- Says word `i` in `voice` and returns its voice id.
+function Say(i, voice)
+  return synth.sfx(speakers[voice][i])
+end
+
+-- Says word `i` of the phrase. The part lists every word of it, and
+-- `harmonics` picks one: they share 0 to 1 equally.
+local function say_phrase_word(i)
+  local talk = phrase_speakers[State.voice]
+  talk.harmonics = (i - 0.5) / #Phrase
+  State.phrase = i
+  State.phrase_id = synth.sfx(talk)
+end
+
+-- Starts the phrase; `_update` says each next word once the last one ends.
+function SayPhrase()
+  say_phrase_word(1)
+end
+
+local function update_phrase()
+  if not State.phrase or synth.is_playing(State.phrase_id) then return end
+  if State.phrase < #Phrase then
+    say_phrase_word(State.phrase + 1)
+  else
+    State.phrase = nil
+  end
+end
+
 -- One short demo per genre in songs/, made only of factory presets.
 Demos = {
   { name = "rock", song = require("songs.rock") },
@@ -221,6 +328,7 @@ function StopAll()
   stop_demo()
   synth.stop_all()
   State.demo = #Demos + 1
+  State.phrase = nil
 end
 
 -- How many preset rows fit on the screen.
@@ -230,23 +338,48 @@ end
 
 function _config()
   return {
-    name = "Presets -- the factory presets",
-    touch_buttons = { input.UP, input.DOWN, input.BTN1, input.BTN2, input.BTN3 },
+    name = "Presets -- the factory presets and words",
+    touch_buttons = {
+      input.LEFT,
+      input.RIGHT,
+      input.UP,
+      input.DOWN,
+      input.BTN1,
+      input.BTN2,
+      input.BTN3,
+      input.BTN4,
+    },
   }
 end
 
 function _init()
-  -- at: the picked preset; scroll: the rows above the screen; demo: the
-  -- demo last started (past the last: none); playing: its song handle.
-  State = { at = 1, scroll = 0, demo = #Demos + 1, playing = nil }
+  -- page: "presets" or "words"; lists: each page's picked row (at) and the
+  -- rows above the screen (scroll); demo: the demo last started (past the
+  -- last: none); playing: its song handle; voice: who says the words;
+  -- phrase: the word of the phrase being said, if any; phrase_id: its voice.
+  State = {
+    page = "presets",
+    lists = { presets = { at = 1, scroll = 0 }, words = { at = 1, scroll = 0 } },
+    demo = #Demos + 1,
+    playing = nil,
+    voice = "m",
+    phrase = nil,
+    phrase_id = nil,
+  }
 end
 
-function _update()
-  local n = #Presets
-  if input.pressed(input.DOWN) then State.at = State.at % n + 1 end
-  if input.pressed(input.UP) then State.at = (State.at - 2) % n + 1 end
-  if input.pressed(input.BTN1) then Play(State.at) end
-  if input.pressed(input.BTN2) then StopAll() end
+-- Moves the picked row of `list`, `n` rows long, and keeps it on screen.
+local function update_list(list, n)
+  if input.pressed(input.DOWN) then list.at = list.at % n + 1 end
+  if input.pressed(input.UP) then list.at = (list.at - 2) % n + 1 end
+  local rows = visible_rows()
+  if list.at <= list.scroll then list.scroll = list.at - 1 end
+  if list.at > list.scroll + rows then list.scroll = list.at - rows end
+end
+
+local function update_presets()
+  update_list(State.lists.presets, #Presets)
+  if input.pressed(input.BTN1) then Play(State.lists.presets.at) end
   if input.pressed(input.BTN3) then
     -- The next demo, or silence after the last.
     State.demo = State.demo % (#Demos + 1) + 1
@@ -256,11 +389,32 @@ function _update()
       stop_demo()
     end
   end
+end
 
-  -- Keep the picked row on screen.
-  local rows = visible_rows()
-  if State.at <= State.scroll then State.scroll = State.at - 1 end
-  if State.at > State.scroll + rows then State.scroll = State.at - rows end
+local function update_words()
+  update_list(State.lists.words, #Words)
+  if input.pressed(input.BTN4) then State.voice = State.voice == "m" and "f" or "m" end
+  if input.pressed(input.BTN1) then
+    StopAll()
+    Say(State.lists.words.at, State.voice)
+  end
+  if input.pressed(input.BTN3) then
+    StopAll()
+    SayPhrase()
+  end
+end
+
+function _update()
+  if input.pressed(input.LEFT) or input.pressed(input.RIGHT) then
+    State.page = State.page == "presets" and "words" or "presets"
+  end
+  if input.pressed(input.BTN2) then StopAll() end
+  if State.page == "presets" then
+    update_presets()
+  else
+    update_words()
+  end
+  update_phrase()
 end
 
 -- The demo line at `y`: which demo plays, and how far through it is.
@@ -283,21 +437,42 @@ local function draw_demo(y)
   if step % 4 == 0 then gfx.rect_fill(head - 2, y - 1, 3, 8, gfx.COLOR_YELLOW) end
 end
 
-function _draw()
-  gfx.clear(gfx.COLOR_DARK_BLUE)
-  gfx.text("factory presets: instruments/<name>.lua", 8, 6, gfx.COLOR_WHITE)
+-- The rows of `list` on screen: `names`, each followed by `ending`.
+local function draw_list(list, names, ending)
   for row = 1, visible_rows() do
-    local i = State.scroll + row
-    local name = Presets[i]
+    local i = list.scroll + row
+    local name = names[i]
     if not name then break end
     local y = TOP + (row - 1) * ROW_H
     local color = gfx.COLOR_LIGHT_GRAY
-    if i == State.at then
+    if i == list.at then
       gfx.rect_fill(4, y - 1, neko.GAME_W - 8, ROW_H, gfx.COLOR_DARK_PURPLE)
       color = gfx.COLOR_YELLOW
     end
-    gfx.text(name .. ".lua", 8, y, color)
+    gfx.text(name .. ending, 8, y, color)
   end
-  draw_demo(neko.GAME_H - 27)
-  gfx.text("UP/DOWN pick  BTN1 play  BTN2 stop  BTN3 demo", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
+end
+
+-- The phrase at `y`, up to the word being said.
+local function draw_phrase(y)
+  local said = table.concat(Phrase, " ", 1, State.phrase or 0)
+  gfx.text(State.phrase and said or "phrase: none", 8, y,
+    State.phrase and gfx.COLOR_GREEN or gfx.COLOR_DARK_GRAY)
+end
+
+function _draw()
+  gfx.clear(gfx.COLOR_DARK_BLUE)
+  local line, help = neko.GAME_H - 27, nil
+  if State.page == "presets" then
+    gfx.text("factory presets: instruments/<name>.lua", 8, 6, gfx.COLOR_WHITE)
+    draw_list(State.lists.presets, Presets, ".lua")
+    draw_demo(line)
+    help = "LEFT/RIGHT words  BTN1 play  BTN2 stop  BTN3 demo"
+  else
+    gfx.text("factory words: words/<word>_<voice>.lua", 8, 6, gfx.COLOR_WHITE)
+    draw_list(State.lists.words, Words, "_" .. State.voice .. ".lua")
+    draw_phrase(line)
+    help = "LEFT/RIGHT presets  BTN1 say  BTN3 phrase  BTN4 voice"
+  end
+  gfx.text(help, 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

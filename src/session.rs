@@ -1560,10 +1560,13 @@ impl Session {
             PauseAction::ResetGame => {
                 self.reset_game();
             }
-            PauseAction::ClearSave => match crate::save::clear_save(&self.game.link().game_id) {
-                Ok(()) => crate::msg::info!("save data cleared"),
-                Err(e) => crate::msg::err!("save clear failed: {e}"),
-            },
+            PauseAction::ClearSave => {
+                // The fresh run isn't paused behind the menu, as in
+                // `reset_game`.
+                if self.game.clear_save() {
+                    self.pause.close();
+                }
+            }
             PauseAction::SetKeymap(km) => {
                 self.bindings.set_keymap(km);
                 if let Err(e) =

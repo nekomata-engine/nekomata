@@ -14,6 +14,8 @@ use sola_raylib::prelude::*;
 
 pub(super) const CONFIRM_COUNT: usize = 2;
 
+const PROMPT: &str = "Wipe save data and restart the game?";
+
 impl PauseMenu {
     pub(super) fn handle_confirm_clear(&mut self, inputs: MenuInputs) -> Option<PauseAction> {
         if inputs.btn2 {
@@ -43,12 +45,11 @@ impl PauseMenu {
         let size = crate::font::MONOGRAM_SIZE as f32;
         let item_x = item_x_for(res);
 
-        let prompt = "Wipe all save data for this game?";
-        let prompt_m = font.measure_text(prompt, size, 0.0);
+        let prompt_m = font.measure_text(PROMPT, size, 0.0);
         let prompt_x = ((res.w - prompt_m.x) * 0.5).round();
         d.draw_text_ex(
             font,
-            prompt,
+            PROMPT,
             Vector2::new(prompt_x, BODY_Y),
             size,
             0.0,
@@ -70,5 +71,21 @@ impl PauseMenu {
                 draw_indicator(d, self.time, item_x, y + size * 0.5);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_says_the_game_restarts_and_fits_the_default_resolution() {
+        assert!(PROMPT.contains("restart the game"), "{PROMPT}");
+        let font = crate::font::bundled_for_measuring();
+        let width = font
+            .measure_text(PROMPT, crate::font::MONOGRAM_SIZE as f32, 0.0)
+            .x;
+        let room = crate::config::Resolution::DEFAULT.w;
+        assert!(width <= room, "{width} px in {room}");
     }
 }

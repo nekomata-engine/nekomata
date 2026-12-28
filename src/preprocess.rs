@@ -218,6 +218,18 @@ pub fn code_tokens(src: &[u8]) -> Vec<CodeToken> {
     out
 }
 
+/// Whether the name `token` of Lua file `src` is a field or a method
+/// (`t.name`, `t:name`), spaces around the `.` or `:` or not, rather than a
+/// variable.
+#[cfg(desktop)]
+pub fn is_field_name(src: &[u8], token: &CodeToken) -> bool {
+    match src[..token.start].trim_ascii_end() {
+        [.., b':', b':'] | [.., b'.', b'.'] => false,
+        [.., b':' | b'.'] => true,
+        _ => false,
+    }
+}
+
 /// A piece of Lua code found by [`scan_code`].
 enum Token<'a> {
     Name(&'a [u8]),

@@ -261,7 +261,11 @@ mod tests {
     #[test]
     fn an_exported_bundle_carries_the_file_and_a_bundled_game_reads_it() {
         let dir = project(Some(SLOW_ECHO));
-        let bundle = Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+        let bundle = Bundle::from_project(
+            &dir.path().join("main.lua"),
+            &mut crate::left_out::LeftOut::default(),
+        )
+        .unwrap();
         assert_eq!(bundle.get(FILE), Some(SLOW_ECHO.as_bytes()));
 
         let mut bytes = Vec::new();

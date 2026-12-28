@@ -109,7 +109,8 @@ export const canPin = (version) => /^\d+\.\d+\.\d+$/.test(version) && parseInt(v
 const BUNDLED = /\.lua$|^(sprites|palette|font)\.png$|^sfx\/[^/]+\.wav$|^images\/[^/]+\.png$|^shaders\/[^/]+\.(fs|vs)$|^music\/[^/]+\.(ogg|mp3|wav|flac)$|^data\//i;
 
 /** The size of what a bundle takes from a game's folder. Counted from the
-    files, because exporting a game runs its Lua. */
+    files, because exporting a game runs its Lua, so the files its
+    `export_exclude` setting leaves out count too. */
 function bundledBytes(project) {
   return walk(project)
     .filter((f) => BUNDLED.test(f))

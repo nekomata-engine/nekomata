@@ -1567,6 +1567,7 @@ function neko.debug.get(key) end
 ---@field android_version_code? integer  Android only: the APK's version code, a whole number from 1 to 2100000000 that must go up with every release so Android installs it as an update (default 1)
 ---@field android_version_name? string  Android only: the version players see, e.g. "1.2.0" (default "1.0")
 ---@field lua_vm? "lua55"|"luajit"  the Lua VM the game runs on. "lua55" (default) = Lua 5.5 everywhere; "luajit" = LuaJIT on Linux x64 and Windows x64 (`nekomata run`/`dev` hand the game to the `nekomata-jit` next to them), Lua 5.5 everywhere else, so the game must run on both
+---@field export_exclude? string[]  files and folders `nekomata export` leaves out of the game, e.g. `{ "tests", "tests.lua" }`: paths from the project's folder with `/` separators, a folder with everything under it. No wildcards. Development still sees them (default: nothing left out)
 ---@field orientation? "landscape"|"portrait"|"sensor"  Android only: which way the screen faces. "landscape" (default) = either landscape direction, "portrait" = upright portrait, "sensor" = whichever way the phone is held. The app always runs full-screen, with the status and navigation bars hidden
 
 ---Optional. Returns engine config read once before the window opens.

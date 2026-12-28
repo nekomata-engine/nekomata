@@ -715,6 +715,9 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
         // The session's Lua VM, not what `_config` names: a changed
         // `lua_vm` has its own notice ([`lua_vm_change_notice`]).
         lua_vm: _,
+        // Only `nekomata export` uses it, and it reads `_config` itself.
+        #[cfg(desktop)]
+            export_exclude: _,
     } = started;
     [
         ("name", *name != fresh.name),
@@ -2208,7 +2211,11 @@ mod tests {
             use crate::spaces::test_support::{CAVE, cave, heard, project, test_mixer};
             let _guard = lock_engine_for_test();
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let bundle = crate::bundle::Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+            let bundle = crate::bundle::Bundle::from_project(
+                &dir.path().join("main.lua"),
+                &mut crate::left_out::LeftOut::default(),
+            )
+            .unwrap();
             let mut bytes = Vec::new();
             bundle.serialize(&mut bytes).unwrap();
             let shipped =

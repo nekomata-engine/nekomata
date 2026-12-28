@@ -1,0 +1,8 @@
+{
+  "title": "Achievements",
+  "author": "Nekomata",
+  "license": "MIT",
+  "description": "Keeps your game's achievements: unlocks each one once, counts towards a goal, queues the new ones for your pop-ups, and can tell a shop.",
+  "tags": ["achievements", "save"],
+  "files": ["achievements.lua"]
+}

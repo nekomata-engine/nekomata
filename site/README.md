@@ -138,12 +138,13 @@ broken, fix it for the site in `build.mjs` or add it to `SKIP` in
 A PR that touches the site has to pass these tests to be merged, and the site
 is only published when they pass.
 
-## Tests of the leaderboard library
+## Tests of the libraries
 
-`npm test` also tests `community/libraries/leaderboard/`, with `nekomata check`
-on the latest release. The tests are Lua, in `test/leaderboard/`, and answer the
-library in the server's place. `test/leaderboard-demo/` plays its demo by pressing
-the buttons.
+`npm test` also tests the leaderboard and achievements libraries of
+`community/libraries/`, with `nekomata check` on the latest release. The tests are
+Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server and for a
+shop. `test/<library>-demo/` plays the library's demo by pressing the buttons.
+`test/library.mjs` runs both, for a new library too.
 
 ## Publishing
 

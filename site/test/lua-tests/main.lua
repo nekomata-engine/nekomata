@@ -1,10 +1,8 @@
--- Runs the tests of the leaderboard library, and prints how each one went for
--- test/leaderboard.test.mjs.
-
-local FILES = { "tests.sending", "tests.player", "tests.list", "tests.saving", "tests.picker" }
+-- Runs the tests of a community library, and prints how each one went for
+-- test/library.mjs, which puts this file beside them and writes test_files.lua.
 
 function _init()
-  for _, file in ipairs(FILES) do
+  for _, file in ipairs(require("test_files")) do
     local tests = require(file)
     local names = {}
     for name in pairs(tests) do table.insert(names, name) end

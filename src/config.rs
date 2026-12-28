@@ -308,9 +308,9 @@ impl Config {
 
     /// Reads the project's config off-thread of any running session,
     /// for export-time consumers (`game_id::resolve_for_export`,
-    /// `icon::resolve_icns_for_export`, the export gate and template
-    /// choice). Runs `main.lua` in a quiet throwaway VM
-    /// ([`throwaway_vm`]) and pulls the `_config()` table. Any failure
+    /// `icon::resolve_icns_for_export`, the export gate, template choice
+    /// and [`crate::left_out::LeftOut`]). Runs `main.lua` in a quiet
+    /// throwaway VM ([`throwaway_vm`]) and pulls the `_config()` table. Any failure
     /// (script load error, `_config()` raising, etc.) returns defaults so
     /// the export keeps moving rather than aborting over a broken project
     /// file; `lua_vm` then reads `lua55`, as [`declared_lua_vm`] decides.

@@ -50,8 +50,8 @@ runs on `lua55`, which only gives up speed.
   rejects: `LL`/`ULL`/`i` number suffixes, `0b` literals, and non-ASCII
   identifiers. The same check runs wherever a `luajit` game runs on 5.5
   and flags what 5.5 accepts but LuaJIT rejects: `//`, the bitwise
-  operators and `<const>`/`<close>`. Export (on the 5.5 binary) compiles every `.lua` file on
-  Lua 5.5 and refuses to export a `luajit` game that fails. That gate
+  operators and `<const>`/`<close>`. Export (on the 5.5 binary) compiles every `.lua` file it
+  ships (not those `_config().export_exclude` leaves out) on Lua 5.5 and refuses to export a `luajit` game that fails. That gate
   catches the two cases a lexer can't: assigning to a `for` loop
   variable, and a label repeated in a nested block.
 - **A UTF-8 BOM and a `#` first line are stripped** before loading, on

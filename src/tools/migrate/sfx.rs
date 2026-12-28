@@ -214,7 +214,7 @@ fn is_sfx_table(text: &str, tokens: &[CodeToken], i: usize) -> bool {
         (Some(("=", _)), _) => true,
         _ => false,
     };
-    !is_field_name(text.as_bytes(), &t) && !set
+    !is_field_name(text.as_bytes(), t.start) && !set
 }
 
 /// The index of the member token when the `sfx` table at token `i` (see

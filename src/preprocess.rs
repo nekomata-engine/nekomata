@@ -141,13 +141,7 @@ pub fn namespace_lines(src: &[u8], namespace: &str) -> Vec<usize> {
             // A name token is a slice of `s`: where it sits there.
             let at = name.as_ptr() as usize - s.as_ptr() as usize;
             let after = &s[at + name.len()..];
-            let a_field = match at.checked_sub(1).map(|i| s[i]) {
-                Some(b':') => true,
-                // `..namespace.x` concatenates it; `t.namespace` is a field.
-                Some(b'.') => at < 2 || s[at - 2] != b'.',
-                _ => false,
-            };
-            if !a_field
+            if !is_field_name(s, at)
                 && after.first() == Some(&b'.')
                 && after.get(1).is_some_and(|&c| is_ident_start(c))
             {
@@ -218,12 +212,12 @@ pub fn code_tokens(src: &[u8]) -> Vec<CodeToken> {
     out
 }
 
-/// Whether the name `token` of Lua file `src` is a field or a method
+/// Whether the name at byte `at` of Lua file `src` is a field or a method
 /// (`t.name`, `t:name`), spaces around the `.` or `:` or not, rather than a
-/// variable.
+/// variable: `..name` concatenates it, and `::label:: name` follows a label.
 #[cfg(desktop)]
-pub fn is_field_name(src: &[u8], token: &CodeToken) -> bool {
-    match src[..token.start].trim_ascii_end() {
+pub fn is_field_name(src: &[u8], at: usize) -> bool {
+    match src[..at].trim_ascii_end() {
         [.., b':', b':'] | [.., b'.', b'.'] => false,
         [.., b':' | b'.'] => true,
         _ => false,

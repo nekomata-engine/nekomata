@@ -1113,8 +1113,8 @@ time (`attempt to assign to const variable 'i'`): copy the value into a local
 instead, `local j = i`. LuaJIT also allows a label repeated in a nested block
 (`::skip::` inside a block that already sees a `::skip::`), which 5.5 rejects.
 Either would run on your machine and fail on web, so `nekomata export` compiles
-every `.lua` file of a `luajit` game on Lua 5.5 first and refuses to export if
-one fails, naming the file and line. Export with `nekomata`, not
+every `.lua` file a `luajit` game ships on Lua 5.5 first and refuses to export
+if one fails, naming the file and line. Export with `nekomata`, not
 `nekomata-jit`, which can't run that check. For each target where the game runs
 on Lua 5.5 (web, macOS, Linux ARM64, Android), export prints a one-line note
 saying so.
@@ -5494,8 +5494,10 @@ end
   still see every file.
 - An export warns about an entry that matches nothing, and about a file it ships
   that has a `require("tests.helpers")` of a module left out, since that call
-  would fail in the exported game. It doesn't see a name built at runtime. An
-  entry that isn't such a path (absolute, or with `..`) is reported and skipped.
+  would fail in the exported game. It can't see a name built at runtime, and
+  says nothing of `pcall(require, "tests.helpers")`, which copes with a missing
+  module. An entry that isn't such a path (absolute, or with `..`) is reported
+  and skipped.
 
 ### Cross-Platform Templates
 

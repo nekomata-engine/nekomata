@@ -2,7 +2,7 @@
 //! `nekomata export` warns about it.
 
 use crate::bundle::Bundle;
-use crate::preprocess::{CodeToken, CodeTokenKind, code_tokens, is_field_name};
+use crate::preprocess::{CodeTokenKind, code_tokens, is_field_name};
 use std::path::Path;
 
 /// The files `_config().export_exclude` leaves out while
@@ -117,35 +117,213 @@ impl LeftOut {
     }
 }
 
-/// The modules Lua file `src` requires by a quoted name, `require "a"` or
-/// `require("a")`, each with its line (from 1). A name built at runtime, in
-/// a comment or in a long string doesn't count, nor does
+/// The modules Lua file `src` requires by a literal name (`require "a"`,
+/// `require("a")`, `require [[a]]`), each with its line (from 1). A name
+/// built at runtime or a call in a comment doesn't count, nor does
 /// `pcall(require, "a")`, which copes with a missing module.
 fn literal_requires(src: &[u8]) -> Vec<(usize, String)> {
-    let tokens = code_tokens(src);
-    let text = |t: &CodeToken| &src[t.start..t.end];
-    let punct = |t: Option<&CodeToken>, wanted: &[u8]| {
-        t.is_some_and(|t| t.kind == CodeTokenKind::Punct && wanted.contains(&src[t.start]))
+    code_tokens(src)
+        .iter()
+        .filter(|t| {
+            t.kind == CodeTokenKind::Name
+                && &src[t.start..t.end] == b"require"
+                && !is_field_name(src, t.start)
+        })
+        .filter_map(|t| Some((t.line, literal_argument(&src[t.end..])?)))
+        .collect()
+}
+
+/// The literal string a call is given, where `src` is what follows the
+/// function's name: the string alone, or the first argument in parentheses.
+fn literal_argument(src: &[u8]) -> Option<String> {
+    let src = src.trim_ascii_start();
+    let (in_parens, src) = match src.strip_prefix(b"(") {
+        Some(inside) => (true, inside.trim_ascii_start()),
+        None => (false, src),
     };
-    let mut out = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        if token.kind != CodeTokenKind::Name
-            || text(token) != b"require"
-            || is_field_name(src, token)
-        {
-            continue;
+    let (open, close): (&[u8], &[u8]) = match src {
+        [b'"', ..] => (b"\"", b"\""),
+        [b'\'', ..] => (b"'", b"'"),
+        [b'[', b'[', ..] => (b"[[", b"]]"),
+        _ => return None,
+    };
+    let text = &src[open.len()..];
+    let end = text.windows(close.len()).position(|w| w == close)?;
+    // `require("a" .. b)` goes on after the string.
+    let after = text[end + close.len()..].trim_ascii_start();
+    let whole = !in_parens || matches!(after, [b')' | b',', ..]);
+    whole.then(|| String::from_utf8_lossy(&text[..end]).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    /// Writes a project holding `files` (name and contents), and bundles it from `script` with
+    /// `exclude` left out. Returns the names in the bundle, sorted, and
+    /// the warnings.
+    fn bundle_without(
+        files: &[(&str, &str)],
+        script: &str,
+        exclude: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let dir = TempDir::new().unwrap();
+        for (name, contents) in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
         }
-        let in_parens = punct(tokens.get(i + 1), b"(");
-        let at = i + 1 + usize::from(in_parens);
-        let Some(name) = tokens.get(at).filter(|t| t.kind == CodeTokenKind::String) else {
-            continue;
-        };
-        // `require("a" .. b)` goes on after the string.
-        if in_parens && !punct(tokens.get(at + 1), b"),") {
-            continue;
-        }
-        let quoted = String::from_utf8_lossy(text(name));
-        out.push((token.line, quoted.trim_matches(['"', '\'']).to_string()));
+        let exclude: Vec<String> = exclude.iter().map(|e| e.to_string()).collect();
+        let script = dir.path().join(script);
+        let mut left_out = LeftOut::new(&exclude, &script);
+        let bundle = Bundle::from_project(&script, &mut left_out).unwrap();
+        let mut names: Vec<String> = bundle.names().map(String::from).collect();
+        names.sort();
+        (names, left_out.warnings(&bundle))
     }
-    out
+
+    #[test]
+    fn an_excluded_file_or_folder_stays_out_of_the_bundle() {
+        let files = [
+            ("main.lua", ""),
+            ("tests/a.lua", ""),
+            ("tests/deep/b.lua", ""),
+            ("tests.lua", ""),
+            ("tests_old/c.lua", ""),
+            ("world/tests/d.lua", ""),
+        ];
+        let (names, warnings) = bundle_without(&files, "main.lua", &["tests"]);
+        assert_eq!(
+            names,
+            [
+                "main.lua",
+                "tests.lua",
+                "tests_old/c.lua",
+                "world/tests/d.lua"
+            ]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (names, _) = bundle_without(&files, "main.lua", &["tests.lua", "tests/deep"]);
+        assert_eq!(
+            names,
+            [
+                "main.lua",
+                "tests/a.lua",
+                "tests_old/c.lua",
+                "world/tests/d.lua"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_kind_of_asset_can_be_excluded() {
+        let assets = [
+            "sprites.png",
+            "palette.png",
+            "font.png",
+            "sfx/a.wav",
+            "images/a.png",
+            "shaders/a.fs",
+            "music/a.ogg",
+            "data/levels/a.json",
+        ];
+        let mut files = vec![("main.lua", "")];
+        files.extend(assets.map(|a| (a, "")));
+        for asset in assets {
+            let (names, warnings) = bundle_without(&files, "main.lua", &[asset]);
+            assert_eq!(names.len(), assets.len(), "{asset}: {names:?}");
+            assert!(!names.iter().any(|n| n == asset), "{asset}: {names:?}");
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn an_excluded_path_that_matches_nothing_in_the_bundle_is_warned_about() {
+        let (names, warnings) = bundle_without(
+            &[
+                ("main.lua", ""),
+                ("notes.txt", "never bundled"),
+                ("tests/a.lua", ""),
+            ],
+            "main.lua",
+            &["test", "notes.txt", "tests", "tests/a.lua"],
+        );
+        assert_eq!(names, ["main.lua"]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("\"test\""), "{warnings:?}");
+        assert!(warnings[1].contains("\"notes.txt\""), "{warnings:?}");
+    }
+
+    #[test]
+    fn the_main_script_cannot_be_excluded() {
+        let files = [("game.lua", ""), ("tests.lua", "")];
+        let (names, warnings) = bundle_without(&files, "game.lua", &["game.lua", "tests.lua"]);
+        assert_eq!(names, ["main.lua"]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("main script, game.lua"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_literal_require_of_an_excluded_module_is_warned_about() {
+        let (_, warnings) = bundle_without(
+            &[
+                (
+                    "game.lua",
+                    "local a = 1\n\
+                     if DEV then require(\"tests.a\") end\n\
+                     require 'tests'\n",
+                ),
+                (
+                    "world/map.lua",
+                    "print('x'..require(\"tests.a\", 1))\nrequire [[tests]]\nrequire([[tests.a]])",
+                ),
+                ("tests/a.lua", "require('tests')"),
+                ("tests/init.lua", ""),
+            ],
+            "game.lua",
+            &["tests"],
+        );
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        for (warning, (place, module)) in warnings.iter().zip([
+            ("game.lua:2:", "\"tests.a\""),
+            ("game.lua:3:", "\"tests\""),
+            ("world/map.lua:1:", "\"tests.a\""),
+            ("world/map.lua:2:", "\"tests\""),
+            ("world/map.lua:3:", "\"tests.a\""),
+        ]) {
+            assert!(warning.starts_with(place), "{warning}");
+            assert!(warning.contains(module), "{warning}");
+        }
+    }
+
+    #[test]
+    fn a_require_that_is_no_literal_call_of_an_excluded_module_gives_no_warning() {
+        let main = "-- require('tests.a')\n\
+                    local s = \"require('tests.a')\"\n\
+                    require('tests.' .. name)\n\
+                    require('tests.a' .. name)\n\
+                    require([[tests.a]] .. name)\n\
+                    pcall(require, 'tests.a')\n\
+                    loader.require('tests.a')\n\
+                    loader:require('tests.a')\n\
+                    require('kept')\n\
+                    require('missing')\n";
+        let (_, warnings) = bundle_without(
+            &[
+                ("main.lua", main),
+                ("kept.lua", ""),
+                ("kept/init.lua", ""),
+                ("tests/a.lua", ""),
+            ],
+            "main.lua",
+            &["tests", "kept/init.lua"],
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }

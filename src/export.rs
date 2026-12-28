@@ -57,7 +57,8 @@ pub struct AndroidKeystore<'a> {
 }
 
 /// Top-level entry from `Command::Export`. Validates flag combinations,
-/// reads `_config()`, builds the bundle, then dispatches to the target-specific path.
+/// reads `_config()`, builds the bundle, then dispatches to the
+/// target-specific path.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     path_arg: &str,
@@ -100,7 +101,8 @@ pub fn run(
 
     let web_shell_override = resolve_web_shell_override(&script_path, web_shell)?;
     // Read `_config()` once for the whole export (game_id, icon, name,
-    // what stays out of the bundle, and any future bundle metadata all consume this struct).
+    // what stays out of the bundle, and any future bundle metadata all
+    // consume this struct).
     // Failures fall back to defaults so a broken project file
     // doesn't fail the export, unless the game names `lua_vm`: then the
     // Lua VM (template, gate) can't be known and the export stops.

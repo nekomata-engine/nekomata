@@ -1,10 +1,10 @@
 use super::{ON_TIME, StressTest, assert_just_below, limit_of, on_time_up_to};
 
 /// The labels one `_draw` of the running scene draws, without the three
-/// lines of the readout over them.
+/// lines of the readout and the two buttons over them.
 fn draw_labels(test: &mut StressTest) -> Vec<String> {
     let mut texts = test.draw();
-    texts.truncate(texts.len() - 3);
+    texts.truncate(texts.len() - 5);
     texts
 }
 

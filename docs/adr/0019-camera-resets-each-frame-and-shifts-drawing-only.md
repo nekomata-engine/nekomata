@@ -53,3 +53,7 @@ stacking another. No drawing function knows about the Camera.
   to the mouse position. The scrolling example shows how.
 - The stub-parity test also checks the `gfx` table as `_draw` sees it,
   because `gfx.camera` exists only there.
+- One drawing function does know about the Camera since ADR 0045:
+  `gfx.tri_batch` puts the offset in its own projection and takes this
+  translation out while it draws. A translation would be added before the
+  division by distance, and so shrink with distance.

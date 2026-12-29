@@ -155,8 +155,8 @@ impl Asset {
 }
 
 /// The kind of asset a string names when `before` are the tokens in front
-/// of it: the first argument of a call that takes one, or the value of a
-/// `sample` field.
+/// of it: the first argument of a call that takes one, the value of a
+/// `sample` field, or that of `image` in `gfx.tri_batch`'s options.
 fn asset_named_after(text: &str, before: &[Token]) -> Option<Asset> {
     // From the string back to the start. A string's own text is no code.
     let code = |i: usize| -> &str {
@@ -177,7 +177,11 @@ fn asset_named_after(text: &str, before: &[Token]) -> Option<Asset> {
         };
         let field = code(1) == "sample"
             && (code(2) == "." || (matches!(code(2), "{" | "," | ";") && in_a_table(text, before)));
-        return (field || quoted()).then_some(Asset::Sample);
+        if field || quoted() {
+            return Some(Asset::Sample);
+        }
+        let image = code(1) == "image" && matches!(code(2), "{" | "," | ";");
+        return (image && in_tri_batch_options(text, before)).then_some(Asset::Image);
     }
     // Lua takes a call with one string without the brackets.
     let i = usize::from(code(0) == "(");
@@ -195,16 +199,36 @@ fn asset_named_after(text: &str, before: &[Token]) -> Option<Asset> {
 
 /// Whether the innermost bracket still open after `before` is a table's.
 fn in_a_table(text: &str, before: &[Token]) -> bool {
+    open_bracket(text, before).is_some_and(|at| &text[before[at].range.clone()] == "{")
+}
+
+/// Whether `before` ends in a table written in a call of `gfx.tri_batch`.
+fn in_tri_batch_options(text: &str, before: &[Token]) -> bool {
+    let code = |at: Option<usize>| at.map_or("", |i| &text[before[i].range.clone()]);
+    let table = open_bracket(text, before);
+    let call = table.and_then(|table| open_bracket(text, &before[..table]));
+    let back = |n: usize| code(call.and_then(|call| call.checked_sub(n)));
+    code(table) == "{"
+        && code(call) == "("
+        && (back(1), back(2), back(3)) == ("tri_batch", ".", "gfx")
+        && !matches!(back(4), "." | ":")
+}
+
+/// The innermost bracket still open after `before`: its place in there.
+fn open_bracket(text: &str, before: &[Token]) -> Option<usize> {
     let mut closed = 0;
-    for token in before.iter().rev().filter(|t| t.kind == Kind::Symbol) {
+    for (at, token) in before.iter().enumerate().rev() {
+        if token.kind != Kind::Symbol {
+            continue;
+        }
         match &text[token.range.clone()] {
             ")" | "]" | "}" => closed += 1,
             "(" | "[" | "{" if closed > 0 => closed -= 1,
-            open @ ("(" | "[" | "{") => return open == "{",
+            "(" | "[" | "{" => return Some(at),
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// `name` as Lua writes it in a string that opens with `quote`. A long

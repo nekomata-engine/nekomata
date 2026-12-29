@@ -15,6 +15,7 @@ use crate::api::engine::{
     InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
     register_input_api, register_music_api, register_nekomata_measure_text, register_quit_api,
     register_save_api, register_song_api, register_sprite_batch_api, register_synth_api,
+    register_tri_batch_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
 use crate::assets::{
@@ -841,6 +842,7 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     link.net.declare_access(config.network);
     crate::net::register_api(lua, &link.net).map_err(ctx("net.* API"))?;
     register_sprite_batch_api(lua).map_err(ctx("gfx.spr_batch*"))?;
+    register_tri_batch_api(lua).map_err(ctx("gfx.tri_batch"))?;
 
     let neko: LuaTable = lua.globals().get("neko")?;
     neko.set("GAME_W", config.resolution.w)?;

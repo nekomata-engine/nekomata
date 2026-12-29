@@ -404,6 +404,7 @@ examples:
     just example hello_nekomata
     just example shapes
     just example demoscene
+    just example cube
     just example input
     just example input_test
     just example versus

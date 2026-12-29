@@ -31,6 +31,7 @@ export const EXAMPLE_GROUPS = [
       playdate: ["One-bit screen", "A Playdate-like screen made with a shader."],
       spinning_tri: ["Spinning triangle", "Rotating a triangle by moving its points."],
       px: ["Reading pixels", "Reading colors from the screen and the sprite sheet."],
+      cube: ["Cube", "A textured 3D cube, drawn with a triangle batch."],
       demoscene: ["Demoscene", "A wireframe cube with a starfield."],
       catmark: ["Catmark", "A benchmark: add cats until it slows down."],
     },

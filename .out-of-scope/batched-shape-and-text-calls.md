@@ -31,6 +31,10 @@ That gain doesn't justify thirteen more functions to document, type in
 each frame's entry tables also costs garbage, which would eat into the
 gain.
 
+`gfx.tri_batch` (ADR 0045) is not one of these calls: it isn't a faster
+`gfx.tri_fill`. It puts textures on triangles and lets near ones hide far
+ones, which no plain call does.
+
 Bring this back only with a profile in which the crossing for shape or
 text calls dominates a realistic game's frame.
 

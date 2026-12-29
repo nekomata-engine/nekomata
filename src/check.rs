@@ -673,6 +673,32 @@ mod tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
+    /// In `_draw` the drawing calls only have stand-ins, and a triangle
+    /// batch's still reads its table.
+    #[test]
+    fn a_bad_triangle_batch_in_draw_fails_the_check_at_its_line() {
+        let vfs = project("function _draw()\n  gfx.tri_batch({ 1, 2, 3 })\nend\n");
+        let error = script_error(check(&vfs, 1));
+        assert!(
+            error.contains("main.lua:2: gfx.tri_batch: triangles has 3 values"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_bad_fog_in_draw_fails_the_check_at_its_line() {
+        let vfs = project(
+            "function _draw()\n  gfx.tri_batch({}, { fog = { color = 1, from = 5 } })\nend\n",
+        );
+        let error = script_error(check(&vfs, 1));
+        assert!(
+            error.contains(
+                "main.lua:2: bad options.fog.to to 'gfx.tri_batch' (number expected, got nil)"
+            ),
+            "{error}"
+        );
+    }
+
     #[test]
     fn an_error_in_a_later_frame_fails_the_check() {
         let vfs = project(

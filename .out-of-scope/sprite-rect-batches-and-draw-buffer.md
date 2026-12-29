@@ -23,6 +23,11 @@ regressing the other.
   it. Without a measurement it can't clear the bar, and it adds a new
   kind of object to the API.
 
+`gfx.tri_batch` (ADR 0045) also takes a flat table, but it isn't a faster form
+of an existing call: textured triangles with depth can't be drawn without it.
+Its prototype measured an engine-owned buffer against plain tables, and tables
+were fast enough.
+
 Bring the rect batches back when a game asks for them. Bring the draw
 buffer back with a catmark run on Lua 5.5 that clears the 10% bar.
 

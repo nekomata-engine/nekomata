@@ -122,6 +122,10 @@ Nekomata is for rapid 2D pixel-art prototyping in Lua. It's a great fit if you w
 to quickly try out an idea, if you're new to game programming, if you've hit
 Pico-8's token limit, or if you want something simpler than Love2D.
 
+A 2D game can also draw simple 3D, with a
+[triangle batch](#3d-with-a-triangle-batch). There are no lights, model files or
+3D physics.
+
 It is **not** a fantasy console or a Love2D replacement. Games export to
 Android, but it isn't built for touch-first mobile games or VR, nor for
 medium-to-large polished games.
@@ -376,6 +380,7 @@ for completion inside the string:
 | Where | What is offered |
 |---|---|
 | the image name in `gfx.img`, `gfx.img_ex`, `gfx.img_sspr`, `gfx.img_sspr_ex`, `gfx.img_size` and `gfx.has_img` | the images in `images/` |
+| the `image` field in the options of `gfx.tri_batch` | the images in `images/` |
 | the track in `music.play`, `music.loop` and `music.play_ex` | the tracks in `music/` |
 | a `sample` field, as in `{ sample = "jump" }` | the sounds in `sfx/` |
 
@@ -653,6 +658,7 @@ gfx.spr(index, x, y, alpha?)
 gfx.spr_batch(index, positions) -- one sprite at many {x1, y1, x2, y2, ...}
 gfx.spr_ex(index, x, y, flip_x, flip_y, rotation, tint, alpha)
 gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alpha)
+gfx.tri_batch(triangles, options?) -- 3D triangles, {x, y, distance, u, v, (three times) color, ...}
 gfx.get_spr_px(index, x, y) -- read sprite-sheet pixel: r, g, b, palette_index
 gfx.sspr(sx, sy, sw, sh, dx, dy, alpha?)
 gfx.sspr_ex(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y, rotation, tint, alpha)
@@ -1158,11 +1164,13 @@ then `initial_fullscreen`.
 Draws to the screen. Positions are in game-space pixels (320×180). Colors are
 palette slot indices `1..16`; use the named constants.
 
-Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
-`0..1`); omit it or pass `1.0` for a fully opaque draw. This includes `text`,
-`spr`, and `sspr` as well as the shape primitives.
+Every `gfx` drawing call below, except `spr_batch` and `tri_batch`, takes an
+optional trailing `alpha` (opacity in `0..1`); omit it or pass `1.0` for a fully
+opaque draw. This includes `text`, `spr`, and `sspr` as well as the shape
+primitives. `tri_batch` takes its `alpha` in its options.
 
-- `gfx.clear(color)` — fill the screen, whatever the Camera.
+- `gfx.clear(color)` — fill the screen, whatever the Camera. It also empties the
+  depth of the [triangle batches](#3d-with-a-triangle-batch).
 - `gfx.camera(x?, y?)` — set the Camera for the rest of this `_draw`; see
   "Scrolling with the Camera" below.
 - `gfx.rect(x, y, w, h, color, alpha?)` — 1-pixel rectangle outline.
@@ -1267,6 +1275,10 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
   ```lua
   gfx.spr_batch_ex(SPARK, State.spark_pos, false, false, neko.elapsed, gfx.COLOR_YELLOW, 0.6)
   ```
+- `gfx.tri_batch(triangles, options?)` — a **triangle batch**: draws many
+  triangles in one call, flat or textured, each hiding what is farther away. It
+  is how a game draws 3D; see
+  [3D with a triangle batch](#3d-with-a-triangle-batch).
 - `gfx.get_spr_px(index, x, y)` returns `(r, g, b, palette_index)` for a pixel
   inside the `index` sprite cell on `sprites.png`. `index` is 1-based (same
   shape as `gfx.spr`); `(x, y)` is the offset inside the cell, with `(0, 0)` as
@@ -1615,6 +1627,172 @@ The engine intentionally doesn't ship these as every game has slightly different
 conventions (whether scale should be integer-only, whether rotation centers
 somewhere other than the middle, whether tinted draws also need alpha), and
 forcing one shape on everyone hurts more than it helps. Copy and adapt.
+
+#### 3D with a triangle batch
+
+`gfx.tri_batch(triangles, options?)` draws many triangles in one call, with or
+without a texture on them. The engine decides, pixel by pixel, which one is in
+front. Your Lua code does the 3D maths: it moves the points and works out where
+each one lands on screen.
+
+`triangles` is one flat table, with 16 numbers for each triangle:
+
+| Numbers | What they are |
+|---|---|
+| 1 to 5 | the first corner: `x, y, distance, u, v` |
+| 6 to 10 | the second corner |
+| 11 to 15 | the third corner |
+| 16 | a palette color |
+
+- `x, y` is where the corner lands on screen, in game-space pixels. It isn't
+  rounded, so slow movement stays smooth.
+- `distance` is how far the corner is from the viewer, in any unit you like. It
+  must be above 0. **Whatever is nearer than 1 is cut away**, so choose a unit
+  that keeps your scene farther than that.
+- `u, v` is the corner's place in the texture, in pixels from its top-left. Past
+  the edge the texture repeats, in every direction and as far as you like. A
+  flat triangle needs the two numbers too, but doesn't use them.
+- The color fills a flat triangle. On a textured one it is the tint:
+  `gfx.COLOR_TRUE_WHITE` leaves the texture as it is, and a darker color puts a
+  side in the shade.
+
+The corners can go in any order, and both sides of a triangle are drawn.
+
+`options` holds what the whole batch shares. Every field can be left out:
+
+| Field | What it does |
+|---|---|
+| `sheet = true` | takes the texture from `sprites.png` |
+| `image = "road"` | takes it from the image `images/road.png`. A missing image draws nothing |
+| `rect = { x = 16, y = 0, w = 16, h = 16 }` | uses only this rectangle of the picture as the texture, in whole pixels. See [Tiled floors](#tiled-floors) |
+| `alpha = 0.5` | makes the batch see-through, from `0` to `1`. See [Water and glass](#water-and-glass) |
+| `fog = { color = gfx.COLOR_BLUE, from = 10, to = 40 }` | fades into a color with distance. See [Fog](#fog) |
+
+One batch has one texture: `sheet` or `image`, not both. With neither, the
+triangles are flat.
+
+A road that runs into the distance is two triangles:
+
+```lua
+local FOCAL = 160 -- how much the view zooms in
+local triangles = {}
+
+-- Writes the point (x, y, z) as corner number `corner` of the batch.
+-- x goes right, y goes down, z goes away from the viewer.
+local function put(corner, x, y, z, u, v)
+  local at = (corner - 1) * 5 + math.floor((corner - 1) / 3)
+  triangles[at + 1] = neko.GAME_W / 2 + x * FOCAL / z -- twice as far, half as big
+  triangles[at + 2] = neko.GAME_H / 2 + y * FOCAL / z
+  triangles[at + 3] = z
+  triangles[at + 4], triangles[at + 5] = u, v
+end
+
+function _draw()
+  gfx.clear(gfx.COLOR_BLUE)
+  put(1, -2, 1, 1.5, 0, 0)
+  put(2, 2, 1, 1.5, 32, 0)
+  put(3, 2, 1, 40, 32, 300)
+  triangles[16] = gfx.COLOR_TRUE_WHITE
+  put(4, -2, 1, 1.5, 0, 0)
+  put(5, 2, 1, 40, 32, 300)
+  put(6, -2, 1, 40, 0, 300)
+  triangles[32] = gfx.COLOR_TRUE_WHITE
+  gfx.tri_batch(triangles, { image = "road" })
+end
+```
+
+[`examples/cube`](https://github.com/nekomata-engine/nekomata/tree/main/examples/cube)
+turns a textured cube.
+
+##### Tiled floors
+
+A texture repeats, so a floor of a thousand tiles is still two triangles. `rect`
+picks the tile, here the second cell of the sheet. `u, v` then count from the
+rectangle's top-left corner, and nothing outside it ever shows. With the `put` from
+above:
+
+```lua
+local TILE = { sheet = true, rect = { x = 16, y = 0, w = 16, h = 16 } }
+
+-- Every unit of the floor is one tile of 16 pixels.
+local function put_floor(corner, x, z)
+  put(corner, x, 1, z, x * 16, z * 16)
+end
+
+function _draw()
+  gfx.clear(gfx.COLOR_BLUE)
+  put_floor(1, -30, 1)
+  put_floor(2, 30, 1)
+  put_floor(3, 30, 60)
+  triangles[16] = gfx.COLOR_TRUE_WHITE
+  put_floor(4, -30, 1)
+  put_floor(5, 30, 60)
+  put_floor(6, -30, 60)
+  triangles[32] = gfx.COLOR_TRUE_WHITE
+  gfx.tri_batch(triangles, TILE)
+end
+```
+
+To move over the floor, add the viewer's position to `u, v`. It looks the same
+1,000,000 pixels from where the texture starts. A `rect` that reaches outside the
+picture draws nothing, like a sprite index past the end of the sheet.
+
+##### Water and glass
+
+With an `alpha` below 1, a batch is hidden by what is in front of it, but hides
+nothing itself. So draw the solid batches first and the see-through ones last. A
+solid triangle drawn after the water covers it, even from behind. See-through
+triangles don't sort themselves either: draw the far ones first.
+
+##### Fog
+
+`from` is the distance where the fog starts, and `to` is where only its color is
+left. Clear the screen with the same color, and far things fade in instead of
+popping up. The fog covers the texture and its tint, and leaves the alpha alone:
+transparent pixels stay transparent. Give every batch of the scene the same fog.
+
+##### Good to know
+
+**What hides what.** All the batches of one `_draw` hide each other, so a scene
+can use several textures, and triangles may cross. Every `_draw` starts with
+nothing in front of anything, and `gfx.clear` does the same. The other drawing
+calls don't take part: they cover what was drawn before them, and what comes
+later covers them. So draw the sky first, then the triangles, then the score.
+
+**Transparent pixels.** A fully transparent pixel of the texture draws nothing
+and hides nothing, so a fence or a tree works in any order. A half-transparent
+one mixes with what is already there, and hides what is drawn later behind it.
+
+**The Camera** moves the triangles like everything else.
+
+**Errors.** An empty table draws nothing. These raise an error: a number of values
+that isn't a multiple of 16, a value that isn't a number, a `distance` that isn't
+above 0, both `sheet` and `image`, a `rect` without either, an option that doesn't
+exist, a `rect` or `fog` with a field missing, a `rect` smaller than one pixel or
+not in whole pixels, and a fog whose `to` isn't more than its `from`. When a frame
+has fewer triangles than the one before, remove the rest from the table you
+reuse, as in the `gfx.spr_batch` example above.
+
+**How many triangles.** About 2,000 textured triangles, all moved in Lua every
+frame, are fine at 60 frames per second, on a phone too. A frame then lasts
+16.7 ms. A prototype of this call took this much CPU time of it, for moving the
+points and drawing them:
+
+| Machine | Triangles | CPU time per frame |
+|---|---|---|
+| A Linux desktop | 2,001 | 1.2 ms |
+| The same desktop, with LuaJIT | 2,001 | 0.8 ms |
+| A web build, in Claude desktop's built-in browser | 3,501 | 1.9 ms |
+| A Galaxy S23 phone | 2,001 | 3.8 ms |
+
+They are measurements of the prototype, not of a finished game, and an older phone
+is slower. Reuse the table from frame to frame, and leave out triangles nobody can
+see.
+
+**Surfaces close together.** Far away, two surfaces that almost touch can show
+through each other. It happens soonest on the web, where the depth buffer has only
+16 bits instead of 24: there, 0.1 units apart was too close at a distance of 87. Keep
+far surfaces apart, or leave out the one behind.
 
 ### `input`
 

@@ -230,6 +230,16 @@ pub fn color(c: impl Into<i32>) -> Color {
     ACTIVE.with(|p| p.borrow().lookup(idx))
 }
 
+/// Multiplies the user-supplied 0..1 alpha into a palette color's alpha
+/// channel, returning the color that `draw_texture_pro` or a **triangle
+/// batch** multiplies over its texture. The alpha float is clamped so
+/// out-of-range values can't push the byte arithmetic out of the u8 range.
+pub(crate) fn tinted(tint_idx: i32, alpha: f32) -> Color {
+    let mut c = color(tint_idx);
+    c.a = (c.a as f32 * alpha.clamp(0.0, 1.0)) as u8;
+    c
+}
+
 /// Resolves `c` through the built-in Pico-8 palette regardless of
 /// whatever the user has loaded as the active palette. Engine UI
 /// (pause menu and its sub-views) calls this instead of `color` so a

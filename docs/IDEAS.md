@@ -1,6 +1,7 @@
 # Ideas
 
 Features relevant for a basic 2D game engine (arcade, action, simple RPG, raycaster, racing).
+It can also draw simple 3D: the engine draws a **Triangle batch**, and Lua does the maths (ADR 0045).
 Terms follow `GLOSSARY.md`.
 
 ## Rust engine features
@@ -63,6 +64,7 @@ Ideas from earlier drafts that the engine already provides:
 - Sequencer → **Song** (`song.compile`, **Phrases**, **Step strings**)
 - JSON parsing → `neko.read_json` / `neko.to_json`
 - High-volume sprite rendering → **Sprite batch** (`gfx.spr_batch`, `examples/catmark.lua`)
+- Textured 3D triangles with correct perspective, near ones hiding far ones → **Triangle batch** (`gfx.tri_batch`, `examples/cube`)
 - Scene switching → `examples/scene_switching` (a Lua pattern, not an engine concept)
 
 ---
@@ -80,4 +82,5 @@ Not needed for shipping complete games in target genres:
 - Runtime texture packing (use build-time tools)
 - Runtime asset unloading (games load everything up front)
 - Native Rust plugins for the **Tools window** (Lua-scripted tools cover it)
+- More 3D than triangles: lights, shadows, skeletons, model files (OBJ, glTF), smoothed textures, a scene tree, 3D physics, a 3D view in the **Tools window**
 - Pub/sub event system (direct calls clearer for small games)

@@ -147,8 +147,8 @@ details, no specs.
 - **Image** — a **project** image file addressed by name, drawn whole or
   by a source rectangle; never cut into a grid or addressed by **sprite
   index**.
-- **Tint** — a **palette slot** color multiplied over a sprite or text as
-  it is drawn.
+- **Tint** — a **palette slot** color multiplied over a sprite, text or a
+  textured triangle as it is drawn.
 - **Alpha** — per-draw opacity in `0..1`, `1` being opaque.
 - **Extended variant (`_ex`)** — a drawing or sound call that takes every
   optional parameter of its plain counterpart, all required. The plain
@@ -157,6 +157,13 @@ details, no specs.
   positions, with flip, rotation, **tint** and **alpha** shared by every
   copy.
   _Avoid_: buffer, instancing.
+- **Triangle batch** — one drawing call that draws many triangles, flat or
+  textured from the **sprite sheet** or one **image** (or a repeated
+  rectangle of it), each hiding what is farther away. **Alpha** and
+  **fog** are shared by the whole batch.
+  _Avoid_: mesh (that is what a game makes them from), polygon list.
+- **Fog** — a **palette slot** color that a **triangle batch** fades into
+  with distance, until nothing else is left.
 - **Animation** — a named, ordered list of **animation frames** played
   back over time.
   _Avoid_: clip, sequence, anim strip.

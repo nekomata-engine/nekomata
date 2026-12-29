@@ -1464,6 +1464,7 @@ function input.mouse_grabbed() end
 ---@field PLATFORM    string   build target: "web" | "android" | "macos" | "linux" | "windows" | "unknown"
 ---@field IS_DEV      boolean  true under `nekomata dev`; false for `nekomata run` and compiled binaries
 ---@field IS_RELEASE  boolean  inverse of IS_DEV; true for `nekomata run` and compiled binaries
+---@field VERSION     string   version of the engine that runs the game, as text: "4.4.0", or "4.4.0-dev" between releases
 ---@field elapsed     number   wall-clock seconds since session start; updated once per frame before _update
 neko = {}
 

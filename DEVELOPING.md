@@ -426,6 +426,14 @@ don't build there), which exits non-zero over budget:
   emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot
   -no-boot-anim -gpu swiftshader_indirect`.
 
+### Measuring how much a game can do
+
+The stress test, `examples/stress_test/`, finds how many sprites, shapes,
+labels and so on a game can afford at 60 frames per second. `just stress-test`
+runs it on desktop, and it runs in a browser and on a phone too.
+[docs/stress-test.md](docs/stress-test.md) has the steps for each, what the
+results mean, and the table to add them to. It doesn't block a release.
+
 ## CI (`.github/workflows/ci.yml`)
 
 Runs on every push to `main` and every pull request. It only builds on Linux

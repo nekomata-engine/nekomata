@@ -33,6 +33,7 @@ export const EXAMPLE_GROUPS = [
       px: ["Reading pixels", "Reading colors from the screen and the sprite sheet."],
       cube: ["Cube", "A textured 3D cube, drawn with a triangle batch."],
       demoscene: ["Demoscene", "A wireframe cube with a starfield."],
+      stress_test: ["Stress test", "Finds how much a game can do at 60 fps, scene by scene."],
       catmark: ["Catmark", "A benchmark: add cats until it slows down."],
     },
   },

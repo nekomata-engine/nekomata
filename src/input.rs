@@ -1175,6 +1175,18 @@ impl InputState {
         }
     }
 
+    /// Test-only: this snapshot with the left mouse button down, and
+    /// whether it went down or up this frame.
+    #[cfg(test)]
+    pub fn with_left_button_for_test(self, down: bool, pressed: bool, released: bool) -> Self {
+        Self {
+            mouse_left_down: down,
+            mouse_left_pressed: pressed,
+            mouse_left_released: released,
+            ..self
+        }
+    }
+
     /// Per-frame vertical scroll delta. Positive when scrolled up this
     /// frame, negative when down, 0 when no scroll. Match against `> 0`
     /// / `< 0` rather than equality with `1` / `-1` since trackpads can

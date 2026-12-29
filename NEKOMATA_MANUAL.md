@@ -614,6 +614,7 @@ neko.SPRITE_SIZE
 neko.PLATFORM -- "web" | "android" | "macos" | "linux" | "windows" | "unknown"
 neko.IS_DEV
 neko.IS_RELEASE
+neko.VERSION -- the engine's version as text, such as "4.4.0"
 neko.elapsed
 neko.measure_text(text, scale?, spacing?)
 neko.save(t)
@@ -4250,6 +4251,14 @@ Engine-level info.
 
 - `neko.IS_RELEASE` — the inverse of `neko.IS_DEV`. Reads nicer than
   `not neko.IS_DEV` when gating release-only code.
+- `neko.VERSION` — the version of the engine that runs the game, as text:
+  `"4.4.0"`, or `"4.4.0-dev"` for a build between releases. Show it in credits
+  or a bug report:
+
+  ```lua
+  gfx.text("nekomata " .. neko.VERSION, 4, 4, gfx.COLOR_WHITE)
+  ```
+
 - `neko.elapsed` — wall-clock seconds since the session started, updated once
   per frame before `_update`. Frame-stable (every read in one frame returns the
   same value). Survives [Reset](#reset).

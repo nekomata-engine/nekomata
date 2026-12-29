@@ -2,10 +2,10 @@
 -- post-process shader. The shader's loop ends at 50000 rounds, so that is the
 -- cap.
 --
--- Exactly: every pixel of the game's picture, at the window's resolution,
--- starts with a point p: its place in the picture, from (-1, -1) at the bottom
--- left to (1, 1) at the top right. A round turns p by a fixed angle, then
--- pulls it towards a length of 1:
+-- Exactly: every pixel of the window that the game's picture covers, not only
+-- as many as the game resolution has, starts with a point p: its place in the
+-- picture, from (-1, -1) at the bottom left to (1, 1) at the top right. A round
+-- turns p by a fixed angle, then pulls it towards a length of 1:
 --   p = (0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y)
 --   p = p * (1.5 - 0.5 * (p.x * p.x + p.y * p.y))
 -- in 32-bit floats: 9 multiplications and 4 additions or subtractions. After

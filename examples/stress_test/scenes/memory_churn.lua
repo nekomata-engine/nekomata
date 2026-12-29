@@ -14,8 +14,9 @@
 -- collector has something to walk through. They take turns holding the new
 -- tables, one each: a new table goes in the `item` field of the next of the
 -- 200, starting over at the first one each frame, and the table it takes the
--- place of is garbage. So no new table can be left out as unused, and at most
--- 200 are in use at a time.
+-- place of is garbage. So no new table can be left out as unused, and up to
+-- 600 tables are alive at a time: the 200, the newest table each one holds, and
+-- that table's small one.
 
 local KEPT = 200
 

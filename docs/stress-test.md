@@ -91,8 +91,8 @@ twice again.
   scene probably ends this way on desktop and Android, where sound is mixed on a
   thread of its own.
 - **The display warning**, "this display or browser doesn't hold 60 fps": the
-  game was too slow with nothing but the readout on the screen. Every limit after
-  it is meaningless. Look for a display set below 60 Hz, battery saving or a
+  game was too slow with nothing but the readout on the screen, on a second try
+  too. Every limit after it is meaningless. Look for a display set below 60 Hz, battery saving or a
   browser without its graphics card, and run it again. Don't keep these results.
 - **The fullscreen warning**, "fullscreen was left during the run": the run
   began in fullscreen and wasn't in it all the time, even if it went back. A

@@ -1,6 +1,6 @@
 -- poly3d.lua at work. Each scene is a file in scenes/ that you can start a game
--- from: `flight` has meshes in flat colors, and `race` a floor made from an
--- image with sprites on it. BTN2 goes to the next one.
+-- from: `flight` has meshes in flat colors, `race` a floor made from an image
+-- with sprites on it, and `room` walls with pictures. BTN2 goes to the next one.
 
 Poly3D = require("poly3d")
 Poly3D.set_sheet_columns(8) -- sprites.png is 256 pixels wide, and a sprite 32
@@ -10,8 +10,9 @@ local Hud = require("scenes.hud")
 local SCENES = {
   flight = require("scenes.flight"),
   race = require("scenes.race"),
+  room = require("scenes.room"),
 }
-local NEXT = { flight = "race", race = "flight" }
+local NEXT = { flight = "race", race = "room", room = "flight" }
 
 function _config()
   return { name = "Poly3D", game_id = "engine.nekomata.poly3d", sprite_size = 32 }

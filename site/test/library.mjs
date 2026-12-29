@@ -74,7 +74,7 @@ export function testDemo(name, title) {
       cpSync(join(TESTS, "lua-tests/demo_player.lua"), join(project, "demo_player.lua"));
       cpSync(join(TESTS, `${name}-demo/main.lua`), join(project, "main.lua"));
       runOn(vm, project);
-      assert.match(check(project, 2000), /played to the end/);
+      assert.match(check(project, 3000), /played to the end/);
     });
   }
 }

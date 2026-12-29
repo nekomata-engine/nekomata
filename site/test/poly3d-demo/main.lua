@@ -84,12 +84,67 @@ local function race()
   assert(State.time < 0 and not State.karts[1].place, "a new race starts")
 end
 
+-- Puts the viewer at a cell of the room's map, seen from above, and looking
+-- up the map or `yaw` to the right of that.
+local function stand_at(column, row, yaw)
+  local eye = State.eye
+  eye.x, eye.z, eye.yaw = column * 8, -row * 8, yaw or 0
+end
+
+-- Fails if the viewer is so close to a wall that the cut at distance 1 opens it.
+-- The farthest that cut reaches is the corner of the view, 1.52 away.
+local function expect_clear_of(what, distance)
+  assert(distance > 1.52 and distance < 2, what .. " is " .. distance .. " away")
+end
+
+local function explore()
+  local eye = State.eye
+  hold(input.UP)
+  wait_until("the viewer in front of the gate", function() return eye.z > -36 - 2 end)
+  for _ = 1, 30 do coroutine.yield() end
+  expect_clear_of("the gate", -36 - eye.z)
+
+  hold(input.RIGHT)
+  wait_until("the turn to the right", function() return eye.yaw > 1 end)
+  local yaw = eye.yaw
+  hold(input.LEFT)
+  wait_until("the turn to the left", function() return eye.yaw < yaw - 1 end)
+  stand_at(6, 6)
+  hold(input.BTN1, input.LEFT)
+  for _ = 1, 90 do coroutine.yield() end
+  expect_clear_of("the wall at the left", eye.x - 36)
+  assert(State.turn < 0.01, "a step to the side doesn't turn")
+
+  -- A slanted walk into a wall goes on along it.
+  stand_at(2, 6, -0.6)
+  hold(input.UP)
+  wait_until("the first crystal", function() return State.found == 1 end)
+  expect_clear_of("the wall beside the way", eye.x - 12)
+  stand_at(2, 10, math.pi)
+  wait_until("the second", function() return State.found == 2 end)
+  assert(State.gate.y == 0, "the gate waits for the third")
+  stand_at(9, 10, math.pi / 2)
+  wait_until("the third", function() return State.found == 3 end)
+
+  stand_at(6, 5)
+  hold()
+  wait_until("the open gate", function() return State.gate.y > 5 end)
+  hold(input.UP)
+  wait_until("the golden cat", function() return State.end_time ~= nil end)
+  hold()
+  press(input.BTN1)
+  assert(State.found == 0 and State.gate.y == 0 and not State.end_time, "the room starts again")
+end
+
 DemoPlayer.start(function()
   assert(State.scene == "flight")
   fly()
   press(input.BTN2)
   assert(State.scene == "race", "BTN2 goes to the race")
   race()
+  press(input.BTN2)
+  assert(State.scene == "room", "then to the room")
+  explore()
   press(input.BTN2)
   assert(State.scene == "flight", "and back to the flight")
   hold(input.RIGHT)

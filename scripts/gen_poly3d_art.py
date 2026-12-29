@@ -1,17 +1,20 @@
-# Regenerates the art of the poly3d library's race: python3 scripts/gen_poly3d_art.py
-"""The race track's map, the karts and the rest of the poly3d demo's art.
+# Regenerates the art of the poly3d library's demo: python3 scripts/gen_poly3d_art.py
+"""The race track's map, the karts, the room's walls and the rest of the poly3d demo's art.
 
 Requires Pillow (`pip install pillow`). Reads the track's points from
 site/community/libraries/poly3d/scenes/track.lua, so the road is drawn where
 the game drives. Writes, in the same library's folder:
 
-- palette.png         Pico-8's 16 colors, then 16 more for the race
+- palette.png         Pico-8's 16 colors, then 16 more for the race and 16 for the room
 - sprites.png         32x32 cells, 8 in a row: 4 karts seen from 9 sides each
                       (from behind, then turning right until from the front),
-                      a puff of dust, a tile of water, a bush
+                      a puff of dust, a tile of water, a bush, then for the
+                      room a crate, a block of stone and 3 frames of a fire
 - images/track.png    the island from above, 4 pixels per unit
 - images/hills.png    the horizon, which repeats sideways
 - images/palm.png
+- images/wall.png, wall_moss.png, wall_cat.png, slabs.png, pillar.png,
+  gate.png, cat.png   the room, 8 pixels per unit
 
 Run from anywhere. Running it again changes nothing.
 """
@@ -33,8 +36,16 @@ RACE = {
     "road_dark": "6b6673", "haze": "cdeaff", "far_hill": "8fbce8", "near_hill": "5f97c9",
     "leaf_dark": "1f7a44", "red_dark": "b3123f", "blue_dark": "1660b8", "foam": "a8dcff",
 }
+ROOM = {
+    "stone": "7a7488", "stone_light": "9d97a6", "stone_dark": "5a5468", "gap": "37324a",
+    "moss": "6d9444", "moss_dark": "46693f", "slab": "6e7a86", "slab_light": "8b98a1",
+    "gold": "f5b82e", "gold_light": "fff0a0", "gold_dark": "b06a1c",
+    # What the light of the fires multiplies the stone with, after white and peach.
+    "light_3": "d6aa9e", "light_4": "ad8fa6", "light_5": "887da8", "light_6": "68628f",
+    "night": "0c0a18",
+}
 NAMES = "black navy purple green brown gray silver white red orange yellow lime blue indigo pink peach".split()
-COLORS = dict(zip(NAMES, PICO8)) | RACE
+COLORS = dict(zip(NAMES, PICO8)) | RACE | ROOM
 
 
 def rgb(name):
@@ -63,7 +74,7 @@ def save(image, path):
 # --------------------------------------------------------------------- palette
 
 def palette():
-    image = Image.new("RGB", (16, 2))
+    image = Image.new("RGB", (16, 3))
     image.putdata([rgb(name) for name in COLORS])
     image.save(LIBRARY / "palette.png", optimize=True)
 
@@ -302,15 +313,229 @@ def bush():
     return outlined(cell)
 
 
+def crate():
+    cell = Image.new("RGBA", (CELL, CELL), rgba("brown"))
+    draw = ImageDraw.Draw(cell)
+    for x in range(4, 28, 6):
+        draw.line((x, 4, x, 27), fill=rgba("purple"))
+        draw.line((x + 1, 4, x + 1, 27), fill=rgba("gold_dark"))
+    for i in range(24):  # the slanted board
+        draw.line((i + 2, 28 - i, i + 6, 28 - i), fill=rgba("gold_dark"))
+        draw.point((i + 1, 28 - i), fill=rgba("sand_dark"))
+        draw.point((i + 7, 28 - i), fill=rgba("purple"))
+    for box in ((0, 0, 31, 4), (0, 27, 31, 31), (0, 0, 4, 31), (27, 0, 31, 31)):
+        draw.rectangle(box, fill=rgba("gold_dark"), outline=rgba("purple"))
+        draw.line((box[0] + 1, box[1] + 1, box[2] - 1, box[1] + 1), fill=rgba("sand_dark"))
+    for x in (2, 29):
+        for y in (3, 29):
+            draw.point((x, y), fill=rgba("silver"))
+    return cell
+
+
+def block():
+    cell = Image.new("RGBA", (CELL, CELL), rgba("stone"))
+    draw = ImageDraw.Draw(cell)
+    speckle(draw, (0, 0, 31, 31), "stone_dark", 40)
+    draw.rectangle((0, 0, 31, 31), outline=rgba("gap"))
+    draw.line((1, 1, 30, 1), fill=rgba("stone_light"))
+    draw.rectangle((5, 5, 26, 26), outline=rgba("gold_dark"))
+    draw.rectangle((7, 7, 24, 24), outline=rgba("stone_dark"))
+    cat_face(draw, 16, 16, 6, "gold", "gap")
+    return cell
+
+
+def fire(frame):
+    """An iron bowl on a stand, with one of three frames of its flames."""
+    cell = Image.new("RGBA", (CELL, CELL), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(cell)
+    lean = (-1, 1, 0)[frame]
+    for reach, wide, color in ((15, 7, "red"), (12, 5.5, "orange"), (8, 3.8, "yellow"), (4, 2, "white")):
+        reach += (0, -1, 2)[frame]
+        for i in range(reach):
+            t = i / reach
+            half = wide * (1 - t) ** 0.7 * (1 + 0.25 * math.sin(t * 7 + frame * 2))
+            x = 15.5 + lean * 3 * t * t + math.sin(t * 5 + frame * 2.1) * t
+            draw.line((x - half, 17 - i, x + half, 17 - i), fill=rgba(color))
+    for x, y in (((9, 6), (21, 3)), ((22, 7), (12, 2)), ((8, 9), (20, 6)))[frame]:
+        draw.point((x, y), fill=rgba("orange"))
+    draw.polygon(((7, 17), (24, 17), (20, 22), (11, 22)), fill=rgba("gray"))
+    draw.line((6, 17, 25, 17), fill=rgba("silver"))
+    draw.line((9, 19, 14, 19), fill=rgba("indigo"))
+    draw.rectangle((14, 22, 17, 29), fill=rgba("gray"))
+    draw.line((14, 22, 14, 29), fill=rgba("indigo"))
+    draw.line((9, 31, 22, 31), fill=rgba("gray"))
+    draw.line((11, 30, 20, 30), fill=rgba("indigo"))
+    return outlined(cell)
+
+
 def sprites():
     cells = []
     for body, body_dark in (("red", "red_dark"), ("blue", "blue_dark"), ("yellow", "orange"), ("lime", "green")):
         cells += [kart(body, body_dark, math.pi * i / 8) for i in range(9)]
-    cells += [puff(), water(), bush()]
-    sheet = Image.new("RGBA", (CELL * 8, CELL * 5), (0, 0, 0, 0))
+    cells += [puff(), water(), bush(), crate(), block()] + [fire(frame) for frame in range(3)]
+    sheet = Image.new("RGBA", (CELL * 8, CELL * 6), (0, 0, 0, 0))
     for i, cell in enumerate(cells):
         sheet.paste(cell, (i % 8 * CELL, i // 8 * CELL))
     save(sheet, "sprites.png")
+
+
+# --------------------------------------------------------------------- the room
+
+def speckle(draw, box, color, count):
+    for _ in range(count if box[3] >= box[1] else 0):
+        x, y = random.randint(box[0], box[2]), random.randint(box[1], box[3])
+        draw.point((x, y), fill=rgba(color))
+
+
+def cat_face(draw, x, y, r, color, dark):
+    draw.ellipse((x - r, y - r * 0.7, x + r, y + r), fill=rgba(color))
+    for side in (-1, 1):
+        draw.polygon(((x + side * r, y - r * 1.4), (x + side * r, y), (x + side * r * 0.15, y - r * 0.6)), fill=rgba(color))
+        eye = x + side * r * 0.45
+        draw.rectangle((eye - r * 0.12, y - r * 0.1, eye + r * 0.12, y + r * 0.35), fill=rgba(dark))
+    draw.point((x, y + r * 0.5), fill=rgba(dark))
+
+
+def stone(image, box, face="stone", light="stone_light", dark="stone_dark"):
+    """One cut stone, lit from above. It goes on at the other side of the picture."""
+    left, top, right, bottom = box
+    tile = Image.new("RGBA", (right - left + 1, bottom - top + 1), rgba(face))
+    draw = ImageDraw.Draw(tile)
+    w, h = tile.width - 1, tile.height - 1
+    speckle(draw, (1, 2, w - 1, h - 2), dark, w * h // 22)
+    speckle(draw, (1, 2, w - 1, h - 2), light, w * h // 40)
+    draw.line((0, h, w, h), fill=rgba(dark))
+    draw.line((w, 0, w, h), fill=rgba(dark))
+    draw.line((0, 0, w, 0), fill=rgba(light))
+    draw.line((0, 0, 0, h - 1), fill=rgba(light))
+    for corner in ((0, 0), (w, 0), (0, h), (w, h)):
+        draw.point(corner, fill=rgba("gap"))
+    for shift in (0, -image.width):
+        image.paste(tile, (left + shift, top))
+
+
+def wall():
+    """8 by 8 units: a ledge at the top, five rows of stones, and a darker foot."""
+    random.seed(11)
+    image = Image.new("RGBA", (64, 64), rgba("gap"))
+    stone(image, (0, 0, 30, 5), "stone_light", "slab_light", "stone")
+    stone(image, (32, 0, 62, 5), "stone_light", "slab_light", "stone")
+    for row, joints in enumerate(((0, 25, 43), (12, 33, 54), (2, 20, 44), (10, 36, 52), (4, 27, 47))):
+        top = 8 + row * 9
+        for joint, following in zip(joints, joints[1:] + (joints[0] + 64,)):
+            face = random.choice(("stone", "stone", "stone", "slab"))
+            stone(image, (joint, top, following - 2, top + 7), face)
+    for x in (0, 32):
+        stone(image, (x, 54, x + 30, 63), "stone_dark", "stone", "gap")
+    return image
+
+
+def wall_moss():
+    random.seed(4)
+    image = wall()
+    draw = ImageDraw.Draw(image)
+    for x in range(64):
+        hang = 5 + 7 * math.sin(x / 64 * 2 * math.pi + 1) + 4 * math.sin(x / 64 * 6 * math.pi) + random.random() * 5
+        for y in range(6, 6 + max(0, round(hang))):
+            draw.point((x, y), fill=rgba("moss" if random.random() < 0.55 else "moss_dark"))
+        rise = 3 + 4 * math.sin(x / 64 * 2 * math.pi + 4) + random.random() * 4
+        for y in range(64 - max(0, round(rise)), 64):
+            draw.point((x, y), fill=rgba("moss" if random.random() < 0.4 else "moss_dark"))
+    return image
+
+
+def wall_cat():
+    """A relief of a cat with two tails, the engine's own spirit."""
+    image = wall()
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((13, 10, 50, 51), fill=rgba("gap"))
+    draw.rectangle((14, 11, 49, 50), fill=rgba("stone_dark"), outline=rgba("stone_light"))
+    draw.line((15, 49, 48, 49), fill=rgba("stone"))
+    for shift, color in ((1, "gap"), (0, "stone_light")):
+        for side in (-1, 1):
+            for i in range(20):
+                x = 31.5 + side * (5 + 7 * math.sin(i / 19 * 2.6)) + shift
+                draw.rectangle((x - 1, 41 - i * 1.2 + shift, x + 1, 42 - i * 1.2 + shift), fill=rgba(color))
+        draw.polygon(((25 + shift, 46), (38 + shift, 46), (35 + shift, 30), (28 + shift, 30)), fill=rgba(color))
+    cat_face(draw, 32, 27, 7, "gap", "gap")
+    cat_face(draw, 31, 26, 7, "slab_light", "gap")
+    return image
+
+
+def slabs():
+    random.seed(8)
+    image = Image.new("RGBA", (64, 64), rgba("gap"))
+    for x, y, w, h in ((0, 0, 31, 31), (32, 0, 31, 15), (32, 16, 31, 15), (0, 32, 15, 31), (16, 32, 15, 31), (32, 32, 31, 31)):
+        stone(image, (x, y, x + w - 1, y + h - 1), random.choice(("slab", "slab", "stone")), "slab_light", "stone_dark")
+    draw = ImageDraw.Draw(image)
+    draw.line((36, 38, 42, 43, 41, 48, 47, 54), fill=rgba("gap"))
+    draw.line((8, 5, 11, 12, 18, 14), fill=rgba("gap"))
+    return image
+
+
+def pillar():
+    random.seed(2)
+    image = Image.new("RGBA", (24, 64), rgba("stone"))
+    draw = ImageDraw.Draw(image)
+    for x, color in ((3, "stone_dark"), (4, "stone_light"), (9, "stone_dark"), (10, "stone_light"), (15, "stone_dark"), (16, "stone_light"), (21, "stone_dark")):
+        draw.line((x, 9, x, 54), fill=rgba(color))
+    for y in (24, 40):
+        draw.line((0, y, 23, y), fill=rgba("gap"))
+    speckle(draw, (0, 9, 23, 54), "stone_dark", 40)
+    for top, bottom in ((0, 4), (5, 8), (55, 58), (59, 63)):
+        stone(image, (0, top, 23, bottom), "stone_light", "slab_light", "stone_dark")
+    return image
+
+
+def gate():
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    for x in range(5, 64, 10):
+        draw.rectangle((x, 0, x + 3, 60), fill=rgba("gray"))
+        draw.line((x + 1, 0, x + 1, 60), fill=rgba("silver"))
+        draw.line((x + 3, 0, x + 3, 60), fill=rgba("black"))
+        draw.polygon(((x, 60), (x + 3, 60), (x + 1.5, 63)), fill=rgba("silver"))
+    for y in (8, 30, 52):
+        draw.rectangle((0, y, 63, y + 3), fill=rgba("gray"))
+        draw.line((0, y, 63, y), fill=rgba("silver"))
+        draw.line((0, y + 3, 63, y + 3), fill=rgba("black"))
+        for x in range(6, 64, 10):
+            draw.rectangle((x, y + 1, x + 1, y + 2), fill=rgba("gold"))
+    return image
+
+
+def cat():
+    """The golden cat with two tails, sitting."""
+    image = Image.new("RGBA", (40, 48), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+
+    def body(dx, dy, color, less=0.0):
+        for side in (-1, 1):
+            for i in range(30):
+                t = i / 29
+                x = 19.5 + side * (7 + 9 * math.sin(t * 2.7)) + dx
+                y = 41 - t * 30 + dy
+                r = 2.4 - less - t * 0.6
+                draw.ellipse((x - r, y - r, x + r, y + r), fill=rgba(color))
+        draw.polygon(((9 + dx + less, 45), (30 + dx - less, 45), (25 + dx, 23), (14 + dx, 23)), fill=rgba(color))
+
+    body(0, 0, "gold_dark")
+    body(-0.7, -0.5, "gold", 0.9)
+    draw.line((19, 34, 19, 45), fill=rgba("gold_dark"))
+    draw.line((15, 28, 14, 38), fill=rgba("gold_light"))
+    for x in (13, 21):
+        draw.ellipse((x, 41, x + 6, 46), fill=rgba("gold"), outline=rgba("gold_dark"))
+    cat_face(draw, 20, 17, 9, "gold_dark", "gold_dark")
+    cat_face(draw, 19, 16, 9, "gold", "black")
+    draw.line((13, 11, 17, 10), fill=rgba("gold_light"))
+    draw.rectangle((13, 24, 25, 25), fill=rgba("red"))
+    draw.rectangle((18, 25, 20, 27), fill=rgba("gold_light"))
+    return outlined(image)
+
+
+def room():
+    for make in (wall, wall_moss, wall_cat, slabs, pillar, gate, cat):
+        save(make(), f"images/{make.__name__}.png")
 
 
 # --------------------------------------------------------------------- pictures
@@ -360,3 +585,4 @@ if __name__ == "__main__":
     sprites()
     palm()
     hills()
+    room()

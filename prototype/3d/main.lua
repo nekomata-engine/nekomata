@@ -20,12 +20,14 @@ local objects, meshes, count = {}, {}, 0
 local view = {}
 local flat, floor_flat = {}, {}
 local px, py, pd = {}, {}, {}
-local block
+local block, moved_points
+local far_first = {}
 local depth_bits = 0
 local time, last_frame = 0, nil
 -- The running averages, and the ones shown twice a second.
 local sum = { frame = 0, work = 0, lua = 0, frames = 0, worst = 0 }
 local shown = { frame = 0, work = 0, lua = 0, worst = 0 }
+local tapped_at = -1
 local buttons_hidden = false
 local measuring, results, results_count = nil, nil, 0
 
@@ -47,9 +49,10 @@ end
 -- number blocks and the graphics card.
 local function finish(points, faces)
   local tris = floor(#faces / 10)
-  local out = {}
+  local out, corners = {}, {}
   for f = 0, #faces - 1, 10 do
     for c = 1, 3 do
+      corners[#corners + 1] = faces[f + c] - 1
       local p = (faces[f + c] - 1) * 3
       out[#out + 1] = points[p + 1]
       out[#out + 1] = points[p + 2]
@@ -61,15 +64,23 @@ local function finish(points, faces)
   end
   local b = gfx.p3d_block(tris, 16)
   b:load(out)
-  return { points = points, faces = faces, tris = tris, out = out, block = b }
+  local p = gfx.p3d_block(#points / 3, 3)
+  p:load(points)
+  local i = gfx.p3d_block(tris, 3)
+  i:load(corners)
+  return {
+    points = points, faces = faces, tris = tris, out = out,
+    block = b, point_block = p, corner_block = i, point_count = #points / 3,
+  }
 end
 
 local function quad(faces, a, b, c, d, cell, color)
-  local u = cell * 16
-  for _, v in ipairs({ a, b, c, u, 16, u + 16, 16, u + 16, 0, color }) do
+  -- Just inside the cell, so an edge never rounds into its neighbour.
+  local u, w, t, b2 = cell * 16 + 0.01, cell * 16 + 15.99, 0.01, 15.99
+  for _, v in ipairs({ a, b, c, u, b2, w, b2, w, t, color }) do
     faces[#faces + 1] = v
   end
-  for _, v in ipairs({ a, c, d, u, 16, u + 16, 0, u, 0, color }) do
+  for _, v in ipairs({ a, c, d, u, b2, w, t, u, t, color }) do
     faces[#faces + 1] = v
   end
 end
@@ -163,6 +174,13 @@ local function build()
     objects[i].phase = 0
   end
   block = gfx.p3d_block(count, 16)
+  local points = 0
+  far_first = {}
+  for i, o in ipairs(objects) do
+    points = points + o.mesh.point_count
+    far_first[i] = o
+  end
+  moved_points = gfx.p3d_block(points, 3)
   flat = {}
 end
 
@@ -291,40 +309,44 @@ local function draw_scene()
   end
   local sorted = order == 2
   local moved
-  draw_floor()
   if maths == 1 then
     local n = 0
     for i = 1, #objects do
       n = write_object(objects[i], flat, n)
     end
     moved = gfx.p3d_now()
+    draw_floor()
     gfx.p3d_tri_batch(flat, count - 1, sorted, 0, 0, 128, 16)
   elseif maths == 2 then
-    local row = 0
+    -- As the tables do: move each shared point once, then write the
+    -- triangles from them.
+    local row, tri = 0, 0
     for i = 1, #objects do
       local o = objects[i]
-      local src = o.mesh.block
-      block:copy(src, row)
-      block:apply(src, o.m, row, 0)
-      block:apply(src, o.m, row, 5)
-      block:apply(src, o.m, row, 10)
-      row = row + o.mesh.tris
+      moved_points:apply(o.mesh.point_block, o.m, row)
+      row = row + o.mesh.point_count
     end
-    for c = 0, 10, 5 do
-      block:div(c, c + 2, row)
-      block:div(c + 1, c + 2, row)
+    moved_points:div(0, 2)
+    moved_points:div(1, 2)
+    row = 0
+    for i = 1, #objects do
+      local mesh = objects[i].mesh
+      block:take(mesh.block, mesh.corner_block, moved_points, row, tri)
+      row, tri = row + mesh.point_count, tri + mesh.tris
     end
     moved = gfx.p3d_now()
+    draw_floor()
     gfx.p3d_tri_batch(block, count - 1, sorted, 0, 0, 128, 16)
   else
     if sorted then
       -- Only whole objects: the triangles are on the graphics card.
-      table.sort(objects, function(a, b)
+      table.sort(far_first, function(a, b)
         return a.m[12] > b.m[12]
       end)
     end
     moved = gfx.p3d_now()
-    gfx.p3d_meshes(objects, #objects, not sorted, 0, 0, 128, 16)
+    draw_floor()
+    gfx.p3d_meshes(sorted and far_first or objects, #objects, not sorted, 0, 0, 128, 16)
   end
   local done = gfx.p3d_now()
   return moved - began, done - began
@@ -334,6 +356,10 @@ end
 
 local function reset_sums()
   sum = { frame = 0, work = 0, lua = 0, frames = 0, worst = 0 }
+end
+
+local function order_name()
+  return (maths == 3 and order == 2) and "sorted objects" or ORDERS[order]
 end
 
 local function next_of(i, list)
@@ -361,7 +387,7 @@ end
 local function start_measuring()
   measuring = { step = 1, t = 0, maths = maths, order = order }
   results, results_count = {}, count
-  maths, order = 1, 1
+  maths, order, time, tapped_at = 1, 1, 0, -1
   reset_sums()
 end
 
@@ -376,11 +402,13 @@ local function step_measuring(dt)
     return
   end
   results[m.step] = {
-    name = MATHS[maths] .. ", " .. ORDERS[order],
+    name = MATHS[maths] .. ", " .. order_name(),
     frame = sum.frame / sum.frames,
     work = sum.work / sum.frames,
     lua = sum.lua / sum.frames,
   }
+  -- Every variant is measured over the same stretch of the scene.
+  time = 0
   m.step, m.t = m.step + 1, 0
   reset_sums()
   if m.step > #MATHS * #ORDERS then
@@ -448,7 +476,6 @@ function _init()
   build()
 end
 
-local tapped_at = -1
 function _update(dt)
   time = time + dt
   local x, y
@@ -461,7 +488,7 @@ function _update(dt)
     x, y = input.mouse()
   end
   -- A browser can report one tap as a touch and as a mouse press.
-  if x and time - tapped_at > 0.2 then
+  if x and math.abs(time - tapped_at) > 0.2 then
     tapped_at = time
     press_at(x, y)
   end
@@ -477,7 +504,7 @@ end
 
 local function draw_results()
   gfx.rect_fill(0, 24, W, H - 24, gfx.COLOR_BLACK)
-  gfx.text(results_count .. " triangles   ms:  frame   CPU   Lua", 4, 28, gfx.COLOR_YELLOW)
+  gfx.text(results_count .. " triangles   ms:  frame   CPU  maths", 4, 28, gfx.COLOR_YELLOW)
   for i, r in ipairs(results) do
     local y = 28 + i * 16
     gfx.text(r.name, 4, y, gfx.COLOR_WHITE)
@@ -490,7 +517,7 @@ end
 local function draw_buttons()
   local labels = {
     "1 " .. MATHS[maths],
-    "2 " .. ORDERS[order],
+    "2 " .. order_name(),
     "3 near " .. NEARS[near],
     "4 -" .. GOAL_STEP,
     "5 +" .. GOAL_STEP,
@@ -537,7 +564,7 @@ function _draw()
   gfx.rect_fill(0, 0, W, 24, gfx.COLOR_BLACK)
   gfx.text(string.format("%.1f ms a frame (worst %.1f)  %d triangles", shown.frame, shown.worst, count), 3, 0,
     gfx.COLOR_WHITE)
-  gfx.text(string.format("CPU %.2f ms, Lua %.2f of it   %s  depth %d", shown.work, shown.lua,
+  gfx.text(string.format("CPU %.2f ms, maths %.2f   %s  depth %d", shown.work, shown.lua,
     rawget(_G, "jit") and "LuaJIT" or _VERSION, depth_bits), 3, 11, gfx.COLOR_LIGHT_GRAY)
   if results then
     draw_results()

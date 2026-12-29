@@ -257,53 +257,70 @@ impl LuaUserData for Block {
             }
             Ok(())
         });
-        // Copies all of `src` to the rows from `row` (0-based) on.
-        methods.add_method_mut(
-            "copy",
-            |_, b, (src, row): (LuaUserDataRef<Block>, usize)| {
-                let at = row * b.cols;
-                b.data
-                    .get_mut(at..at + src.data.len())
-                    .ok_or_else(|| LuaError::runtime("p3d: block too small"))?
-                    .copy_from_slice(&src.data);
-                Ok(())
-            },
-        );
-        // Applies a 3x4 matrix to the points in `src`'s columns
-        // `col .. col + 2` (0-based), into the same columns here from
-        // `row` on.
+        // Applies a 3x4 matrix to the points in `src`, a block of three
+        // columns like this one, into the rows from `row` (0-based) on.
         methods.add_method_mut(
             "apply",
-            |_, b, (src, m, row, col): (LuaUserDataRef<Block>, LuaTable, usize, usize)| {
+            |_, b, (src, m, row): (LuaUserDataRef<Block>, LuaTable, usize)| {
                 let mut k = [0f64; 12];
                 for (i, v) in k.iter_mut().enumerate() {
                     *v = m.raw_get(i + 1)?;
                 }
-                let (cols, at) = (b.cols, row * b.cols);
-                if src.cols != cols || col + 3 > cols || at + src.data.len() > b.data.len() {
+                let at = row * 3;
+                if src.cols != 3 || b.cols != 3 || at + src.data.len() > b.data.len() {
                     return Err(LuaError::runtime("p3d: blocks don't match"));
                 }
-                for (s, d) in src
-                    .data
-                    .chunks_exact(cols)
-                    .zip(b.data[at..].chunks_exact_mut(cols))
-                {
-                    let (x, y, z) = (s[col], s[col + 1], s[col + 2]);
-                    d[col] = k[0] * x + k[1] * y + k[2] * z + k[3];
-                    d[col + 1] = k[4] * x + k[5] * y + k[6] * z + k[7];
-                    d[col + 2] = k[8] * x + k[9] * y + k[10] * z + k[11];
+                let from = src.data.as_chunks::<3>().0;
+                let to = b.data[at..].as_chunks_mut::<3>().0;
+                for ([x, y, z], d) in from.iter().zip(to) {
+                    d[0] = k[0] * x + k[1] * y + k[2] * z + k[3];
+                    d[1] = k[4] * x + k[5] * y + k[6] * z + k[7];
+                    d[2] = k[8] * x + k[9] * y + k[10] * z + k[11];
                 }
                 Ok(())
             },
         );
-        // Divides column `a` by column `by` in the first `rows` rows.
-        methods.add_method_mut("div", |_, b, (a, by, rows): (usize, usize, usize)| {
+        // Divides column `a` by column `by` in every row.
+        methods.add_method_mut("div", |_, b, (a, by): (usize, usize)| {
             let cols = b.cols;
             if a >= cols || by >= cols {
                 return Err(LuaError::runtime("p3d: no such column"));
             }
-            for r in b.data.chunks_exact_mut(cols).take(rows) {
+            for r in b.data.chunks_exact_mut(cols) {
                 r[a] /= r[by];
+            }
+            Ok(())
+        });
+        // Writes a mesh's triangles from `row` on: a copy of `tris`, with
+        // each corner's place taken from the row of `points` that
+        // `corners` names, counted from `first`.
+        type Take<'a> = (
+            LuaUserDataRef<Block>,
+            LuaUserDataRef<Block>,
+            LuaUserDataRef<Block>,
+            usize,
+            usize,
+        );
+        methods.add_method_mut("take", |_, b, args: Take| {
+            let (tris, corners, points, first, row) = args;
+            let points = points
+                .data
+                .get(first * 3..)
+                .ok_or_else(|| LuaError::runtime("p3d: no such point"))?
+                .as_chunks::<3>()
+                .0;
+            let to = b
+                .data
+                .get_mut(row * TRI..row * TRI + tris.data.len())
+                .ok_or_else(|| LuaError::runtime("p3d: block too small"))?
+                .as_chunks_mut::<TRI>()
+                .0;
+            let from = tris.data.as_chunks::<TRI>().0;
+            for ((d, s), c) in to.iter_mut().zip(from).zip(corners.data.as_chunks::<3>().0) {
+                *d = *s;
+                for (i, &p) in c.iter().enumerate() {
+                    d[i * 5..i * 5 + 3].copy_from_slice(&points[p as usize]);
+                }
             }
             Ok(())
         });

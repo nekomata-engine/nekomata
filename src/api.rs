@@ -597,6 +597,9 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     // The inverse of IS_DEV. Reads nicer than `not neko.IS_DEV` when
     // gating release-only code.
     neko.set("IS_RELEASE", !dev)?;
+    // The version of the engine running the game, not of the one the
+    // project was made with. Text to show or log.
+    neko.set("VERSION", env!("CARGO_PKG_VERSION"))?;
     // Wall-clock seconds since the session started. The session updates
     // this once per frame before _update; tests and tools that don't
     // drive a frame loop see the seed value below. Doesn't reset on F5.
@@ -1985,6 +1988,15 @@ mod tests {
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         let p: String = neko.get("PLATFORM").unwrap();
         assert_eq!(p, current_platform());
+    }
+
+    #[test]
+    fn a_game_reads_the_engine_version_as_the_package_has_it() {
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
+        let neko: LuaTable = lua.globals().get("neko").unwrap();
+        let version: String = neko.get("VERSION").unwrap();
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

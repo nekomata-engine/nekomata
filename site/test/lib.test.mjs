@@ -170,6 +170,7 @@ test("a game gets touch buttons for the keys it reads, unless it brings its own"
   assert.deepEqual(padFor("input.held(input.LEFT)").arrows.map((k) => k.code), [65]);
   assert.equal(padFor("gfx.clear(0) -- input.BTN1"), undefined);
   assert.equal(padFor("function _config() return { touch_buttons = { input.BTN1 } } end input.BTN1"), undefined);
+  assert.equal(labels("if _config().touch_buttons ~= nil or config.touch_buttons == true then input.pressed(input.BTN1) end"), "J");
 });
 
 const CHANGELOG = `# Changelog

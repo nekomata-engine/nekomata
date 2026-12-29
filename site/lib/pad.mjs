@@ -10,7 +10,7 @@ const MAX_KEYS = 8; // a game that reads more wants a keyboard
     it reads no buttons, or it has the engine draw its own. */
 export function padFor(lua) {
   const code = lua.replaceAll(/--.*/g, "");
-  if (/\btouch_(buttons|stick)\b/.test(code)) return undefined;
+  if (/\btouch_(buttons|stick)\s*=(?!=)/.test(code)) return undefined;
   const reads = new Set([...code.matchAll(/\binput\.([A-Z0-9_]+)/g)].map((m) => m[1]));
   const known = (table) => table.filter(([name]) => reads.has(name)).map(([name, label, code]) => ({ name: name.toLowerCase(), label, code }));
   const arrows = known(ARROWS);

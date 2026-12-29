@@ -269,9 +269,9 @@ local function draw_hud()
   local place = PLACES[place_of(player)]
   Hud.text(place, 6, 2, gfx.COLOR_YELLOW, 2)
   Hud.text(("LAP %d/%d"):format(util.clamp(lap_of(player), 1, LAPS), LAPS), 6, 24, gfx.COLOR_WHITE)
-  draw_map(neko.GAME_W - 58, 16, 54)
-  gfx.rect_fill(6, 168, 52, 6, gfx.COLOR_BLACK)
-  gfx.rect_fill(7, 169, 50 * player.boost, 4, player.is_boosting and gfx.COLOR_WHITE or gfx.COLOR_ORANGE)
+  draw_map(neko.GAME_W - 58, 28, 54)
+  gfx.rect_fill(6, 38, 52, 6, gfx.COLOR_BLACK)
+  gfx.rect_fill(7, 39, 50 * player.boost, 4, player.is_boosting and gfx.COLOR_WHITE or gfx.COLOR_ORANGE)
 
   local boost = Hud.button(input.BTN1)
   if player.place then
@@ -280,7 +280,9 @@ local function draw_hud()
     Hud.centered(boost .. " to race again", 88, gfx.COLOR_WHITE)
   elseif time < 0 then
     Hud.centered(tostring(math.ceil(-time)), 40, gfx.COLOR_YELLOW, 3)
-    Hud.centered(Hud.stick() .. " to steer and brake, " .. boost .. " to boost", 150, gfx.COLOR_WHITE)
+    -- On the road, in two lines that fit between the touch buttons.
+    Hud.centered(boost .. " to boost", 136, gfx.COLOR_WHITE)
+    Hud.centered(Hud.stick() .. " to steer and brake", 150, gfx.COLOR_WHITE)
   elseif time < 1 then
     Hud.centered("GO!", 40, gfx.COLOR_GREEN, 3)
   end

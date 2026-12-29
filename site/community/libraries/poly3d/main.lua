@@ -24,6 +24,7 @@ function _init()
 end
 
 function _update(dt)
+  Hud.watch_touch()
   if input.pressed(input.BTN2) then SCENES[NEXT[State.scene]].start() end
   SCENES[State.scene].update(dt)
 end
@@ -31,5 +32,5 @@ end
 function _draw(_dt)
   local triangles = SCENES[State.scene].draw()
   Hud.right_aligned(triangles .. " triangles", 2, gfx.COLOR_LIGHT_GRAY)
-  Hud.right_aligned(Hud.button(input.BTN2) .. ": " .. NEXT[State.scene], 166, gfx.COLOR_WHITE)
+  Hud.right_aligned(Hud.button(input.BTN2) .. ": " .. NEXT[State.scene], 14, gfx.COLOR_WHITE)
 end

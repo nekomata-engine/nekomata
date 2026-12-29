@@ -304,7 +304,7 @@ end
 local function draw_hud()
   gfx.text("SCORE " .. State.score, 6, 2, gfx.COLOR_WHITE)
   for i = 1, 3 do
-    gfx.rect_fill(6 + (i - 1) * 16, 168, 14, 6, i <= State.shield and gfx.COLOR_GREEN or gfx.COLOR_DARK_GRAY)
+    gfx.rect_fill(6 + (i - 1) * 16, 16, 14, 6, i <= State.shield and gfx.COLOR_GREEN or gfx.COLOR_DARK_GRAY)
   end
 
   local fire = Hud.button(input.BTN1)
@@ -312,7 +312,7 @@ local function draw_hud()
     Hud.centered("GAME OVER", 60, gfx.COLOR_YELLOW)
     Hud.centered(fire .. " to fly again", 78, gfx.COLOR_WHITE)
   elseif State.time < 5 then
-    Hud.centered(Hud.stick() .. " to fly, " .. fire .. " to shoot", 150, gfx.COLOR_WHITE)
+    Hud.centered(Hud.stick() .. " to fly, " .. fire .. " to shoot", 28, gfx.COLOR_WHITE)
   end
 end
 

@@ -7,6 +7,53 @@ require("demo")
 local DemoPlayer = require("demo_player")
 local hold, press, wait_until = DemoPlayer.hold, DemoPlayer.press, DemoPlayer.wait_until
 
+-- As exported for a phone: the longest hints, and buttons over the picture.
+local demo_config = _config
+function _config()
+  local config = demo_config()
+  config.touch_buttons = { input.LEFT, input.RIGHT, input.UP, input.DOWN, input.BTN1, input.BTN2 }
+  return config
+end
+neko.PLATFORM = "android"
+
+-- Fails on something of the HUD that a touch button would cover, or that leaves
+-- the screen. The buttons are where src/touch_overlay.rs puts them in a 16:9
+-- window; in a wider one they are farther out.
+local function expect_uncovered(what, x, y, w, h)
+  local function is_over(left, top, right, bottom)
+    return x < right and x + w > left and y < bottom and y + h > top
+  end
+  local is_covered = is_over(9, 106, 74, 171) or is_over(248, 122, 311, 171) or is_over(149, 9, 171, 24)
+  assert(not is_covered, what .. " is under a touch button")
+  assert(x >= 0 and x + w <= neko.GAME_W and y >= 0, what .. " leaves the screen")
+end
+
+-- Each frame has fresh drawing functions, so they are wrapped in each.
+local demo_draw = _draw
+function _draw(dt)
+  local text, text_ex, rect_fill = gfx.text, gfx.text_ex, gfx.rect_fill
+  local function expect_text(words, x, y, scale)
+    local w, h = neko.measure_text(words, scale)
+    expect_uncovered(words, x, y, w, h)
+  end
+  ---@diagnostic disable-next-line: duplicate-set-field
+  gfx.text = function(words, x, y, ...)
+    expect_text(words, x, y, 1)
+    text(words, x, y, ...)
+  end
+  ---@diagnostic disable-next-line: duplicate-set-field
+  gfx.text_ex = function(words, x, y, scale, ...)
+    expect_text(words, x, y, scale)
+    text_ex(words, x, y, scale, ...)
+  end
+  ---@diagnostic disable-next-line: duplicate-set-field
+  gfx.rect_fill = function(x, y, w, h, ...)
+    if w < neko.GAME_W then expect_uncovered("a bar or the map", x, y, w, h) end -- wider: the sky
+    rect_fill(x, y, w, h, ...)
+  end
+  demo_draw(dt)
+end
+
 -- Puts one thing right ahead of the ship, and nothing else. A dart weaves, so it
 -- gets one on each side.
 local function meet(kind)

@@ -255,12 +255,12 @@ local function draw_hud()
   if State.end_time then
     Hud.centered("The golden cat!", 40, gfx.COLOR_YELLOW, 2)
     Hud.centered(("Found in %.1f seconds"):format(State.end_time), 64, gfx.COLOR_WHITE)
-    Hud.centered(button .. " to play again", 150, gfx.COLOR_WHITE)
+    Hud.centered(button .. " to play again", 84, gfx.COLOR_WHITE)
   elseif State.message_time > 0 then
     Hud.centered(State.message, 40, gfx.COLOR_YELLOW)
   elseif State.time < 6 then
-    Hud.centered("Find three crystals to open the gate", 136, gfx.COLOR_WHITE)
-    Hud.centered(Hud.stick() .. " to walk and turn, " .. button .. " to step sideways", 150, gfx.COLOR_WHITE)
+    Hud.centered("Find three crystals to open the gate", 28, gfx.COLOR_WHITE)
+    Hud.centered(Hud.stick() .. " to walk and turn, " .. button .. " to step sideways", 42, gfx.COLOR_WHITE)
   end
 end
 

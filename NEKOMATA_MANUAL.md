@@ -1167,7 +1167,7 @@ palette slot indices `1..16`; use the named constants.
 Every `gfx` drawing call below, except `spr_batch` and `tri_batch`, takes an
 optional trailing `alpha` (opacity in `0..1`); omit it or pass `1.0` for a fully
 opaque draw. This includes `text`, `spr`, and `sspr` as well as the shape
-primitives.
+primitives. `tri_batch` takes its `alpha` in its options.
 
 - `gfx.clear(color)` — fill the screen, whatever the Camera. It also empties the
   depth of the [triangle batches](#3d-with-a-triangle-batch).
@@ -1650,20 +1650,26 @@ each one lands on screen.
   must be above 0. **Whatever is nearer than 1 is cut away**, so choose a unit
   that keeps your scene farther than that.
 - `u, v` is the corner's place in the texture, in pixels from its top-left. Past
-  the edge, the texture starts again from the other side. A flat triangle needs
-  the two numbers too, but doesn't use them.
+  the edge the texture repeats, in every direction and as far as you like. A
+  flat triangle needs the two numbers too, but doesn't use them.
 - The color fills a flat triangle. On a textured one it is the tint:
   `gfx.COLOR_TRUE_WHITE` leaves the texture as it is, and a darker color puts a
   side in the shade.
 
 The corners can go in any order, and both sides of a triangle are drawn.
 
-`options` says where the texture comes from. One batch has one texture:
+`options` holds what the whole batch shares. Every field can be left out:
 
-- nothing, or no `options`: flat triangles.
-- `{ sheet = true }`: `sprites.png`.
-- `{ image = "road" }`: the image `images/road.png`. A missing image draws
-  nothing.
+| Field | What it does |
+|---|---|
+| `sheet = true` | takes the texture from `sprites.png` |
+| `image = "road"` | takes it from the image `images/road.png`. A missing image draws nothing |
+| `rect = { x = 16, y = 0, w = 16, h = 16 }` | uses only this rectangle of the picture as the texture, in whole pixels. See [Tiled floors](#tiled-floors) |
+| `alpha = 0.5` | makes the batch see-through, from `0` to `1`. See [Water and glass](#water-and-glass) |
+| `fog = { color = gfx.COLOR_BLUE, from = 10, to = 40 }` | fades into a color with distance. See [Fog](#fog) |
+
+One batch has one texture: `sheet` or `image`, not both. With neither, the
+triangles are flat.
 
 A road that runs into the distance is two triangles:
 
@@ -1698,6 +1704,55 @@ end
 [`examples/cube`](https://github.com/nekomata-engine/nekomata/tree/main/examples/cube)
 turns a textured cube.
 
+##### Tiled floors
+
+A texture repeats, so a floor of a thousand tiles is still two triangles. `rect`
+picks the tile, here the second cell of the sheet. `u, v` then count from the
+rectangle's top-left corner, and nothing outside it ever shows. With the `put` from
+above:
+
+```lua
+local TILE = { sheet = true, rect = { x = 16, y = 0, w = 16, h = 16 } }
+
+-- Every unit of the floor is one tile of 16 pixels.
+local function put_floor(corner, x, z)
+  put(corner, x, 1, z, x * 16, z * 16)
+end
+
+function _draw()
+  gfx.clear(gfx.COLOR_BLUE)
+  put_floor(1, -30, 1)
+  put_floor(2, 30, 1)
+  put_floor(3, 30, 60)
+  triangles[16] = gfx.COLOR_TRUE_WHITE
+  put_floor(4, -30, 1)
+  put_floor(5, 30, 60)
+  put_floor(6, -30, 60)
+  triangles[32] = gfx.COLOR_TRUE_WHITE
+  gfx.tri_batch(triangles, TILE)
+end
+```
+
+To move over the floor, add the viewer's position to `u, v`. It looks the same
+1,000,000 pixels from where the texture starts. A `rect` that reaches outside the
+picture draws nothing, like a sprite index past the end of the sheet.
+
+##### Water and glass
+
+With an `alpha` below 1, a batch is hidden by what is in front of it, but hides
+nothing itself. So draw the solid batches first and the see-through ones last. A
+solid triangle drawn after the water covers it, even from behind. See-through
+triangles don't sort themselves either: draw the far ones first.
+
+##### Fog
+
+`from` is the distance where the fog starts, and `to` is where only its color is
+left. Clear the screen with the same color, and far things fade in instead of
+popping up. The fog covers the texture and its tint, and leaves the alpha alone:
+transparent pixels stay transparent. Give every batch of the scene the same fog.
+
+##### Good to know
+
 **What hides what.** All the batches of one `_draw` hide each other, so a scene
 can use several textures, and triangles may cross. Every `_draw` starts with
 nothing in front of anything, and `gfx.clear` does the same. The other drawing
@@ -1712,23 +1767,32 @@ one mixes with what is already there, and hides what is drawn later behind it.
 
 **Errors.** An empty table draws nothing. These raise an error: a number of values
 that isn't a multiple of 16, a value that isn't a number, a `distance` that isn't
-above 0, both `sheet` and `image`, and an option that doesn't exist. When a frame
+above 0, both `sheet` and `image`, a `rect` without either, an option that doesn't
+exist, a `rect` or `fog` with a field missing, a `rect` smaller than one pixel or
+not in whole pixels, and a fog whose `to` isn't more than its `from`. When a frame
 has fewer triangles than the one before, remove the rest from the table you
 reuse, as in the `gfx.spr_batch` example above.
 
-**One cell of the sheet.** An edge exactly between two cells can pick up a pixel
-of its neighbor. Keep `u, v` a little inside the cell: from 16.01 to 31.99, not
-from 16 to 32.
+**How many triangles.** About 2,000 textured triangles, all moved in Lua every
+frame, are fine at 60 frames per second, on a phone too. A frame then lasts
+16.7 ms. A prototype of this call took this much CPU time of it, for moving the
+points and drawing them:
 
-**How many triangles.** A prototype moved 2,000 textured triangles in Lua and drew
-them in 1.2 ms of CPU time per frame on a Linux desktop, and in 3.8 ms on a Galaxy
-S23. 3,500 took 1.9 ms in a desktop browser. A frame at 60 frames per second lasts
-16.7 ms. Reuse the table from frame to frame, and leave out triangles nobody can
+| Machine | Triangles | CPU time per frame |
+|---|---|---|
+| A Linux desktop | 2,001 | 1.2 ms |
+| The same desktop, with LuaJIT | 2,001 | 0.8 ms |
+| A web build, in Claude desktop's built-in browser | 3,501 | 1.9 ms |
+| A Galaxy S23 phone | 2,001 | 3.8 ms |
+
+They are measurements of the prototype, not of a finished game, and an older phone
+is slower. Reuse the table from frame to frame, and leave out triangles nobody can
 see.
 
 **Surfaces close together.** Far away, two surfaces that almost touch can show
-through each other. It happens soonest on the web, where the depth is less
-precise: there, 0.1 units apart was too close at a distance of 87.
+through each other. It happens soonest on the web, where the depth buffer has only
+16 bits instead of 24: there, 0.1 units apart was too close at a distance of 87. Keep
+far surfaces apart, or leave out the one behind.
 
 ### `input`
 

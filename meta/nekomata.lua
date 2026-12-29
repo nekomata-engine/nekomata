@@ -266,9 +266,24 @@ function gfx.spr_ex(index, x, y, flip_x, flip_y, rotation, tint, alpha) end
 ---@param alpha     number    opacity in `0..1`; `1.0` is opaque
 function gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alpha) end
 
+---A rectangle of the sprite sheet or an image, in whole pixels.
+---@class Nekomata.TriBatchRect
+---@field x number  left edge
+---@field y number  top edge
+---@field w number  width, 1 or more
+---@field h number  height, 1 or more
+
+---@class Nekomata.TriBatchFog
+---@field color integer  palette color that things fade into
+---@field from  number   distance where the fog starts, 0 or more
+---@field to    number   distance from which only the fog's color is left; more than `from`
+
 ---@class Nekomata.TriBatchOptions
 ---@field sheet? boolean  `true` takes the texture from `sprites.png`
 ---@field image? string   takes the texture from this image, `images/<name>.png`; a missing one draws nothing
+---@field rect?  Nekomata.TriBatchRect  the part of the sheet or image that is the texture, such as one cell; `u, v` count from its corner. One that leaves the picture draws nothing
+---@field alpha? number   opacity in `0..1`, opaque by default; below 1 the batch hides nothing, so draw it after the solid ones
+---@field fog?   Nekomata.TriBatchFog  fades into a color with distance
 
 ---Triangle batch: draws many triangles in one call, flat or textured,
 ---with correct perspective, each hiding what is farther away. The game
@@ -278,17 +293,18 @@ function gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alph
 ---`x, y, distance, u, v` for each of its three corners, then a palette
 ---color. `x, y` are game-space pixels, not rounded; `distance` is how far
 ---the corner is from the viewer, above 0, and whatever is nearer than 1
----is cut away; `u, v` are pixels of the texture, unused without one. The
----color fills a flat triangle and tints a textured one:
+---is cut away; `u, v` are pixels of the texture, which repeats past its
+---edges, and are unused without one. The color fills a flat triangle and tints a textured one:
 ---`gfx.COLOR_TRUE_WHITE` for no tint. Corners go in any order, and both
 ---sides are drawn.
 ---
 ---Fully transparent pixels draw nothing and hide nothing. All the
 ---batches of a `_draw` hide each other; 2D drawing covers what was drawn
 ---before it. An empty table draws nothing; a wrong number of values, one
----that isn't a number, or a distance that isn't above 0 raises an error.
+---that isn't a number, a distance that isn't above 0, or a wrong or
+---incomplete option raises an error.
 ---@param triangles number[]             16 numbers per triangle; reuse one table across frames
----@param options?  Nekomata.TriBatchOptions  where the texture comes from: `sheet` or `image`, not both; omit for flat triangles
+---@param options?  Nekomata.TriBatchOptions  the texture (`sheet` or `image`, not both; flat triangles without one), and the `rect`, `alpha` and `fog` of the whole batch
 function gfx.tri_batch(triangles, options) end
 
 ---Reads a pixel from `sprites.png`. `index` selects a sprite cell

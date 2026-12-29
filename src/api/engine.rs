@@ -13,7 +13,7 @@ use crate::effect::Effects;
 use crate::images::ImageIndex;
 use crate::input;
 use crate::players::{MAX_PLAYERS, PlayerInput, Players};
-use crate::tri_batch::{Source, read_options, read_triangles};
+use crate::tri_batch::{Options, read_options, read_triangles};
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
 use std::rc::Rc;
@@ -56,17 +56,17 @@ pub(crate) fn tri_batch(
     triangles: &LuaTable,
     options: Option<&LuaTable>,
     buf: &mut Vec<f32>,
-    draw: impl FnOnce(Source, &[f32]),
+    draw: impl FnOnce(Options, &[f32]),
 ) -> Option<String> {
-    let source = match read_options(options) {
-        Ok(source) => source,
+    let options = match read_options(options) {
+        Ok(options) => options,
         Err(e) => return Some(e),
     };
     if let Err(e) = read_triangles(lua, triangles, buf) {
         return Some(e);
     }
     if !buf.is_empty() {
-        draw(source, buf);
+        draw(options, buf);
     }
     None
 }

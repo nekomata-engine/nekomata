@@ -103,6 +103,7 @@ fn each_place_offers_the_names_of_its_kind() {
         r#"if gfx.has_img("|") then"#,
         r#"gfx.tri_batch(tris, { image = "|" })"#,
         "gfx.tri_batch({ f(1), 2 }, {\n  image = '|',\n})",
+        r#"gfx.tri_batch(tris, { rect = { x = 0, y = 0, w = 8, h = 8 }, image = "|" })"#,
     ] {
         assert_eq!(typing.names(code), IMAGES, "{code}");
     }
@@ -177,6 +178,7 @@ fn nothing_is_offered_anywhere_else() {
         r#"gfx.text("|")"#,
         r#"gfx.tri_batch("|")"#,
         r#"gfx.tri_batch(tris, { fog = "|" })"#,
+        r#"gfx.tri_batch(tris, { fog = { image = "|" } })"#,
         r#"gfx.tri_batch(tris, { image = f("|") })"#,
         r#"my.gfx.tri_batch(tris, { image = "|" })"#,
         r#"return { image = "|" }"#,

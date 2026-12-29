@@ -24,38 +24,179 @@ pub(crate) enum Source {
     Image(LuaString),
 }
 
-/// The source that `gfx.tri_batch`'s `options` name. A field it doesn't
-/// know is an error, so a misspelled one isn't a flat batch by surprise.
-pub(crate) fn read_options(options: Option<&LuaTable>) -> Result<Source, String> {
+/// Everything a triangle batch shares, from `gfx.tri_batch`'s `options`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Options {
+    pub(crate) source: Source,
+    /// The part of the source that is the texture; all of it without one.
+    pub(crate) rect: Option<Rect>,
+    /// The **alpha**, not yet held to `0..1`, like every drawing call's.
+    pub(crate) alpha: f32,
+    pub(crate) fog: Option<Fog>,
+}
+
+/// A rectangle of a picture, in whole pixels, at least one each way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rect {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+impl Rect {
+    /// The texture of a batch with `rect` in a picture of this size.
+    /// `None` when the rectangle leaves the picture: like a sprite index
+    /// past the sheet's end, that draws nothing.
+    pub(crate) fn within(rect: Option<Self>, width: f32, height: f32) -> Option<Self> {
+        let all = Self {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        };
+        let rect = rect.unwrap_or(all);
+        let inside =
+            rect.x >= 0.0 && rect.y >= 0.0 && rect.x + rect.w <= width && rect.y + rect.h <= height;
+        inside.then_some(rect)
+    }
+}
+
+/// A fog: nothing of it up to the distance `from`, only its **palette
+/// slot**'s color at `to` and beyond. `to` is always more than `from`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fog {
+    pub(crate) slot: i32,
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+}
+
+/// Reads `gfx.tri_batch`'s `options`. A field it doesn't know is an
+/// error, so a misspelled one isn't a flat batch by surprise.
+pub(crate) fn read_options(options: Option<&LuaTable>) -> Result<Options, String> {
     let mut sheet = false;
     let mut image = None;
+    let mut rect = None;
+    let mut alpha = 1.0;
+    let mut fog = None;
     if let Some(options) = options {
         for pair in options.pairs::<LuaValue, LuaValue>() {
             let (key, value) = pair.map_err(|e| e.to_string())?;
             match &*option_name(&key) {
                 "sheet" => match value {
                     LuaValue::Boolean(on) => sheet = on,
-                    other => return Err(bad_option("sheet", "boolean", &other)),
+                    other => return Err(bad_type("sheet", "boolean", &other)),
                 },
                 "image" => match value {
                     LuaValue::String(name) => image = Some(name),
-                    other => return Err(bad_option("image", "string", &other)),
+                    other => return Err(bad_type("image", "string", &other)),
                 },
+                "rect" => rect = Some(read_rect(&value)?),
+                "alpha" => alpha = number("alpha", &value)?,
+                "fog" => fog = Some(read_fog(&value)?),
                 unknown => {
                     return Err(format!(
-                        "gfx.tri_batch: unknown option '{unknown}'; expected sheet or image"
+                        "gfx.tri_batch: unknown option '{unknown}'; expected sheet, image, rect, alpha or fog"
                     ));
                 }
             }
         }
     }
-    match (sheet, image) {
+    let source = match (sheet, image) {
         (true, Some(_)) => {
-            Err("gfx.tri_batch: options has both sheet and image; expected one of them".to_string())
+            return Err(
+                "gfx.tri_batch: options has both sheet and image; expected one of them".to_string(),
+            );
         }
-        (true, None) => Ok(Source::Sheet),
-        (false, Some(name)) => Ok(Source::Image(name)),
-        (false, None) => Ok(Source::Flat),
+        (true, None) => Source::Sheet,
+        (false, Some(name)) => Source::Image(name),
+        (false, None) => Source::Flat,
+    };
+    if rect.is_some() && source == Source::Flat {
+        return Err("gfx.tri_batch: options has a rect but no sheet or image".to_string());
+    }
+    Ok(Options {
+        source,
+        rect,
+        alpha,
+        fog,
+    })
+}
+
+fn read_rect(value: &LuaValue) -> Result<Rect, String> {
+    let names = ["x", "y", "w", "h"];
+    let values = read_fields("rect", value, names, "x, y, w or h")?;
+    for (name, v) in names.iter().zip(values) {
+        if v.fract() != 0.0 {
+            return Err(bad_value(&format!("rect.{name}"), "whole number", v));
+        }
+    }
+    let [x, y, w, h] = values;
+    for (name, size) in [("rect.w", w), ("rect.h", h)] {
+        if size < 1.0 {
+            return Err(bad_value(name, "1 or more", size));
+        }
+    }
+    Ok(Rect { x, y, w, h })
+}
+
+fn read_fog(value: &LuaValue) -> Result<Fog, String> {
+    let names = ["color", "from", "to"];
+    let [slot, from, to] = read_fields("fog", value, names, "color, from or to")?;
+    if from < 0.0 {
+        return Err(bad_value("fog.from", "0 or more", from));
+    }
+    if to <= from {
+        return Err(bad_value("fog.to", "more than from", to));
+    }
+    Ok(Fog {
+        slot: slot as i32,
+        from,
+        to,
+    })
+}
+
+/// The numbers of the table that is option `name`, in the order of
+/// `fields`. All of them must be there, and nothing else; `expected`
+/// lists them for the error.
+fn read_fields<const N: usize>(
+    name: &str,
+    value: &LuaValue,
+    fields: [&str; N],
+    expected: &str,
+) -> Result<[f32; N], String> {
+    let LuaValue::Table(table) = value else {
+        return Err(bad_type(name, "table", value));
+    };
+    for pair in table.pairs::<LuaValue, LuaValue>() {
+        let (key, _) = pair.map_err(|e| e.to_string())?;
+        let key = option_name(&key);
+        if !fields.contains(&&*key) {
+            return Err(format!(
+                "gfx.tri_batch: unknown option '{name}.{key}'; expected {expected}"
+            ));
+        }
+    }
+    let mut values = [0.0; N];
+    for (into, field) in values.iter_mut().zip(fields) {
+        let value: LuaValue = table.raw_get(field).map_err(|e| e.to_string())?;
+        *into = number(&format!("{name}.{field}"), &value)?;
+    }
+    Ok(values)
+}
+
+/// `value` as the graphics card gets it: a number that isn't NaN or
+/// infinite.
+fn number(name: &str, value: &LuaValue) -> Result<f32, String> {
+    let n = match value {
+        LuaValue::Integer(i) => *i as f32,
+        LuaValue::Number(n) => *n as f32,
+        other => return Err(bad_type(name, "number", other)),
+    };
+    if n.is_finite() {
+        Ok(n)
+    } else {
+        Err(bad_value(name, "finite number", n))
     }
 }
 
@@ -68,13 +209,17 @@ fn option_name(key: &LuaValue) -> String {
     }
 }
 
-fn bad_option(name: &str, expected: &str, got: &LuaValue) -> String {
+fn bad_type(name: &str, expected: &str, got: &LuaValue) -> String {
     // Lua's `type` calls an integer a number too.
     let got = if got.is_number() || got.is_integer() {
         "number"
     } else {
         got.type_name()
     };
+    bad_value(name, expected, got)
+}
+
+fn bad_value(name: &str, expected: &str, got: impl std::fmt::Display) -> String {
     format!("bad options.{name} to 'gfx.tri_batch' ({expected} expected, got {got})")
 }
 
@@ -166,9 +311,18 @@ mod tests {
         Ok(buf)
     }
 
-    fn options(lua: &Lua, source: &str) -> Result<Source, String> {
+    fn options(lua: &Lua, source: &str) -> Result<Options, String> {
         let table: Option<LuaTable> = lua.load(source).eval().unwrap();
         read_options(table.as_ref())
+    }
+
+    fn plain(source: Source) -> Options {
+        Options {
+            source,
+            rect: None,
+            alpha: 1.0,
+            fog: None,
+        }
     }
 
     #[test]
@@ -245,13 +399,73 @@ mod tests {
     fn a_batch_is_flat_unless_its_options_name_a_source() {
         let lua = Lua::new();
         for flat in ["return nil", "return {}", "return { sheet = false }"] {
-            assert_eq!(options(&lua, flat), Ok(Source::Flat), "{flat}");
+            assert_eq!(options(&lua, flat), Ok(plain(Source::Flat)), "{flat}");
         }
-        assert_eq!(options(&lua, "return { sheet = true }"), Ok(Source::Sheet));
-        let Ok(Source::Image(name)) = options(&lua, "return { image = 'track' }") else {
-            panic!("an image by name");
+        assert_eq!(
+            options(&lua, "return { sheet = true }"),
+            Ok(plain(Source::Sheet))
+        );
+        let name = lua.create_string("track").unwrap();
+        assert_eq!(
+            options(&lua, "return { image = 'track' }"),
+            Ok(plain(Source::Image(name)))
+        );
+    }
+
+    #[test]
+    fn a_batch_takes_a_rectangle_an_alpha_and_a_fog() {
+        let lua = Lua::new();
+        assert_eq!(
+            options(
+                &lua,
+                "return {
+                   sheet = true, rect = { x = 16, y = 32.0, w = 16, h = 8 }, alpha = 0.25,
+                   fog = { color = 13, from = 0, to = 40.5 },
+                 }"
+            ),
+            Ok(Options {
+                source: Source::Sheet,
+                rect: Some(Rect {
+                    x: 16.0,
+                    y: 32.0,
+                    w: 16.0,
+                    h: 8.0
+                }),
+                alpha: 0.25,
+                fog: Some(Fog {
+                    slot: 13,
+                    from: 0.0,
+                    to: 40.5
+                }),
+            })
+        );
+    }
+
+    #[test]
+    fn a_rectangle_that_leaves_the_picture_is_no_texture() {
+        let within = |x, y, w, h| Rect::within(Some(Rect { x, y, w, h }), 64.0, 32.0);
+        assert!(within(48.0, 16.0, 16.0, 16.0).is_some(), "the last cell");
+        assert!(within(0.0, 0.0, 64.0, 32.0).is_some(), "all of it");
+        for (x, y, w, h) in [
+            (49.0, 16.0, 16.0, 16.0),
+            (48.0, 17.0, 16.0, 16.0),
+            (-1.0, 0.0, 16.0, 16.0),
+            (0.0, -1.0, 16.0, 16.0),
+            (64.0, 0.0, 1.0, 1.0),
+        ] {
+            assert_eq!(within(x, y, w, h), None, "{x}, {y}, {w}, {h}");
+        }
+    }
+
+    #[test]
+    fn without_a_rectangle_the_texture_is_the_whole_picture() {
+        let all = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 24.0,
+            h: 20.0,
         };
-        assert_eq!(name.to_string_lossy(), "track");
+        assert_eq!(Rect::within(None, 24.0, 20.0), Some(all));
     }
 
     #[test]
@@ -264,11 +478,11 @@ mod tests {
             ),
             (
                 "return { imge = 'track' }",
-                "gfx.tri_batch: unknown option 'imge'; expected sheet or image",
+                "gfx.tri_batch: unknown option 'imge'; expected sheet, image, rect, alpha or fog",
             ),
             (
                 "return { 'track' }",
-                "gfx.tri_batch: unknown option '1'; expected sheet or image",
+                "gfx.tri_batch: unknown option '1'; expected sheet, image, rect, alpha or fog",
             ),
             (
                 "return { image = 3 }",
@@ -277,6 +491,62 @@ mod tests {
             (
                 "return { sheet = 'yes' }",
                 "bad options.sheet to 'gfx.tri_batch' (boolean expected, got string)",
+            ),
+            (
+                "return { rect = { x = 0, y = 0, w = 16, h = 16 } }",
+                "gfx.tri_batch: options has a rect but no sheet or image",
+            ),
+            (
+                "return { sheet = true, rect = 3 }",
+                "bad options.rect to 'gfx.tri_batch' (table expected, got number)",
+            ),
+            (
+                "return { sheet = true, rect = { 0, y = 0, w = 16, h = 16 } }",
+                "gfx.tri_batch: unknown option 'rect.1'; expected x, y, w or h",
+            ),
+            (
+                "return { sheet = true, rect = { x = 0, w = 16, h = 16 } }",
+                "bad options.rect.y to 'gfx.tri_batch' (number expected, got nil)",
+            ),
+            (
+                "return { sheet = true, rect = { x = 0, y = 0, w = 0, h = 16 } }",
+                "bad options.rect.w to 'gfx.tri_batch' (1 or more expected, got 0)",
+            ),
+            (
+                "return { sheet = true, rect = { x = 0, y = 0, w = 16, h = -16 } }",
+                "bad options.rect.h to 'gfx.tri_batch' (1 or more expected, got -16)",
+            ),
+            (
+                "return { sheet = true, rect = { x = 0.5, y = 0, w = 16, h = 16 } }",
+                "bad options.rect.x to 'gfx.tri_batch' (whole number expected, got 0.5)",
+            ),
+            (
+                "return { alpha = 0/0 }",
+                "bad options.alpha to 'gfx.tri_batch' (finite number expected, got NaN)",
+            ),
+            (
+                "return { fog = 13 }",
+                "bad options.fog to 'gfx.tri_batch' (table expected, got number)",
+            ),
+            (
+                "return { fog = { color = 13, start = 10, to = 40 } }",
+                "gfx.tri_batch: unknown option 'fog.start'; expected color, from or to",
+            ),
+            (
+                "return { fog = { from = 10, to = 40 } }",
+                "bad options.fog.color to 'gfx.tri_batch' (number expected, got nil)",
+            ),
+            (
+                "return { fog = { color = 13, from = -1, to = 40 } }",
+                "bad options.fog.from to 'gfx.tri_batch' (0 or more expected, got -1)",
+            ),
+            (
+                "return { fog = { color = 13, from = 40, to = 40 } }",
+                "bad options.fog.to to 'gfx.tri_batch' (more than from expected, got 40)",
+            ),
+            (
+                "return { fog = { color = 13, from = 1, to = math.huge } }",
+                "bad options.fog.to to 'gfx.tri_batch' (finite number expected, got inf)",
             ),
         ] {
             assert_eq!(options(&lua, source), Err(error.to_string()), "{source}");

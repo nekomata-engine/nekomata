@@ -158,9 +158,12 @@ details, no specs.
   copy.
   _Avoid_: buffer, instancing.
 - **Triangle batch** — one drawing call that draws many triangles, flat or
-  textured from the **sprite sheet** or one **image**, each hiding what is
-  farther away.
+  textured from the **sprite sheet** or one **image** (or a repeated
+  rectangle of it), each hiding what is farther away. **Alpha** and
+  **fog** are shared by the whole batch.
   _Avoid_: mesh (that is what a game makes them from), polygon list.
+- **Fog** — a **palette slot** color that a **triangle batch** fades into
+  with distance, until nothing else is left.
 - **Animation** — a named, ordered list of **animation frames** played
   back over time.
   _Avoid_: clip, sequence, anim strip.

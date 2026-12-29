@@ -26,7 +26,7 @@ use crate::effect::Effects;
 use crate::game::{Callbacks, EngineLink, FrameBorrow, GC_PAUSE, GC_STEPMUL, GC_STEPSIZE, Game};
 use crate::images::{ImageIndex, ImageTextures};
 use crate::input;
-use crate::palette::color;
+use crate::palette::{color, tinted};
 use crate::pause::{PauseAction, PauseMenu};
 use crate::render::{draw_error_overlay, draw_render_target, game_view_transform};
 use crate::shader::ShaderManager;
@@ -68,16 +68,6 @@ type ImgExArgs = (LuaString, f32, f32, bool, bool, f32, i32, f32);
 /// Argument tuple for `gfx.img_sspr`: `(name, sx, sy, sw, sh, dx, dy,
 /// alpha?)`.
 type ImgSsprArgs = (LuaString, f32, f32, f32, f32, f32, f32, Option<f32>);
-
-/// Multiplies the user-supplied 0..1 alpha into a palette color's alpha
-/// channel, returning a tinted color ready for `draw_texture_pro`. The
-/// alpha float is clamped so out-of-range values can't push the byte
-/// arithmetic out of the u8 range.
-fn tinted(tint_idx: i32, alpha: f32) -> Color {
-    let mut c = crate::palette::color(tint_idx);
-    c.a = (c.a as f32 * alpha.clamp(0.0, 1.0)) as u8;
-    c
-}
 
 /// Fraction of the monitor the default initial window aims to fill.
 #[cfg(desktop)]
@@ -2106,20 +2096,23 @@ impl Session {
                                 camera: camera.get().offset(),
                             };
                             let options = options.as_ref();
-                            let err = tri_batch(lua, &values, options, &mut buf, |source, values| {
-                                match source {
-                                    Source::Flat => renderer.draw(values, None, view),
+                            let err = tri_batch(lua, &values, options, &mut buf, |options, values| {
+                                let mut draw = |tex: Option<&Texture2D>| {
+                                    renderer.draw(values, tex, &options, view);
+                                };
+                                match &options.source {
+                                    Source::Flat => draw(None),
                                     Source::Sheet => {
                                         if let Some(tex) = sprites_ref {
-                                            renderer.draw(values, Some(tex), view);
+                                            draw(Some(tex));
                                         }
                                     }
                                     Source::Image(name) => draw_image(
                                         image_textures_ref,
                                         images_ref,
-                                        &name,
+                                        name,
                                         None,
-                                        |tex, _| renderer.draw(values, Some(tex), view),
+                                        |tex, _| draw(Some(tex)),
                                     ),
                                 }
                             });
@@ -5071,6 +5064,13 @@ mod tests {
                     \x20   try(flat(16), { image = 'missing' }),\n\
                     \x20   try(flat(15)), try(text), try(behind),\n\
                     \x20   try(flat(16), { shet = true }), try(3), try({}, 3),\n\
+                    \x20   try(flat(16), {\n\
+                    \x20     sheet = true, rect = { x = 16, y = 0, w = 16, h = 16 }, alpha = 0.5,\n\
+                    \x20     fog = { color = gfx.COLOR_BLUE, from = 10, to = 40 },\n\
+                    \x20   }),\n\
+                    \x20   try(flat(16), { sheet = true, rect = { x = 16, y = 0, w = 16 } }),\n\
+                    \x20   try(flat(16), { alpha = 'half' }),\n\
+                    \x20   try(flat(16), { fog = { color = 1, from = 40, to = 10 } }),\n\
                     \x20 }\n\
                     end\n";
         let mut game =
@@ -5088,9 +5088,15 @@ mod tests {
                 line("gfx.tri_batch: triangles has 15 values; expected 16 for each triangle"),
                 line("bad triangles[2] to 'gfx.tri_batch' (number expected, got string)"),
                 line("bad triangles[8] to 'gfx.tri_batch' (distance above 0 expected, got 0)"),
-                line("gfx.tri_batch: unknown option 'shet'; expected sheet or image"),
+                line(
+                    "gfx.tri_batch: unknown option 'shet'; expected sheet, image, rect, alpha or fog"
+                ),
                 line("bad argument #1 to 'gfx.tri_batch' (table expected, got number)"),
                 line("bad argument #2 to 'gfx.tri_batch' (table expected, got number)"),
+                "ok".into(),
+                line("bad options.rect.h to 'gfx.tri_batch' (number expected, got nil)"),
+                line("bad options.alpha to 'gfx.tri_batch' (number expected, got string)"),
+                line("bad options.fog.to to 'gfx.tri_batch' (more than from expected, got 10)"),
             ]
         );
     }

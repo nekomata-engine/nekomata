@@ -51,6 +51,24 @@ added before the division, and so shrink with distance.
 nearest distance of 0.1 made surfaces 0.5 units apart show through each other. Whatever is
 nearer than 1 is cut away.
 
+**A texture repeats, and can be one rectangle of its picture.** The shader does both,
+because WebGL 1 can't repeat a picture of any size, and no graphics card can repeat a
+part of one. `u, v` count from the rectangle's corner, and no pixel outside it is ever
+read. Before a triangle is handed over, its `u, v` are brought near the texture's start,
+where a float is still exact, and a thousandth of a pixel inwards, so an edge from `0` to
+`16` shows exactly those 16 pixels.
+
+**A wrong option is an error, but a rectangle that leaves the picture draws nothing**,
+like a sprite index past the end of the sheet. A picture can shrink in a live reload, and
+that must not stop the game.
+
+**With an alpha below 1, a batch doesn't write its depth.** What is in front hides it, and
+it hides nothing. The game draws its see-through batches last, because the engine doesn't
+sort.
+
+**The fog is in the engine**, because only the graphics card knows each pixel's distance.
+Lua could only fade whole triangles, and a palette has no colors in between.
+
 ## Considered options
 
 - **Number blocks**, Picotron's userdata: rows of numbers outside Lua's tables, with maths

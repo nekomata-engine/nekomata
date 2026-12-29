@@ -2,8 +2,8 @@
 //! vertex buffer and a small shader. All of rlgl's state it changes is
 //! put back after each batch, so the 2D drawing around it never notices.
 
-use super::{CORNER, TRIANGLE};
-use crate::palette::color;
+use super::{CORNER, Fog, Options, Rect, TRIANGLE};
+use crate::palette::{color, tinted};
 use sola_raylib::ffi;
 use sola_raylib::prelude::*;
 
@@ -19,9 +19,11 @@ attribute vec2 vertexTexCoord;
 attribute vec4 vertexColor;
 uniform mat4 mvp;
 varying highp vec2 uv;
+varying highp float viewDistance;
 varying lowp vec4 tint;
 void main() {
   uv = vertexTexCoord;
+  viewDistance = vertexPosition.z;
   tint = vertexColor;
   gl_Position = mvp * vec4(vertexPosition, 1.0);
 }";
@@ -32,41 +34,59 @@ in vec2 vertexTexCoord;
 in vec4 vertexColor;
 uniform mat4 mvp;
 out vec2 uv;
+out float viewDistance;
 out vec4 tint;
 void main() {
   uv = vertexTexCoord;
+  viewDistance = vertexPosition.z;
   tint = vertexColor;
   gl_Position = mvp * vec4(vertexPosition, 1.0);
 }";
 
-// `uv` counts the texture's pixels. The texture repeats here, because
-// WebGL 1 can't repeat one whose sides aren't powers of two. A fully
-// transparent pixel is dropped, or it would hide what is behind it.
+// `uv` counts pixels from the corner of `rect`, the part of the picture
+// that is the texture. It repeats here, because WebGL 1 can't repeat a
+// picture whose sides aren't powers of two, and nothing can repeat a part
+// of one. The clamp is for `mod`, which can round to just below 0 or to the
+// size itself: no pixel outside `rect` is ever read. A fully transparent
+// pixel is dropped, or it would hide what is behind it. `fogRange` is where
+// the fog starts, and 1 over the way to where it is full (0 for no fog).
 #[cfg(any(web, android, feature = "gles"))]
 const FRAGMENT_SHADER: &std::ffi::CStr = c"#version 100
 precision highp float;
 varying highp vec2 uv;
+varying highp float viewDistance;
 varying lowp vec4 tint;
 uniform sampler2D texture0;
 uniform vec2 textureSize0;
+uniform vec4 rect;
+uniform vec3 fogColor;
+uniform vec2 fogRange;
 void main() {
-  vec2 pixel = min(floor(mod(uv, textureSize0)), textureSize0 - 1.0) + 0.5;
-  vec4 c = texture2D(texture0, pixel / textureSize0);
+  vec2 pixel = clamp(floor(mod(uv, rect.zw)), vec2(0.0), rect.zw - 1.0);
+  vec4 c = texture2D(texture0, (rect.xy + pixel + 0.5) / textureSize0);
   if (c.a < 1.0 / 512.0) discard;
-  gl_FragColor = c * tint;
+  c *= tint;
+  float fog = clamp((viewDistance - fogRange.x) * fogRange.y, 0.0, 1.0);
+  gl_FragColor = vec4(mix(c.rgb, fogColor, fog), c.a);
 }";
 #[cfg(not(any(web, android, feature = "gles")))]
 const FRAGMENT_SHADER: &std::ffi::CStr = c"#version 330
 in vec2 uv;
+in float viewDistance;
 in vec4 tint;
 uniform sampler2D texture0;
 uniform vec2 textureSize0;
+uniform vec4 rect;
+uniform vec3 fogColor;
+uniform vec2 fogRange;
 out vec4 finalColor;
 void main() {
-  vec2 pixel = min(floor(mod(uv, textureSize0)), textureSize0 - 1.0) + 0.5;
-  vec4 c = texture(texture0, pixel / textureSize0);
+  vec2 pixel = clamp(floor(mod(uv, rect.zw)), vec2(0.0), rect.zw - 1.0);
+  vec4 c = texture(texture0, (rect.xy + pixel + 0.5) / textureSize0);
   if (c.a < 1.0 / 512.0) discard;
-  finalColor = c * tint;
+  c *= tint;
+  float fog = clamp((viewDistance - fogRange.x) * fogRange.y, 0.0, 1.0);
+  finalColor = vec4(mix(c.rgb, fogColor, fog), c.a);
 }";
 
 /// What the triangles are seen through: the render target's size in
@@ -132,6 +152,9 @@ const IDENTITY: ffi::Matrix = ffi::Matrix {
 struct Program {
     shader: ffi::Shader,
     texture_size: i32,
+    rect: i32,
+    fog_color: i32,
+    fog_range: i32,
 }
 
 impl Program {
@@ -147,11 +170,45 @@ impl Program {
                 crate::msg::warn!("gfx.tri_batch draws nothing: its shader didn't compile");
                 return None;
             }
+            let location = |name: &std::ffi::CStr| ffi::GetShaderLocation(shader, name.as_ptr());
             Some(Self {
                 shader,
-                texture_size: ffi::GetShaderLocation(shader, c"textureSize0".as_ptr()),
+                texture_size: location(c"textureSize0"),
+                rect: location(c"rect"),
+                fog_color: location(c"fogColor"),
+                fog_range: location(c"fogRange"),
             })
         }
+    }
+
+    /// Sets the uniforms of one batch: the picture's size, the part of it
+    /// that repeats, and the fog.
+    ///
+    /// # Safety
+    ///
+    /// On the main thread with the GL context alive, and nothing waiting in
+    /// rlgl's buffer that was drawn with this shader.
+    unsafe fn set_uniforms(&self, size: [f32; 2], rect: Rect, fog: Option<Fog>) {
+        use ffi::ShaderUniformDataType::{
+            SHADER_UNIFORM_VEC2 as VEC2, SHADER_UNIFORM_VEC3 as VEC3, SHADER_UNIFORM_VEC4 as VEC4,
+        };
+        let (fog_color, fog_range) = match fog {
+            Some(fog) => (color(fog.slot), [fog.from, 1.0 / (fog.to - fog.from)]),
+            None => (Color::BLACK, [0.0, 0.0]),
+        };
+        let fog_color = [fog_color.r, fog_color.g, fog_color.b].map(|c| f32::from(c) / 255.0);
+        let rect = [rect.x, rect.y, rect.w, rect.h];
+        let set = |location, value: &[f32], kind| {
+            // SAFETY: the caller's; `value` has as many floats as `kind`
+            // reads, and outlives the call that copies them.
+            unsafe {
+                ffi::SetShaderValue(self.shader, location, value.as_ptr().cast(), kind as i32);
+            }
+        };
+        set(self.texture_size, &size, VEC2);
+        set(self.rect, &rect, VEC4);
+        set(self.fog_color, &fog_color, VEC3);
+        set(self.fog_range, &fog_range, VEC2);
     }
 }
 
@@ -188,9 +245,21 @@ impl TriangleRenderer {
     }
 
     /// Draws `values`, as [`super::read_triangles`] left them, with
-    /// `texture`, or flat without one. Call it inside the render target's
-    /// texture mode.
-    pub(crate) fn draw(&mut self, values: &[f32], texture: Option<&Texture2D>, view: View) {
+    /// `texture`, or flat without one, and the rectangle, alpha and fog of
+    /// `options`. A rectangle that leaves the texture draws nothing. Call it
+    /// inside the render target's texture mode.
+    pub(crate) fn draw(
+        &mut self,
+        values: &[f32],
+        texture: Option<&Texture2D>,
+        options: &Options,
+        view: View,
+    ) {
+        // One white pixel without a texture, which the slot's color tints.
+        let (width, height) = texture.map_or((1.0, 1.0), |t| (t.width as f32, t.height as f32));
+        let Some(rect) = Rect::within(options.rect, width, height) else {
+            return;
+        };
         let Some(program) = self.program.get_or_insert_with(Program::load) else {
             return;
         };
@@ -198,25 +267,15 @@ impl TriangleRenderer {
         // an active texture mode. The flush before keeps the 2D drawing
         // so far out of the new state, the flush after draws the
         // triangles while it holds, and everything changed is put back.
-        // `size` outlives the call that copies it.
         unsafe {
             ffi::rlDrawRenderBatchActive();
             if !self.depth_clear {
                 clear_depth();
                 self.depth_clear = true;
             }
-            let (texture_id, size) = match texture {
-                Some(t) => (t.id, [t.width as f32, t.height as f32]),
-                // One white pixel, which the palette slot's color tints.
-                None => (ffi::rlGetTextureIdDefault(), [1.0, 1.0]),
-            };
+            let texture_id = texture.map_or_else(|| ffi::rlGetTextureIdDefault(), |t| t.id);
             ffi::BeginShaderMode(program.shader);
-            ffi::SetShaderValue(
-                program.shader,
-                program.texture_size,
-                size.as_ptr().cast(),
-                ffi::ShaderUniformDataType::SHADER_UNIFORM_VEC2 as i32,
-            );
+            program.set_uniforms([width, height], rect, options.fog);
             let projection = ffi::rlGetMatrixProjection();
             let modelview = ffi::rlGetMatrixModelview();
             ffi::rlSetMatrixProjection(view.projection());
@@ -227,15 +286,21 @@ impl TriangleRenderer {
             // Both sides of a triangle show.
             ffi::rlDisableBackfaceCulling();
             ffi::rlEnableDepthTest();
+            // What can be seen through hides nothing.
+            if options.alpha < 1.0 {
+                ffi::rlDisableDepthMask();
+            }
 
             // Before `rlBegin`, which takes the texture for its draw.
             ffi::rlSetTexture(texture_id);
             ffi::rlBegin(ffi::RL_TRIANGLES as i32);
-            submit(values);
+            submit(values, rect, options.alpha);
             ffi::rlEnd();
             ffi::rlSetTexture(0);
             ffi::rlDrawRenderBatchActive();
 
+            // Always on outside a batch: a clear of the depth needs it.
+            ffi::rlEnableDepthMask();
             ffi::rlDisableDepthTest();
             ffi::rlEnableBackfaceCulling();
             ffi::rlPopMatrix();
@@ -246,21 +311,47 @@ impl TriangleRenderer {
     }
 }
 
-/// Hands every triangle's corners to rlgl, which draws by itself when its
-/// buffer is full.
+/// How far [`place`] moves a corner towards the triangle's middle, in
+/// pixels of the texture.
+const HAIR: f32 = 1.0 / 1024.0;
+
+/// The `u` or the `v` of a triangle's three corners as the graphics card
+/// gets them, for a texture that repeats every `size` pixels.
+///
+/// They come out as near to the texture's start as they can, which shows the
+/// same: 1,000,000 pixels away, a float has only sixteenths of a pixel left,
+/// and the texture would get ragged edges.
+///
+/// Then each goes a hair nearer to their middle. An edge of the triangle can
+/// run right through the middle of a screen pixel. With `u` exactly at the
+/// end of the texture there, that pixel would already show its other side.
+fn place(corners: [f32; 3], size: f32) -> [f32; 3] {
+    let size = f64::from(size);
+    let lowest = f64::from(corners[0].min(corners[1]).min(corners[2]));
+    let start = (lowest / size).floor() * size;
+    let corners = corners.map(|c| (f64::from(c) - start) as f32);
+    let middle = corners.iter().sum::<f32>() / 3.0;
+    corners.map(|c| c + (middle - c).clamp(-1.0, 1.0) * HAIR)
+}
+
+/// Hands every triangle's corners to rlgl, for a texture of `rect`'s size and
+/// with the batch's `alpha`. rlgl draws by itself when its buffer is full.
 ///
 /// # Safety
 ///
 /// Between `rlBegin(RL_TRIANGLES)` and `rlEnd`.
-unsafe fn submit(values: &[f32]) {
+unsafe fn submit(values: &[f32], rect: Rect, alpha: f32) {
     for triangle in values.as_chunks::<TRIANGLE>().0 {
         let (corners, slot) = triangle.split_at(3 * CORNER);
-        let tint = color(slot[0] as i32);
+        let tint = tinted(slot[0] as i32, alpha);
+        let corners = corners.as_chunks::<CORNER>().0;
+        let us = place([corners[0][3], corners[1][3], corners[2][3]], rect.w);
+        let vs = place([corners[0][4], corners[1][4], corners[2][4]], rect.h);
         // SAFETY: the caller has begun the triangles.
         unsafe {
             ffi::rlColor4ub(tint.r, tint.g, tint.b, tint.a);
-            for &[x, y, distance, u, v] in corners.as_chunks::<CORNER>().0 {
-                ffi::rlTexCoord2f(u, v);
+            for (i, &[x, y, distance, ..]) in corners.iter().enumerate() {
+                ffi::rlTexCoord2f(us[i], vs[i]);
                 ffi::rlVertex3f(x * distance, y * distance, distance);
             }
         }
@@ -286,6 +377,29 @@ unsafe fn clear_depth() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A triangle that shows a 16-pixel texture from edge to edge, one way
+    /// round and the other.
+    #[test]
+    fn a_corner_on_the_textures_edge_is_handed_over_a_hair_inside_it() {
+        let end = 16.0 - HAIR;
+        assert_eq!(place([0.0, 16.0, 16.0], 16.0), [HAIR, end, end]);
+        assert_eq!(place([16.0, 0.0, 0.0], 16.0), [end, HAIR, HAIR]);
+        assert_eq!(place([5.0; 3], 16.0), [5.0; 3], "nothing to be inside of");
+    }
+
+    #[test]
+    fn a_triangle_far_from_the_textures_start_is_handed_over_near_it() {
+        let end = 16.0 - HAIR;
+        // 62,500 textures of 16 pixels further on, and as many before.
+        for start in [1_000_000.0, -1_000_000.0] {
+            let far = [start, start + 16.0, start + 16.0];
+            assert_eq!(place(far, 16.0), [HAIR, end, end], "{start}");
+        }
+        // 1,000,000 is 41,666 textures of 24 pixels, and 16 pixels.
+        let far = [1_000_000.0, 1_000_024.0, 1_000_024.0];
+        assert_eq!(place(far, 24.0), [16.0 + HAIR, 40.0 - HAIR, 40.0 - HAIR]);
+    }
 
     /// Where the graphics card puts a corner: game-space pixels, and a
     /// depth from -1 (nearest) to 1.

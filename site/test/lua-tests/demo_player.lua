@@ -4,6 +4,7 @@
 local DemoPlayer = {}
 
 local pressed
+local held = {}
 
 -- Presses each action in turn, for one frame.
 function DemoPlayer.press(...)
@@ -13,6 +14,12 @@ function DemoPlayer.press(...)
     pressed = nil
     coroutine.yield()
   end
+end
+
+-- Holds these actions down until the next call. Without any, it lets go.
+function DemoPlayer.hold(...)
+  held = {}
+  for _, action in ipairs({ ... }) do held[action] = true end
 end
 
 function DemoPlayer.wait_until(what, done)
@@ -29,6 +36,8 @@ function DemoPlayer.start(script)
   local play = coroutine.wrap(function()
     ---@diagnostic disable-next-line: duplicate-set-field
     input.pressed = function(action) return action == pressed end
+    ---@diagnostic disable-next-line: duplicate-set-field
+    input.held = function(action) return action == pressed or held[action] or false end
     script()
     print("played to the end")
     while true do coroutine.yield() end

@@ -112,13 +112,33 @@ const HOSTS = {
   "win32-x64": "windows-x86_64.zip",
 };
 
+// The hosts that have LuaJIT, and the release archive with their `nekomata-jit`.
+const LUAJIT_HOSTS = {
+  "linux-x64": "linux-x86_64-luajit.tar.gz",
+  "win32-x64": "windows-x86_64-luajit.zip",
+};
+
+/** Puts a release's `nekomata-jit` next to its `nekomata`, which looks for it
+    there to run a LuaJIT game. */
+function addLuaJit(version, binary) {
+  const host = LUAJIT_HOSTS[`${process.platform}-${process.arch}`];
+  if (!host) return;
+  const name = process.platform === "win32" ? "nekomata-jit.exe" : "nekomata-jit";
+  const beside = join(dirname(binary), name);
+  if (existsSync(beside)) return;
+  const dir = join(CACHE, version, "luajit");
+  unpackRelease(version, `nekomata-${version}-${host}`, dir);
+  cpSync(join(dir, name), beside);
+}
+
+const checkoutBinary = () => join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
+
 /**
  * The engine as the checkout has it: the release builds `just site-check`
  * leaves in target/, and the last commit's `SOURCES`.
  */
 function loadCheckout() {
   const version = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^version = "(.*)"/m)[1];
-  const binary = join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
   const runtime = join(ROOT, "target/wasm32-unknown-emscripten/release");
   const dir = join(CACHE, "checkout");
   const web = join(dir, "web");
@@ -127,7 +147,7 @@ function loadCheckout() {
   for (const f of ["nekomata.js", "nekomata.wasm"]) cpSync(join(runtime, f), join(web, f));
   cpSync(join(ROOT, "THIRD_PARTY_LICENSES.md"), join(web, "THIRD_PARTY_LICENSES.md"));
   unpackCommit("HEAD", join(dir, "source"));
-  return new Engine(version, binary, web, join(dir, "source"));
+  return new Engine(version, checkoutBinary(), web, join(dir, "source"));
 }
 
 /**
@@ -139,8 +159,14 @@ export function loadEngine() {
   const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
   const source = join(CACHE, version, "source");
   unpackSource(version, source);
-  return new Engine(version, ...unpackRuntimes(version), source);
+  const [binary, web] = unpackRuntimes(version);
+  addLuaJit(version, binary);
+  return new Engine(version, binary, web, source);
 }
+
+/** The engine's binary alone. Unlike `loadEngine`, it writes nothing for
+    `ENGINE=checkout`, so test files that run side by side can call it. */
+export const loadBinary = () => (process.env.ENGINE === "checkout" ? checkoutBinary() : loadEngine().binary);
 
 /** A release's engine alone, for the community games that stay on it. */
 export function loadPinnedEngine(version) {

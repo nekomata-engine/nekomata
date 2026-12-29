@@ -173,8 +173,9 @@ release would break on the site. Leaves it in site/dist/; `cd site && npm
 run serve` serves it on http://localhost:3536. Needs `emcc` and node 22.
 """)]
 site-check: build-web-release
+    cargo build --release --no-default-features --features luajit --bin nekomata-jit
     cd site && npm ci && npm install --no-save playwright@1.65.1 && npx playwright install chromium
-    cd site && ENGINE=checkout npm run build && npm test && npm run test:games
+    cd site && export ENGINE=checkout && npm run build && npm test && npm run test:games
 
 build:
     cargo build

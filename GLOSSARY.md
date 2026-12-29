@@ -162,6 +162,13 @@ details, no specs.
   rectangle of it), each hiding what is farther away. **Alpha** and
   **fog** are shared by the whole batch.
   _Avoid_: mesh (that is what a game makes them from), polygon list.
+- **3D camera** — the point and direction a 3D scene is seen from, kept by
+  the game or by a library it copied in.
+  _Avoid_: camera alone (that is the **Camera**), viewpoint.
+- **Mesh** — the points and faces of one 3D object, as plain data. It can
+  stand at many places of a scene, and becomes a **triangle batch** each
+  time it is drawn.
+  _Avoid_: model (that is a synth's), 3D object.
 - **Fog** — a **palette slot** color that a **triangle batch** fades into
   with distance, until nothing else is left.
 - **Animation** — a named, ordered list of **animation frames** played

@@ -140,10 +140,11 @@ is only published when they pass.
 
 ## Tests of the libraries
 
-`npm test` also tests the leaderboard and achievements libraries of
-`community/libraries/`, with `nekomata check` on the latest release. The tests are
-Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server and for a
-shop. `test/<library>-demo/` plays the library's demo by pressing the buttons.
+`npm test` also tests the leaderboard, achievements and poly3d libraries of
+`community/libraries/`, with `nekomata check` on the latest release, once on each Lua
+VM. `just site-check` tests them with the checkout's engine. The tests are
+Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server, for a
+shop and for `gfx.tri_batch`. `test/<library>-demo/` plays the library's demo by pressing the buttons.
 A new library
 gets a `test/<library>.test.mjs` that calls `testLibrary` and `testDemo` from
 `test/library.mjs`.

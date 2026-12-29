@@ -11,7 +11,7 @@ local Flight = {}
 local SPEED = 45          -- units per second
 local FAR = 170           -- where things appear, hidden in the fog
 local GAP = 20            -- between one thing and the next
-local TILE, ROWS = 20, 10 -- of the ground
+local TILE = 20           -- of the ground
 local SHOT_SPEED, SHOT_TIME = 170, 0.13
 local SAFE_TIME = 1.5     -- after a hit, in seconds
 
@@ -35,19 +35,6 @@ local function ring(outer, inner, depth)
     table.insert(mesh.faces, { a + 1, b + 1, b + 2, a + 2, color = gfx.COLOR_YELLOW })
     table.insert(mesh.faces, { a + 3, b + 3, b + 1, a + 1, color = gfx.COLOR_ORANGE })
     table.insert(mesh.faces, { a + 2, b + 2, b + 4, a + 4, color = gfx.COLOR_BROWN })
-  end
-  return mesh
-end
-
--- One row of the ground, in two colors.
-local function ground_row()
-  local mesh = { points = {}, faces = {} }
-  for i = -8, 8 do
-    table.insert(mesh.points, { i * TILE, 0, 0 })
-    table.insert(mesh.points, { i * TILE, 0, TILE })
-    local n = #mesh.points
-    local color = i % 2 == 0 and gfx.COLOR_DARK_BLUE or gfx.COLOR_DARK_PURPLE
-    if i < 8 then table.insert(mesh.faces, { n, n + 2, n + 1, n - 1, color = color }) end
   end
   return mesh
 end
@@ -94,14 +81,16 @@ local MESHES = {
   block = Poly3D.box(12, 9, 8, gfx.COLOR_INDIGO, gfx.COLOR_DARK_GRAY, gfx.COLOR_WHITE),
   shot = Poly3D.box(0.2, 0.2, 4, gfx.COLOR_GREEN),
 }
-local GROUND = ground_row()
+local GROUND = { [0] = Poly3D.floor(TILE, TILE, gfx.COLOR_DARK_BLUE), Poly3D.floor(TILE, TILE, gfx.COLOR_DARK_PURPLE) }
 
--- What comes towards the ship: how far it reaches to each side of its middle.
+-- What comes towards the ship: how far it reaches to each side of its middle, how
+-- wide the ship is for it, and the z where it goes away. A ring that was missed
+-- would fill the screen on its way past the viewer, so it goes away earlier.
 local KINDS = {
-  tower = { width = 3, height = 9, depth = 3 },
-  block = { width = 6, height = 4.5, depth = 4 },
-  dart = { width = 2, height = 0.8, depth = 2 },
-  ring = { width = 3, height = 3, depth = 1 },
+  tower = { width = 3, height = 9, depth = 3, ship = 1.2, last_z = -16 },
+  block = { width = 6, height = 4.5, depth = 4, ship = 1.2, last_z = -16 },
+  dart = { width = 2, height = 0.8, depth = 2, ship = 1.2, last_z = -16 },
+  ring = { width = 3, height = 3, depth = 1, ship = 0, last_z = -4 },
 }
 
 ------------------------------------------------------------------------ game
@@ -207,7 +196,8 @@ local function update_things(dt)
     elseif thing.kind == "ring" then
       thing.roll = State.time
     end
-    if State.shield > 0 and not thing.is_done and touches(State.ship, thing.kind == "ring" and 0 or 1.2, thing) then
+    local kind = KINDS[thing.kind]
+    if State.shield > 0 and not thing.is_done and touches(State.ship, kind.ship, thing) then
       thing.is_done = true
       if thing.kind == "ring" then
         State.score = State.score + 50
@@ -217,9 +207,7 @@ local function update_things(dt)
         hit_ship()
       end
     end
-    -- A ring that was missed would fill the screen on its way past the viewer.
-    local is_past = thing.z < (thing.kind == "ring" and -4 or -16)
-    if thing.is_done or is_past then table.remove(State.things, i) end
+    if thing.is_done or thing.z < kind.last_z then table.remove(State.things, i) end
   end
 end
 
@@ -270,19 +258,21 @@ local function draw_sky()
   end
 end
 
-local row = {}
+local tile = {}
 local shadow = {}
 local FLATTEN = Poly3D.combine(Poly3D.scale(1, 0, 1), Poly3D.move(0, 0.1, 0))
 
 local function draw_scene()
   Poly3D.begin(State.eye, FOG)
 
-  -- Every second row is one tile to the side, which makes a checkerboard.
+  -- The ground is a checkerboard that comes closer.
   local passed = math.floor(State.flown / TILE)
-  for i = -1, ROWS - 2 do
-    row.x = (passed + i) % 2 * TILE - TILE / 2
-    row.z = i * TILE - State.flown % TILE
-    Poly3D.draw(GROUND, row)
+  for row = 0, 9 do
+    tile.z = (row - 0.5) * TILE - State.flown % TILE
+    for column = -8, 8 do
+      tile.x = column * TILE
+      Poly3D.draw(GROUND[(passed + row + 1 + column) % 2], tile)
+    end
   end
 
   for _, thing in ipairs(State.things) do Poly3D.draw(MESHES[thing.kind], thing) end

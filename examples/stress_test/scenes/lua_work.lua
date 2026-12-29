@@ -24,6 +24,7 @@
 -- out.
 
 local Rng = require("rng")
+local resize = require("resize")
 
 local CENTER_X, CENTER_Y = 160, 90
 local MAX_START_SPEED = 3 -- per frame, on each axis
@@ -53,13 +54,9 @@ function LuaWork.enter(data)
 end
 
 function LuaWork.set_load(data, load)
-  local points = data.points
-  for i = #points + 1, load do
-    points[i] = new_point(data.rng)
-  end
-  for i = #points, load + 1, -1 do
-    points[i] = nil
-  end
+  resize(data.points, load, function()
+    return new_point(data.rng)
+  end)
 end
 
 function LuaWork.update(data)

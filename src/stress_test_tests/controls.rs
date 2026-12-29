@@ -3,7 +3,7 @@
 //! as the mouse, so a tap here is a click.
 
 use super::{LATE, ON_TIME, PRETEND, StressTest, on_time_up_to};
-use crate::audio_engine::{Event, engine};
+use crate::audio_engine::engine;
 use crate::input::{self, GamepadFamily, InputSource, InputState};
 use crate::synth::SAMPLE_RATE;
 
@@ -89,14 +89,7 @@ impl StressTest {
     /// Runs on until the scene called `scene` runs.
     #[track_caller]
     fn run_to(&mut self, scene: &str) {
-        for _ in 0..60 * 60 {
-            if self.eval::<Option<String>>("State.run.scene").as_deref() == Some(scene) {
-                return;
-            }
-            let load = self.load();
-            self.update(on_time_up_to(100)(load));
-        }
-        panic!("{scene} never ran");
+        self.run_until(on_time_up_to(100), |t| t.scene().as_deref() == Some(scene));
     }
 }
 
@@ -338,8 +331,6 @@ fn a_scene_that_is_skipped_or_ended_cleans_up_once() {
 fn leaving_early_silences_the_voices_and_turns_the_shader_off() {
     for leave in [input::ACTION_BTN3, input::ACTION_BTN2] {
         let mut test = StressTest::start(&["Voices"]);
-        engine().post(Event::StopAll);
-        engine().render_for_test(SAMPLE_RATE as usize);
         test.run_to("Voices");
         engine().render_for_test(1);
         assert!(!engine().held_voices().is_empty());

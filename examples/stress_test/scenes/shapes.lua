@@ -10,9 +10,10 @@
 --   triangle   from the middle of the top edge to both bottom corners, blue
 
 local Rng = require("rng")
+local resize = require("resize")
 
 local SIZE = 16 -- of the box, in pixels
-local HALF = 8
+local HALF = SIZE / 2
 local KINDS = { "rectangle", "circle", "line", "triangle" }
 
 local function new_shape(rng, kind)
@@ -34,13 +35,9 @@ function Shapes.enter(data)
 end
 
 function Shapes.set_load(data, load)
-  local shapes = data.shapes
-  for i = #shapes + 1, load do
-    shapes[i] = new_shape(data.rng, KINDS[(i - 1) % #KINDS + 1])
-  end
-  for i = #shapes, load + 1, -1 do
-    shapes[i] = nil
-  end
+  resize(data.shapes, load, function(i)
+    return new_shape(data.rng, KINDS[(i - 1) % #KINDS + 1])
+  end)
 end
 
 -- The shapes stay where they are, so that only drawing them is measured.

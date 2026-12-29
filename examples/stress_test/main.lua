@@ -8,30 +8,19 @@
 -- one is made of, scenes/ each scene with its exact load, and run.lua takes
 -- the scenes one by one. start_screen.lua and buttons.lua are the controls.
 --
--- docs/stress-test.md says how to run it on each platform and what a limit
--- means, and keeps the results of real machines. In short, use a release
--- build in fullscreen, and leave the window focused: a game in the background
--- is paused.
---   Desktop: `just stress-test` runs it on lua55 and `just stress-test luajit`
---     on nekomata-jit.
---   Web: `just package-web-zip stress_test` makes a release build in
---     target/web/, and `just serve-web` serves it. Go fullscreen with the
---     button on the start screen, and stay in it: the game isn't told when Esc
---     leaves it or the browser refuses it, so the results wouldn't say so.
---     They are in the browser's console too.
---   Android: `just build-android` makes the release template, and
---     `cargo run -- export examples/stress_test --target android
---     --template-path target/android-template` the APK. The results are in
---     `adb logcat -s nekomata` too.
+-- Start it with `just stress-test`, or `just stress-test luajit` for that Lua
+-- VM. docs/stress-test.md says how to run it on the web and Android and what a
+-- limit means, and keeps the results of real machines.
 -- `just example stress_test` runs it in dev mode, on a debug build: good for
 -- working on a scene, not for its limit. The results say so.
 
 local Buttons = require("buttons")
+local Layout = require("layout")
 local Run = require("run")
 local StartScreen = require("start_screen")
 
-local MARGIN = 4
-local LINE_HEIGHT = 12
+local MARGIN = Layout.MARGIN
+local LINE_HEIGHT = Layout.LINE_HEIGHT
 local MIN_LINE_HEIGHT = 9 -- the font's letters are this high
 local INDENT = 12 -- of the rest of a result too long for the screen
 local READOUT_W = 130
@@ -69,9 +58,9 @@ end
 function _update(dt)
   local run = State.run
   if not run then
-    local names
-    State.picked, names = StartScreen.update(State.picked, State.pointer)
-    if names then State.run = Run.new(names) end
+    local scenes
+    State.picked, scenes = StartScreen.update(State.picked, State.pointer)
+    if scenes then State.run = Run.new(scenes) end
     return
   end
 
@@ -116,7 +105,7 @@ end
 local function draw_results(run)
   local rows = {}
   for i, line in ipairs(run.lines) do
-    add_wrapped(rows, line, i == 1 and run.warned and gfx.COLOR_ORANGE or gfx.COLOR_WHITE)
+    add_wrapped(rows, line, run.warnings[i] and gfx.COLOR_ORANGE or gfx.COLOR_WHITE)
   end
   local fitting_height = math.floor((BUTTON_Y - MARGIN) / #rows)
   local line_height = math.max(MIN_LINE_HEIGHT, math.min(LINE_HEIGHT, fitting_height))

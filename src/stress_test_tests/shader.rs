@@ -28,10 +28,10 @@ pub(super) fn same_program(name: &str) -> String {
 /// Runs the shader scene to its end, and checks that its shader was on
 /// with the load for its rounds until then.
 #[track_caller]
-fn finish(mut machine: impl FnMut(i64) -> f32) -> Vec<String> {
+fn finish(machine: impl FnMut(i64) -> f32) -> Vec<String> {
     let mut test = StressTest::start(&["Shader"]);
     test.draw_scene(1);
-    while !test.finished() {
+    test.run_to_end(machine, |test| {
         let load = test.load();
         test.draw();
         let shader = test.game.link().shader.clone();
@@ -41,12 +41,10 @@ fn finish(mut machine: impl FnMut(i64) -> f32) -> Vec<String> {
             panic!("the shader isn't told its rounds");
         };
         assert_eq!(rounds, load as f32);
-        drop(shader);
-        test.update(machine(load));
-    }
+    });
     let shader = test.game.link().shader.clone();
     assert_eq!(shader.borrow().requested_for_test(), Some(None));
-    test.draw()
+    test.results()
 }
 
 #[test]

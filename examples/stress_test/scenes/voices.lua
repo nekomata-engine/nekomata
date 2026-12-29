@@ -12,6 +12,8 @@
 -- scene probably reaches its cap there. In the web build it shares the page's
 -- main thread with the game.
 
+local resize = require("resize")
+
 local MAX_VOICES = 32 -- the engine's voice limit
 local BASE_FREQ = 55 -- Hz
 
@@ -28,13 +30,12 @@ end
 
 function Voices.set_load(data, load)
   local voices = data.voices
-  for i = #voices + 1, load do
-    voices[i] = synth.sfx({ freq = i * BASE_FREQ, volume = 1 / MAX_VOICES, shape = synth.ADSR })
-  end
-  for i = #voices, load + 1, -1 do
+  for i = load + 1, #voices do
     synth.stop(voices[i])
-    voices[i] = nil
   end
+  resize(voices, load, function(i)
+    return synth.sfx({ freq = i * BASE_FREQ, volume = 1 / MAX_VOICES, shape = synth.ADSR })
+  end)
 end
 
 function Voices.update() end

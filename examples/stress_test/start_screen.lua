@@ -3,32 +3,32 @@
 -- when there are more.
 
 local Buttons = require("buttons")
-local Run = require("run")
+local Layout = require("layout")
+local Platform = require("platform")
+local Scenes = require("scenes")
 
 local StartScreen = {}
 
 local ALL_SCENES = "All scenes"
 local FULLSCREEN = "Fullscreen"
 
-local MARGIN = 4
-local TOP = 32 -- of the buttons, below two lines of text
+local MARGIN = Layout.MARGIN
+local TOP = 2 * (MARGIN + Layout.LINE_HEIGHT) -- of the buttons, below two lines of text
 local COLUMNS = 2
 local GAP = 3
 local MAX_ROW_HEIGHT = 27
 
 local function fullscreen_label()
-  -- A web game isn't told when the player leaves fullscreen with Esc.
-  if neko.PLATFORM == "web" then return "Fullscreen (tap or key)" end
+  if not Platform.knows_fullscreen() then return "Fullscreen (tap or key)" end
   return neko.is_fullscreen() and "Fullscreen: on" or "Fullscreen: off"
 end
 
-local function layout()
+local function place_buttons()
   local buttons = { { name = ALL_SCENES, label = ALL_SCENES } }
-  for _, name in ipairs(Run.all_scenes()) do
-    buttons[#buttons + 1] = { name = name, label = name }
+  for _, scene in ipairs(Scenes) do
+    buttons[#buttons + 1] = { name = scene.name, label = scene.name, scene = scene }
   end
-  -- An Android game always covers the screen.
-  if neko.PLATFORM ~= "android" then
+  if Platform.offers_fullscreen() then
     buttons[#buttons + 1] = { name = FULLSCREEN, label = fullscreen_label() }
   end
   local rows = math.ceil(#buttons / COLUMNS)
@@ -55,10 +55,10 @@ local function move(at, count)
 end
 
 -- Runs one frame. `picked` is the button the keyboard and gamepads are on, by
--- its place in the list. Returns the new one, and the names of the scenes to
--- run once the player has chosen.
+-- its place in the list. Returns the new one, and the list of scenes to run
+-- once the player has chosen.
 function StartScreen.update(picked, pointer)
-  local buttons = layout()
+  local buttons = place_buttons()
   picked = move(math.min(picked, #buttons), #buttons)
 
   local used = Buttons.used(buttons, pointer)
@@ -68,13 +68,12 @@ function StartScreen.update(picked, pointer)
     by_gamepad = input.last_source() == input.SOURCE_GAMEPAD
   end
   if used == FULLSCREEN then
-    -- A browser gives fullscreen after a tap, a click or a key, and refuses a
-    -- gamepad.
-    if not (neko.PLATFORM == "web" and by_gamepad) then neko.toggle_fullscreen() end
+    if not by_gamepad or Platform.gamepad_switches_fullscreen() then neko.toggle_fullscreen() end
   elseif used == ALL_SCENES then
-    return picked, Run.all_scenes()
-  elseif used then
-    return picked, { used }
+    return picked, Scenes
+  end
+  for _, button in ipairs(buttons) do
+    if button.scene and button.name == used then return picked, { button.scene } end
   end
   return picked
 end
@@ -82,7 +81,7 @@ end
 local function describe_controls()
   if input.last_source() == input.SOURCE_GAMEPAD then
     return string.format("D-pad: choose  %s: start", input.mapping_for(input.BTN1) or "?")
-  elseif neko.PLATFORM == "android" then
+  elseif not Platform.shows_keys() then
     return "Tap to start"
   end
   local keys = {}
@@ -96,10 +95,10 @@ function StartScreen.draw(picked, pointer)
   local controls = describe_controls()
   gfx.text("Stress test", MARGIN, MARGIN, gfx.COLOR_YELLOW)
   gfx.text(controls, neko.GAME_W - MARGIN - neko.measure_text(controls), MARGIN, gfx.COLOR_LIGHT_GRAY)
-  if neko.PLATFORM == "web" or (neko.PLATFORM ~= "android" and not neko.is_fullscreen()) then
-    gfx.text("Go fullscreen first: a shader costs more in it", MARGIN, MARGIN + 12, gfx.COLOR_WHITE)
+  if not Platform.knows_fullscreen() or not Platform.covers_screen() then
+    gfx.text("Go fullscreen first: a shader costs more in it", MARGIN, MARGIN + Layout.LINE_HEIGHT, gfx.COLOR_WHITE)
   end
-  local buttons = layout()
+  local buttons = place_buttons()
   Buttons.draw(buttons, pointer, buttons[math.min(picked, #buttons)].name)
 end
 

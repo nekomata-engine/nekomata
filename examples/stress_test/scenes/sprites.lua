@@ -6,6 +6,7 @@
 -- has left the screen comes back in on the other side.
 
 local Rng = require("rng")
+local resize = require("resize")
 
 local MAX_SPEED = 3 -- pixels per frame
 
@@ -35,13 +36,9 @@ function Sprites.enter(data)
 end
 
 function Sprites.set_load(data, load)
-  local sprites = data.sprites
-  for i = #sprites + 1, load do
-    sprites[i] = new_sprite(data.rng, i % 2 + 1)
-  end
-  for i = #sprites, load + 1, -1 do
-    sprites[i] = nil
-  end
+  resize(data.sprites, load, function(i)
+    return new_sprite(data.rng, i % 2 + 1)
+  end)
 end
 
 function Sprites.update(data)

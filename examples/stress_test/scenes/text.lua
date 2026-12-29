@@ -9,6 +9,7 @@
 -- stays at a random whole pixel where all of it is on the screen.
 
 local Rng = require("rng")
+local resize = require("resize")
 
 local LABEL = "Enemy score %04d"
 local LABEL_W = 96
@@ -35,13 +36,9 @@ function Text.enter(data)
 end
 
 function Text.set_load(data, load)
-  local labels = data.labels
-  for i = #labels + 1, load do
-    labels[i] = new_label(data.rng)
-  end
-  for i = #labels, load + 1, -1 do
-    labels[i] = nil
-  end
+  resize(data.labels, load, function()
+    return new_label(data.rng)
+  end)
 end
 
 function Text.update(data)

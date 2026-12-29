@@ -7,6 +7,8 @@
 --   label   the text on it
 --   action  optional: the input action that does the same, such as input.BTN1
 
+local Platform = require("platform")
+
 local Buttons = {}
 
 -- What the mouse or finger is doing, for the caller to keep between frames.
@@ -48,7 +50,7 @@ end
 -- none until a gamepad is used.
 local function full_label(button)
   if not button.action then return button.label end
-  if neko.PLATFORM == "android" and input.last_source() ~= input.SOURCE_GAMEPAD then return button.label end
+  if not Platform.shows_keys() and input.last_source() ~= input.SOURCE_GAMEPAD then return button.label end
   local key = input.mapping_for(button.action)
   return key and string.format("%s (%s)", button.label, key) or button.label
 end

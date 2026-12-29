@@ -89,6 +89,8 @@ impl StressTest {
     /// Starts a run of `scenes` once `setup`, which may add some, has run.
     fn start_after(setup: &str, scenes: &[&str]) -> Self {
         let audio = crate::audio_engine::lock_engine_for_test();
+        silence_engine();
+        assert_eq!(engine().sounding_for_test(), 0);
         let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(Path::new(
             "examples/stress_test/main.lua",
         )));
@@ -105,16 +107,29 @@ impl StressTest {
         crate::api::install_print(lua, move |line| sink.borrow_mut().push(line.to_owned()))
             .unwrap();
         lua.load(setup).exec().unwrap();
-        lua.load("State.run = require('run').new({ ... })")
-            .call::<()>(LuaVariadic::from_iter(scenes.iter().copied()))
-            .unwrap();
         let stand_ins = StandIns::new(lua).unwrap();
-        Self {
+        let mut test = Self {
             game,
             stand_ins,
             log,
             _audio: audio,
-        }
+        };
+        test.run(scenes);
+        test
+    }
+
+    /// Starts a run of the scenes with these names, whatever ran before.
+    fn run(&mut self, scenes: &[&str]) {
+        let names = LuaVariadic::from_iter(scenes.iter().copied());
+        let lua = self.game.frame().lua;
+        lua.load(
+            "local by_name, scenes = {}, {}
+             for _, scene in ipairs(require('scenes')) do by_name[scene.name] = scene end
+             for i, name in ipairs({ ... }) do scenes[i] = assert(by_name[name], name) end
+             State.run = require('run').new(scenes)",
+        )
+        .call::<()>(names)
+        .unwrap();
     }
 
     fn eval<T: FromLuaMulti>(&mut self, expression: &str) -> T {
@@ -171,18 +186,59 @@ impl StressTest {
         self.eval("State.run.finished")
     }
 
-    /// Runs to the results on a machine whose frames take what `machine`
-    /// says of the load, and gives the results: the lines on the screen,
-    /// without the button below them.
-    fn finish(&mut self, mut machine: impl FnMut(i64) -> f32) -> Vec<String> {
+    /// The name of the scene that runs now.
+    fn scene(&mut self) -> Option<String> {
+        self.eval("State.run.scene and State.run.scene.name")
+    }
+
+    /// The names of every scene, in the order they run.
+    fn scenes(&mut self) -> Vec<String> {
+        self.eval(
+            "(function()
+               local names = {}
+               for i, scene in ipairs(require('scenes')) do names[i] = scene.name end
+               return names
+             end)()",
+        )
+    }
+
+    /// Runs until `done`, asked before every frame, on a machine whose
+    /// frames take what `machine` says of the load.
+    #[track_caller]
+    fn run_until(
+        &mut self,
+        mut machine: impl FnMut(i64) -> f32,
+        mut done: impl FnMut(&mut Self) -> bool,
+    ) {
         for _ in 0..MAX_FRAMES {
-            if self.finished() {
-                return self.results();
+            if done(self) {
+                return;
             }
             let dt = machine(self.load());
             self.update(dt);
         }
-        panic!("the run never ends; the log is {:#?}", self.log.borrow());
+        panic!("it never comes; the log is {:#?}", self.log.borrow());
+    }
+
+    /// Runs to the results, with `check` before every frame.
+    #[track_caller]
+    fn run_to_end(&mut self, machine: impl FnMut(i64) -> f32, mut check: impl FnMut(&mut Self)) {
+        self.run_until(machine, |test| {
+            let finished = test.finished();
+            if !finished {
+                check(test);
+            }
+            finished
+        });
+    }
+
+    /// Runs to the results on a machine whose frames take what `machine`
+    /// says of the load, and gives the results: the lines on the screen,
+    /// without the button below them.
+    #[track_caller]
+    fn finish(&mut self, machine: impl FnMut(i64) -> f32) -> Vec<String> {
+        self.run_to_end(machine, |_| ());
+        self.results()
     }
 
     /// The lines of the results on the screen, without the button below.
@@ -196,13 +252,7 @@ impl StressTest {
     /// Runs and draws `frames` frames of the scene that runs now, or of the
     /// first one while the display is still checked.
     fn draw_scene(&mut self, frames: usize) {
-        for _ in 0..60 * 4 {
-            if self.load() > 0 {
-                break;
-            }
-            self.update(ON_TIME);
-        }
-        assert!(self.load() > 0, "the first scene never started");
+        self.run_until(|_| ON_TIME, |test| test.load() > 0);
         for _ in 0..frames {
             self.update(ON_TIME);
             self.draw();
@@ -214,10 +264,16 @@ impl StressTest {
 /// that the next test on the shared engine starts in silence.
 impl Drop for StressTest {
     fn drop(&mut self) {
-        crate::song_registry::stop_all();
-        engine().post(Event::StopAll);
-        engine().render_for_test(SAMPLE_RATE as usize);
+        silence_engine();
     }
+}
+
+/// Stops every song and voice on the engine all tests share, and renders
+/// until they have faded.
+fn silence_engine() {
+    crate::song_registry::stop_all();
+    engine().post(Event::StopAll);
+    engine().render_for_test(SAMPLE_RATE as usize);
 }
 
 /// A machine that is on time up to a load of `most`, and late above it.
@@ -372,10 +428,9 @@ fn the_results_name_the_engine_and_what_makes_them_not_count() {
 #[test]
 fn a_result_is_logged_as_soon_as_it_is_known_and_reads_as_on_screen() {
     let mut test = StressTest::start_after(PRETEND, &["Pretend", "Pretend"]);
-    while test.eval::<i64>("State.run.position") < 2 {
-        let load = test.load();
-        test.update(on_time_up_to(100)(load));
-    }
+    test.run_until(on_time_up_to(100), |t| {
+        t.eval::<i64>("State.run.position") == 2
+    });
     assert_eq!(test.log.borrow().len(), 2, "{:#?}", test.log.borrow());
     let results = test.finish(on_time_up_to(100));
     assert_eq!(results.len(), 3);
@@ -417,14 +472,11 @@ fn all_scenes_runs_and_draws_every_scene_by_itself() {
     let mut test = StressTest::start(&[]);
     test.eval::<()>("_init()");
     test.press(input::ACTION_BTN1);
-    let scenes: Vec<String> = test.eval("require('run').all_scenes()");
+    let scenes = test.scenes();
     assert!(!scenes.is_empty());
     for scene in &scenes {
         // Late from its first load on: the quickest way to the next one.
-        while test.eval::<Option<String>>("State.run.scene").as_ref() != Some(scene) {
-            assert!(!test.finished(), "{scene} never ran");
-            test.update(LATE);
-        }
+        test.run_until(|_| LATE, |t| t.scene().as_ref() == Some(scene));
         test.draw_scene(3);
     }
     let results = test.finish(|_| LATE);
@@ -432,20 +484,20 @@ fn all_scenes_runs_and_draws_every_scene_by_itself() {
     assert_eq!(results.len(), 2 + scenes.len(), "{results:#?}");
 }
 
-/// The generator is the "minimal standard" one, whose authors give this
-/// check: from seed 1, the 10,000th number is 1043618065.
 /// A run's row takes the limits in the order the results show them.
 #[test]
 fn the_results_file_has_a_column_for_every_scene_in_the_order_they_run() {
     let file = std::fs::read_to_string(RESULTS_FILE).unwrap();
     let header = file.lines().find(|l| l.starts_with("| Date")).unwrap();
     let columns: Vec<&str> = header.trim_matches('|').split('|').map(str::trim).collect();
-    let scenes: Vec<String> = StressTest::pretend().eval("require('run').all_scenes()");
+    let scenes = StressTest::pretend().scenes();
     // The last one is the test's own.
     let real = &scenes[..scenes.len() - 1];
     assert_eq!(columns[columns.len() - real.len()..], *real);
 }
 
+/// The generator is the "minimal standard" one, whose authors give this
+/// check: from seed 1, the 10,000th number is 1043618065.
 #[test]
 fn random_numbers_are_the_same_on_every_lua_vm() {
     let mut test = StressTest::start(&[]);

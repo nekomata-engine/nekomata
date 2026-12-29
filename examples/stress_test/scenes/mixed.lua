@@ -6,8 +6,8 @@
 -- Every 10th also has a label, and every 5th makes a short-lived table. A
 -- song plays and a light shader stays on, whatever the load.
 --
--- Exactly, on a screen of 320 x 180 pixels, with x and y an enemy's top left
--- corner:
+-- Exactly, at a game resolution of 320 x 180 and with 16 x 16 sprites, where x
+-- and y are an enemy's top left corner:
 --
 -- Swarms. Enemies 1 to 100 are the first swarm, 101 to 200 the second, and
 --   so on. An enemy only sees its own swarm, and every swarm is spread over
@@ -49,7 +49,9 @@
 --   tracks of 32 steps each, 4 steps a beat at 120 beats a minute, so 4
 --   seconds. Each track plays one voice at a time, on an instrument of its
 --   own in instruments/. The lead and the pad feed the reverb, and the lead
---   and the hat the delay.
+--   and the hat the delay. The instruments are copies of examples/band's, and
+--   stay as they are when band's are tuned: a change to them would change the
+--   load, and past results would no longer compare.
 -- Shader. shaders/light.fs, and light_es.fs for the web and Android: a warm
 --   light in the middle of the screen. For every pixel of the window, p is
 --   its place in the picture, from (-1, -1) to (1, 1), and the color of the
@@ -58,11 +60,12 @@
 --   It is one texture read and a handful of multiplications.
 
 local Rng = require("rng")
+local resize = require("resize")
 local Song = require("songs.mixed")
 
 local SWARM = 100 -- enemies
 
-local MAX_X = 304
+local MAX_X = neko.GAME_W - neko.SPRITE_SIZE
 local MIN_Y = 4 -- leaves room for the health bar
 local MAX_Y = 148 -- leaves room for the label
 local SPEED = 1 -- pixels per frame on each axis
@@ -212,13 +215,9 @@ function Mixed.enter(data)
 end
 
 function Mixed.set_load(data, load)
-  local enemies = data.enemies
-  for i = #enemies + 1, load do
-    enemies[i] = new_enemy(data.rng, i)
-  end
-  for i = #enemies, load + 1, -1 do
-    enemies[i] = nil
-  end
+  resize(data.enemies, load, function(i)
+    return new_enemy(data.rng, i)
+  end)
 end
 
 function Mixed.update(data)

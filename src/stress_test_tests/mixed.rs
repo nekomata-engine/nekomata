@@ -1,18 +1,15 @@
 use super::shader::same_program;
 use super::{ON_TIME, StressTest, assert_just_below, limit_of, on_time_up_to};
-use crate::audio_engine::{Event, engine};
+use crate::audio_engine::engine;
 use crate::input;
 use crate::synth::SAMPLE_RATE;
 
 /// A run of the mixed scene, up to its first frame, on an engine that
-/// played nothing before.
+/// renders its instruments.
 fn start() -> StressTest {
     let mut test = StressTest::start(&["Mixed"]);
     engine().install_part_renderers_for_test();
     engine().set_sequencing_paused(false);
-    engine().post(Event::StopAll);
-    engine().render_for_test(SAMPLE_RATE as usize);
-    assert_eq!(engine().sounding_for_test(), 0);
     test.draw_scene(1);
     test
 }
@@ -159,21 +156,17 @@ fn an_enemy_finds_about_as_many_neighbours_at_any_load() {
 #[test]
 fn the_mixed_scene_plays_its_song_and_keeps_its_shader_on_until_it_ends() {
     let mut test = start();
-    let mut machine = on_time_up_to(120);
-    let mut seconds = 0;
-    while !test.finished() {
-        assert_eq!(shader(&test).as_deref(), Some("light"));
-        let peak = peak(1);
-        assert!(peak > 0.05, "silent after {seconds} s: {peak}");
-        assert!(peak < 1.0, "clips after {seconds} s: {peak}");
-        for _ in 0..60 {
-            if !test.finished() {
-                let load = test.load();
-                test.update(machine(load));
-            }
+    let mut frames = 0;
+    test.run_to_end(on_time_up_to(120), |test| {
+        assert_eq!(shader(test).as_deref(), Some("light"));
+        if frames % 60 == 0 {
+            let (peak, seconds) = (peak(1), frames / 60);
+            assert!(peak > 0.05, "silent after {seconds} s: {peak}");
+            assert!(peak < 1.0, "clips after {seconds} s: {peak}");
         }
-        seconds += 1;
-    }
+        frames += 1;
+    });
+    let seconds = frames / 60;
     assert!(seconds > 12, "over after {seconds} s");
     assert_all_stopped(&test);
 }

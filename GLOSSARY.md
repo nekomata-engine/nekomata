@@ -147,8 +147,8 @@ details, no specs.
 - **Image** — a **project** image file addressed by name, drawn whole or
   by a source rectangle; never cut into a grid or addressed by **sprite
   index**.
-- **Tint** — a **palette slot** color multiplied over a sprite or text as
-  it is drawn.
+- **Tint** — a **palette slot** color multiplied over a sprite, text or a
+  textured triangle as it is drawn.
 - **Alpha** — per-draw opacity in `0..1`, `1` being opaque.
 - **Extended variant (`_ex`)** — a drawing or sound call that takes every
   optional parameter of its plain counterpart, all required. The plain

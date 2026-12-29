@@ -8,15 +8,17 @@
 -- one is made of, scenes/ each scene with its exact load, and run.lua takes
 -- the scenes one by one. start_screen.lua and buttons.lua are the controls.
 --
--- To get numbers worth keeping, use a release build in fullscreen, and leave
--- the window focused: a game in the background is paused.
+-- docs/stress-test.md says how to run it on each platform and what a limit
+-- means, and keeps the results of real machines. In short, use a release
+-- build in fullscreen, and leave the window focused: a game in the background
+-- is paused.
 --   Desktop: `just stress-test` runs it on lua55 and `just stress-test luajit`
 --     on nekomata-jit.
 --   Web: `just package-web-zip stress_test` makes a release build in
 --     target/web/, and `just serve-web` serves it. Go fullscreen with the
 --     button on the start screen, and stay in it: the game isn't told when Esc
---     leaves it, so the results wouldn't say so. The results are in the
---     browser's console too.
+--     leaves it or the browser refuses it, so the results wouldn't say so.
+--     They are in the browser's console too.
 --   Android: `just build-android` makes the release template, and
 --     `cargo run -- export examples/stress_test --target android
 --     --template-path target/android-template` the APK. The results are in

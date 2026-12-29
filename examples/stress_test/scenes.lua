@@ -1,5 +1,5 @@
 -- The scenes, in the order they run. To add one, write its file in
--- `scenes/` and list it here.
+-- `scenes/`, list it here, and give it a column in docs/stress-test.md.
 --
 -- A scene is a table with
 --   name        what the screen and the results call it

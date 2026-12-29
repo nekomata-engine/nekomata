@@ -30,6 +30,8 @@ use crate::input::{self, InputState};
 use crate::synth::SAMPLE_RATE;
 use crate::vfs::{FsBacked, VirtualFs};
 
+/// The file the maintainer keeps the results of real machines in.
+const RESULTS_FILE: &str = "docs/stress-test.md";
 /// The frame time of a machine that keeps up with a 60 Hz display.
 const ON_TIME: f32 = 1.0 / 60.0;
 /// One that doesn't.
@@ -432,6 +434,18 @@ fn all_scenes_runs_and_draws_every_scene_by_itself() {
 
 /// The generator is the "minimal standard" one, whose authors give this
 /// check: from seed 1, the 10,000th number is 1043618065.
+/// A run's row takes the limits in the order the results show them.
+#[test]
+fn the_results_file_has_a_column_for_every_scene_in_the_order_they_run() {
+    let file = std::fs::read_to_string(RESULTS_FILE).unwrap();
+    let header = file.lines().find(|l| l.starts_with("| Date")).unwrap();
+    let columns: Vec<&str> = header.trim_matches('|').split('|').map(str::trim).collect();
+    let scenes: Vec<String> = StressTest::pretend().eval("require('run').all_scenes()");
+    // The last one is the test's own.
+    let real = &scenes[..scenes.len() - 1];
+    assert_eq!(columns[columns.len() - real.len()..], *real);
+}
+
 #[test]
 fn random_numbers_are_the_same_on_every_lua_vm() {
     let mut test = StressTest::start(&[]);

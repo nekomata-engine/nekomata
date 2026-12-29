@@ -231,9 +231,9 @@ pub fn color(c: impl Into<i32>) -> Color {
 }
 
 /// Multiplies the user-supplied 0..1 alpha into a palette color's alpha
-/// channel, returning a tinted color ready for `draw_texture_pro`. The
-/// alpha float is clamped so out-of-range values can't push the byte
-/// arithmetic out of the u8 range.
+/// channel, returning the color that `draw_texture_pro` or a **triangle
+/// batch** multiplies over its texture. The alpha float is clamped so
+/// out-of-range values can't push the byte arithmetic out of the u8 range.
 pub(crate) fn tinted(tint_idx: i32, alpha: f32) -> Color {
     let mut c = color(tint_idx);
     c.a = (c.a as f32 * alpha.clamp(0.0, 1.0)) as u8;

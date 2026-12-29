@@ -3,6 +3,7 @@
 
 pub(crate) mod renderer;
 
+use crate::render::SrcRect;
 use mlua::prelude::*;
 
 /// The numbers of one triangle: `x, y, distance, u, v` for each of its
@@ -28,38 +29,12 @@ pub(crate) enum Source {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Options {
     pub(crate) source: Source,
-    /// The part of the source that is the texture; all of it without one.
-    pub(crate) rect: Option<Rect>,
+    /// The part of the source that is the texture, in whole pixels and at
+    /// least one each way; all of it without one.
+    pub(crate) rect: Option<SrcRect>,
     /// The **alpha**, not yet held to `0..1`, like every drawing call's.
     pub(crate) alpha: f32,
     pub(crate) fog: Option<Fog>,
-}
-
-/// A rectangle of a picture, in whole pixels, at least one each way.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rect {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) w: f32,
-    pub(crate) h: f32,
-}
-
-impl Rect {
-    /// The texture of a batch with `rect` in a picture of this size.
-    /// `None` when the rectangle leaves the picture: like a sprite index
-    /// past the sheet's end, that draws nothing.
-    pub(crate) fn within(rect: Option<Self>, width: f32, height: f32) -> Option<Self> {
-        let all = Self {
-            x: 0.0,
-            y: 0.0,
-            w: width,
-            h: height,
-        };
-        let rect = rect.unwrap_or(all);
-        let inside =
-            rect.x >= 0.0 && rect.y >= 0.0 && rect.x + rect.w <= width && rect.y + rect.h <= height;
-        inside.then_some(rect)
-    }
 }
 
 /// A fog: nothing of it up to the distance `from`, only its **palette
@@ -71,9 +46,22 @@ pub(crate) struct Fog {
     pub(crate) to: f32,
 }
 
+/// Reads both arguments of `gfx.tri_batch`, `triangles` into `buf`. The
+/// error is the message the game sees.
+pub(crate) fn read_batch(
+    lua: &Lua,
+    triangles: &LuaTable,
+    options: Option<&LuaTable>,
+    buf: &mut Vec<f32>,
+) -> Result<Options, String> {
+    let options = read_options(options)?;
+    read_triangles(lua, triangles, buf)?;
+    Ok(options)
+}
+
 /// Reads `gfx.tri_batch`'s `options`. A field it doesn't know is an
 /// error, so a misspelled one isn't a flat batch by surprise.
-pub(crate) fn read_options(options: Option<&LuaTable>) -> Result<Options, String> {
+fn read_options(options: Option<&LuaTable>) -> Result<Options, String> {
     let mut sheet = false;
     let mut image = None;
     let mut rect = None;
@@ -123,7 +111,7 @@ pub(crate) fn read_options(options: Option<&LuaTable>) -> Result<Options, String
     })
 }
 
-fn read_rect(value: &LuaValue) -> Result<Rect, String> {
+fn read_rect(value: &LuaValue) -> Result<SrcRect, String> {
     let names = ["x", "y", "w", "h"];
     let values = read_fields("rect", value, names, "x, y, w or h")?;
     for (name, v) in names.iter().zip(values) {
@@ -137,7 +125,7 @@ fn read_rect(value: &LuaValue) -> Result<Rect, String> {
             return Err(bad_value(name, "1 or more", size));
         }
     }
-    Ok(Rect { x, y, w, h })
+    Ok(SrcRect { x, y, w, h })
 }
 
 fn read_fog(value: &LuaValue) -> Result<Fog, String> {
@@ -227,11 +215,7 @@ fn bad_value(name: &str, expected: &str, got: impl std::fmt::Display) -> String 
 /// into `buf`, replacing what was there. The error is a wrong length, the
 /// first value that isn't a number, or the first distance that isn't
 /// above zero; the message is the one the game sees.
-pub(crate) fn read_triangles(
-    lua: &Lua,
-    triangles: &LuaTable,
-    buf: &mut Vec<f32>,
-) -> Result<(), String> {
+fn read_triangles(lua: &Lua, triangles: &LuaTable, buf: &mut Vec<f32>) -> Result<(), String> {
     let len = triangles.raw_len();
     if !len.is_multiple_of(TRIANGLE) {
         return Err(format!(
@@ -425,7 +409,7 @@ mod tests {
             ),
             Ok(Options {
                 source: Source::Sheet,
-                rect: Some(Rect {
+                rect: Some(SrcRect {
                     x: 16.0,
                     y: 32.0,
                     w: 16.0,
@@ -439,33 +423,6 @@ mod tests {
                 }),
             })
         );
-    }
-
-    #[test]
-    fn a_rectangle_that_leaves_the_picture_is_no_texture() {
-        let within = |x, y, w, h| Rect::within(Some(Rect { x, y, w, h }), 64.0, 32.0);
-        assert!(within(48.0, 16.0, 16.0, 16.0).is_some(), "the last cell");
-        assert!(within(0.0, 0.0, 64.0, 32.0).is_some(), "all of it");
-        for (x, y, w, h) in [
-            (49.0, 16.0, 16.0, 16.0),
-            (48.0, 17.0, 16.0, 16.0),
-            (-1.0, 0.0, 16.0, 16.0),
-            (0.0, -1.0, 16.0, 16.0),
-            (64.0, 0.0, 1.0, 1.0),
-        ] {
-            assert_eq!(within(x, y, w, h), None, "{x}, {y}, {w}, {h}");
-        }
-    }
-
-    #[test]
-    fn without_a_rectangle_the_texture_is_the_whole_picture() {
-        let all = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 24.0,
-            h: 20.0,
-        };
-        assert_eq!(Rect::within(None, 24.0, 20.0), Some(all));
     }
 
     #[test]

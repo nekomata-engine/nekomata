@@ -1,8 +1,47 @@
 //! Rendering helpers that live outside the main game loop: final RT-to-
-//! window blit and the on-screen error overlay.
+//! window blit, the on-screen error overlay and a texture's source rect.
 
 use crate::config::Resolution;
 use sola_raylib::prelude::*;
+
+/// A source rect of a texture, in texture pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SrcRect {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+impl SrcRect {
+    /// All of a `width` x `height` texture.
+    pub(crate) fn whole(width: i32, height: i32) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            w: width as f32,
+            h: height as f32,
+        }
+    }
+
+    /// The `size` x `size` sprite-sheet cell at column `col`, row `row`.
+    pub(crate) fn cell(col: i32, row: i32, size: i32) -> Self {
+        Self {
+            x: (col * size) as f32,
+            y: (row * size) as f32,
+            w: size as f32,
+            h: size as f32,
+        }
+    }
+
+    /// Whether no part of it is outside `other`.
+    pub(crate) fn is_inside(self, other: Self) -> bool {
+        self.x >= other.x
+            && self.y >= other.y
+            && self.x + self.w <= other.x + other.w
+            && self.y + self.h <= other.y + other.h
+    }
+}
 
 /// Slack added to the fit scale before `pixel_perfect` floors it, so a
 /// window a pixel short of an integer multiple still gets that multiple.
@@ -255,6 +294,22 @@ pub fn draw_error_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_rect_is_inside_a_texture_up_to_its_edges() {
+        let inside = |x, y, w, h| SrcRect { x, y, w, h }.is_inside(SrcRect::whole(64, 32));
+        assert!(inside(48.0, 16.0, 16.0, 16.0), "the last cell");
+        assert!(inside(0.0, 0.0, 64.0, 32.0), "all of it");
+        for (x, y, w, h) in [
+            (49.0, 16.0, 16.0, 16.0),
+            (48.0, 17.0, 16.0, 16.0),
+            (-1.0, 0.0, 16.0, 16.0),
+            (0.0, -1.0, 16.0, 16.0),
+            (64.0, 0.0, 1.0, 1.0),
+        ] {
+            assert!(!inside(x, y, w, h), "{x}, {y}, {w}, {h}");
+        }
+    }
 
     const GAME_320: Resolution = Resolution { w: 320.0, h: 180.0 };
     const GAME_640: Resolution = Resolution { w: 640.0, h: 360.0 };

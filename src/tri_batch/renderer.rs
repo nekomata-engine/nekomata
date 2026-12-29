@@ -2,8 +2,10 @@
 //! vertex buffer and a small shader. All of rlgl's state it changes is
 //! put back after each batch, so the 2D drawing around it never notices.
 
-use super::{CORNER, Fog, Options, Rect, TRIANGLE};
+use super::{CORNER, Fog, Options, TRIANGLE, read_batch};
 use crate::palette::{color, tinted};
+use crate::render::SrcRect;
+use mlua::prelude::{Lua, LuaTable};
 use sola_raylib::ffi;
 use sola_raylib::prelude::*;
 
@@ -89,15 +91,15 @@ void main() {
   finalColor = vec4(mix(c.rgb, fogColor, fog), c.a);
 }";
 
-/// What the triangles are seen through: the render target's size in
+/// What puts the triangles on screen: the render target's size in
 /// game-space pixels, and the **Camera**'s offset.
 #[derive(Clone, Copy)]
-pub(crate) struct View {
+pub(crate) struct Projection {
     pub(crate) size: (f32, f32),
     pub(crate) camera: (i32, i32),
 }
 
-impl View {
+impl Projection {
     /// Takes a corner `(x * distance, y * distance, distance)` to clip
     /// space, where the graphics card divides by `distance` again. That
     /// division is what keeps a texture's perspective correct. The depth
@@ -105,7 +107,7 @@ impl View {
     ///
     /// The Camera's offset is in here, because rlgl's own translation
     /// would be added before the division.
-    fn projection(self) -> ffi::Matrix {
+    fn matrix(self) -> ffi::Matrix {
         let (w, h) = self.size;
         let (camera_x, camera_y) = (self.camera.0 as f32, self.camera.1 as f32);
         ffi::Matrix {
@@ -188,7 +190,7 @@ impl Program {
     ///
     /// On the main thread with the GL context alive, and nothing waiting in
     /// rlgl's buffer that was drawn with this shader.
-    unsafe fn set_uniforms(&self, size: [f32; 2], rect: Rect, fog: Option<Fog>) {
+    unsafe fn set_uniforms(&self, picture: SrcRect, rect: SrcRect, fog: Option<Fog>) {
         use ffi::ShaderUniformDataType::{
             SHADER_UNIFORM_VEC2 as VEC2, SHADER_UNIFORM_VEC3 as VEC3, SHADER_UNIFORM_VEC4 as VEC4,
         };
@@ -205,7 +207,7 @@ impl Program {
                 ffi::SetShaderValue(self.shader, location, value.as_ptr().cast(), kind as i32);
             }
         };
-        set(self.texture_size, &size, VEC2);
+        set(self.texture_size, &[picture.w, picture.h], VEC2);
         set(self.rect, &rect, VEC4);
         set(self.fog_color, &fog_color, VEC3);
         set(self.fog_range, &fog_range, VEC2);
@@ -220,16 +222,38 @@ impl Drop for Program {
     }
 }
 
+/// The [`Program`], loaded at the first batch, so a game without one never
+/// pays for it.
+#[derive(Default)]
+enum LazyProgram {
+    #[default]
+    NotLoaded,
+    Loaded(Program),
+    /// The driver refused it. It isn't tried again.
+    Refused,
+}
+
+impl LazyProgram {
+    fn get(&mut self) -> Option<&Program> {
+        if let Self::NotLoaded = self {
+            *self = Program::load().map_or(Self::Refused, Self::Loaded);
+        }
+        match self {
+            Self::Loaded(program) => Some(program),
+            Self::NotLoaded | Self::Refused => None,
+        }
+    }
+}
+
 /// Draws the session's triangle batches.
 #[derive(Default)]
 pub(crate) struct TriangleRenderer {
-    /// Loaded at the first batch, so a game without one never pays for
-    /// it. `Some(None)` when the driver refused it: it isn't tried again.
-    program: Option<Option<Program>>,
+    program: LazyProgram,
     /// Whether this frame's depth is cleared already.
     depth_clear: bool,
-    /// The buffer batches are read into, kept from frame to frame.
-    pub(crate) values: Vec<f32>,
+    /// The triangles of the last batch read, in a buffer kept from frame to
+    /// frame.
+    values: Vec<f32>,
 }
 
 impl TriangleRenderer {
@@ -244,23 +268,38 @@ impl TriangleRenderer {
         self.depth_clear = true;
     }
 
-    /// Draws `values`, as [`super::read_triangles`] left them, with
-    /// `texture`, or flat without one, and the rectangle, alpha and fog of
-    /// `options`. A rectangle that leaves the texture draws nothing. Call it
-    /// inside the render target's texture mode.
+    /// Reads the arguments of `gfx.tri_batch` and keeps the triangles for
+    /// [`Self::draw`]. The error is the message the game sees.
+    pub(crate) fn read(
+        &mut self,
+        lua: &Lua,
+        triangles: &LuaTable,
+        options: Option<&LuaTable>,
+    ) -> Result<Options, String> {
+        read_batch(lua, triangles, options, &mut self.values)
+    }
+
+    /// Draws the triangles [`Self::read`] kept with `texture`, or flat
+    /// without one, and the rectangle, alpha and fog of `options`. A
+    /// rectangle that leaves the texture draws nothing: like a sprite index
+    /// past the sheet's end. Call it inside the render target's texture mode.
     pub(crate) fn draw(
         &mut self,
-        values: &[f32],
         texture: Option<&Texture2D>,
         options: &Options,
-        view: View,
+        projection: Projection,
     ) {
-        // One white pixel without a texture, which the slot's color tints.
-        let (width, height) = texture.map_or((1.0, 1.0), |t| (t.width as f32, t.height as f32));
-        let Some(rect) = Rect::within(options.rect, width, height) else {
+        if self.values.is_empty() {
             return;
-        };
-        let Some(program) = self.program.get_or_insert_with(Program::load) else {
+        }
+        // One white pixel without a texture, which the slot's color tints.
+        let (width, height) = texture.map_or((1, 1), |t| (t.width, t.height));
+        let picture = SrcRect::whole(width, height);
+        let rect = options.rect.unwrap_or(picture);
+        if !rect.is_inside(picture) {
+            return;
+        }
+        let Some(program) = self.program.get() else {
             return;
         };
         // SAFETY: rlgl state and vertex calls on the main thread, inside
@@ -275,10 +314,10 @@ impl TriangleRenderer {
             }
             let texture_id = texture.map_or_else(|| ffi::rlGetTextureIdDefault(), |t| t.id);
             ffi::BeginShaderMode(program.shader);
-            program.set_uniforms([width, height], rect, options.fog);
-            let projection = ffi::rlGetMatrixProjection();
-            let modelview = ffi::rlGetMatrixModelview();
-            ffi::rlSetMatrixProjection(view.projection());
+            program.set_uniforms(picture, rect, options.fog);
+            let old_projection = ffi::rlGetMatrixProjection();
+            let old_modelview = ffi::rlGetMatrixModelview();
+            ffi::rlSetMatrixProjection(projection.matrix());
             ffi::rlSetMatrixModelview(IDENTITY);
             // Takes the Camera's own translation out for the batch.
             ffi::rlPushMatrix();
@@ -294,7 +333,7 @@ impl TriangleRenderer {
             // Before `rlBegin`, which takes the texture for its draw.
             ffi::rlSetTexture(texture_id);
             ffi::rlBegin(ffi::RL_TRIANGLES as i32);
-            submit(values, rect, options.alpha);
+            submit(&self.values, rect, options.alpha);
             ffi::rlEnd();
             ffi::rlSetTexture(0);
             ffi::rlDrawRenderBatchActive();
@@ -304,8 +343,8 @@ impl TriangleRenderer {
             ffi::rlDisableDepthTest();
             ffi::rlEnableBackfaceCulling();
             ffi::rlPopMatrix();
-            ffi::rlSetMatrixProjection(projection);
-            ffi::rlSetMatrixModelview(modelview);
+            ffi::rlSetMatrixProjection(old_projection);
+            ffi::rlSetMatrixModelview(old_modelview);
             ffi::EndShaderMode();
         }
     }
@@ -354,7 +393,7 @@ fn place(corners: [f32; 3], size: f32) -> [f32; 3] {
 /// # Safety
 ///
 /// Between `rlBegin(RL_TRIANGLES)` and `rlEnd`.
-unsafe fn submit(values: &[f32], rect: Rect, alpha: f32) {
+unsafe fn submit(values: &[f32], rect: SrcRect, alpha: f32) {
     for triangle in values.as_chunks::<TRIANGLE>().0 {
         let (corners, slot) = triangle.split_at(3 * CORNER);
         let tint = tinted(slot[0] as i32, alpha);
@@ -446,8 +485,8 @@ mod tests {
 
     /// Where the graphics card puts a corner: game-space pixels, and a
     /// depth from -1 (nearest) to 1.
-    fn on_screen(view: View, x: f32, y: f32, distance: f32) -> (f32, f32, f32) {
-        let m = view.projection();
+    fn on_screen(projection: Projection, x: f32, y: f32, distance: f32) -> (f32, f32, f32) {
+        let m = projection.matrix();
         let (px, py, pz) = (x * distance, y * distance, distance);
         let clip = |a: f32, b: f32, c: f32, d: f32| a * px + b * py + c * pz + d;
         let w = clip(m.m3, m.m7, m.m11, m.m15);
@@ -456,11 +495,11 @@ mod tests {
             clip(m.m1, m.m5, m.m9, m.m13) / w,
             clip(m.m2, m.m6, m.m10, m.m14) / w,
         );
-        let (width, height) = view.size;
+        let (width, height) = projection.size;
         ((cx + 1.0) / 2.0 * width, (1.0 - cy) / 2.0 * height, cz)
     }
 
-    const VIEW: View = View {
+    const UNMOVED: Projection = Projection {
         size: (320.0, 180.0),
         camera: (0, 0),
     };
@@ -472,26 +511,26 @@ mod tests {
     #[test]
     fn a_corner_lands_on_its_pixel_at_any_distance() {
         for distance in [1.0, 3.5, 400.0] {
-            let (x, y, _) = on_screen(VIEW, 40.25, 150.0, distance);
+            let (x, y, _) = on_screen(UNMOVED, 40.25, 150.0, distance);
             assert!(close(x, 40.25) && close(y, 150.0), "{distance}: {x}, {y}");
         }
     }
 
     #[test]
     fn the_camera_moves_every_corner_by_its_offset_at_any_distance() {
-        let view = View {
+        let moved = Projection {
             camera: (30, -12),
-            ..VIEW
+            ..UNMOVED
         };
         for distance in [1.0, 3.5, 400.0] {
-            let (x, y, _) = on_screen(view, 40.0, 150.0, distance);
+            let (x, y, _) = on_screen(moved, 40.0, 150.0, distance);
             assert!(close(x, 10.0) && close(y, 162.0), "{distance}: {x}, {y}");
         }
     }
 
     #[test]
     fn depth_grows_with_distance_from_one_on_and_never_reaches_the_far_end() {
-        let depth = |distance| on_screen(VIEW, 0.0, 0.0, distance).2;
+        let depth = |distance| on_screen(UNMOVED, 0.0, 0.0, distance).2;
         assert!(close(depth(1.0), -1.0));
         assert!(depth(0.5) < -1.0, "nearer than 1 is cut away");
         assert!(depth(2.0) < depth(2.1));

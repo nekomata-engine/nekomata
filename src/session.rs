@@ -14,7 +14,7 @@
 
 use crate::api::draw_fns;
 use crate::api::engine::InputBridge;
-use crate::api::engine::{SprBatchExArgs, TriBatchArgs, sprite_batch, tri_batch};
+use crate::api::engine::{SprBatchExArgs, TriBatchArgs, sprite_batch};
 use crate::api::{fallible, fallible_at_caller, record_err};
 use crate::assets::{MusicLibrary, SheetImages, SpriteSheet};
 use crate::bindings::LayeredBindings;
@@ -28,10 +28,10 @@ use crate::images::{ImageIndex, ImageTextures};
 use crate::input;
 use crate::palette::{color, tinted};
 use crate::pause::{PauseAction, PauseMenu};
-use crate::render::{draw_error_overlay, draw_render_target, game_view_transform};
+use crate::render::{SrcRect, draw_error_overlay, draw_render_target, game_view_transform};
 use crate::shader::ShaderManager;
 use crate::tri_batch::Source;
-use crate::tri_batch::renderer::{TriangleRenderer, View};
+use crate::tri_batch::renderer::{Projection, TriangleRenderer};
 use crate::vfs::VirtualFs;
 
 use mlua::prelude::*;
@@ -96,37 +96,6 @@ fn shape_color(idx: i32, alpha: Option<f32>) -> Color {
     match alpha {
         Some(a) => tinted(idx, a),
         None => color(idx),
-    }
-}
-
-/// A source rect of a texture, in texture pixels.
-#[derive(Clone, Copy)]
-struct SrcRect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl SrcRect {
-    /// All of `tex`.
-    fn whole(tex: &Texture2D) -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            w: tex.width as f32,
-            h: tex.height as f32,
-        }
-    }
-
-    /// The `size` x `size` sprite-sheet cell at column `col`, row `row`.
-    fn cell(col: i32, row: i32, size: i32) -> Self {
-        Self {
-            x: (col * size) as f32,
-            y: (row * size) as f32,
-            w: size as f32,
-            h: size as f32,
-        }
     }
 }
 
@@ -217,7 +186,7 @@ fn draw_image(
     };
     let src = match src {
         Some((x, y, w, h)) => SrcRect { x, y, w, h },
-        None => SrcRect::whole(tex),
+        None => SrcRect::whole(tex.width, tex.height),
     };
     draw(tex, src);
 }
@@ -2089,35 +2058,34 @@ impl Session {
                     let spr_batch_ex = fallible(lua, spr_batch_ex)?;
                     let tri_batch_fn =
                         scope.create_function(|lua, (values, options): TriBatchArgs| {
-                            let renderer = &mut *triangles.borrow_mut();
-                            let mut buf = std::mem::take(&mut renderer.values);
-                            let view = View {
+                            let mut renderer = triangles.borrow_mut();
+                            let options = match renderer.read(lua, &values, options.as_ref()) {
+                                Ok(options) => options,
+                                Err(e) => return Ok(Some(e)),
+                            };
+                            let projection = Projection {
                                 size: (res.w, res.h),
                                 camera: camera.get().offset(),
                             };
-                            let options = options.as_ref();
-                            let err = tri_batch(lua, &values, options, &mut buf, |options, values| {
-                                let mut draw = |tex: Option<&Texture2D>| {
-                                    renderer.draw(values, tex, &options, view);
-                                };
-                                match &options.source {
-                                    Source::Flat => draw(None),
-                                    Source::Sheet => {
-                                        if let Some(tex) = sprites_ref {
-                                            draw(Some(tex));
-                                        }
+                            let mut draw = |tex: Option<&Texture2D>| {
+                                renderer.draw(tex, &options, projection);
+                            };
+                            match &options.source {
+                                Source::Flat => draw(None),
+                                Source::Sheet => {
+                                    if let Some(tex) = sprites_ref {
+                                        draw(Some(tex));
                                     }
-                                    Source::Image(name) => draw_image(
-                                        image_textures_ref,
-                                        images_ref,
-                                        name,
-                                        None,
-                                        |tex, _| draw(Some(tex)),
-                                    ),
                                 }
-                            });
-                            renderer.values = buf;
-                            Ok(err)
+                                Source::Image(name) => draw_image(
+                                    image_textures_ref,
+                                    images_ref,
+                                    name,
+                                    None,
+                                    |tex, _| draw(Some(tex)),
+                                ),
+                            }
+                            Ok(None)
                         })?;
                     let tri_batch_fn = fallible_at_caller(lua, tri_batch_fn)?;
                     let sspr = scope.create_function(

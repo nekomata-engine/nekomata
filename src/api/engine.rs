@@ -13,7 +13,7 @@ use crate::effect::Effects;
 use crate::images::ImageIndex;
 use crate::input;
 use crate::players::{MAX_PLAYERS, PlayerInput, Players};
-use crate::tri_batch::{Options, read_options, read_triangles};
+use crate::tri_batch::read_batch;
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
 use std::rc::Rc;
@@ -46,30 +46,6 @@ pub(crate) fn sprite_batch(
 
 /// Argument tuple for `gfx.tri_batch`: `(triangles, options?)`.
 pub(crate) type TriBatchArgs = (LuaTable, Option<LuaTable>);
-
-/// The body shared by every `gfx.tri_batch` registration: reads both
-/// arguments, `triangles` into `buf`, and calls `draw` once when they are
-/// right and there is a triangle. Returns the error's message, or `None`:
-/// the first value [`fallible_at_caller`] looks at.
-pub(crate) fn tri_batch(
-    lua: &Lua,
-    triangles: &LuaTable,
-    options: Option<&LuaTable>,
-    buf: &mut Vec<f32>,
-    draw: impl FnOnce(Options, &[f32]),
-) -> Option<String> {
-    let options = match read_options(options) {
-        Ok(options) => options,
-        Err(e) => return Some(e),
-    };
-    if let Err(e) = read_triangles(lua, triangles, buf) {
-        return Some(e);
-    }
-    if !buf.is_empty() {
-        draw(options, buf);
-    }
-    None
-}
 
 /// Installs `neko.measure_text(text, scale?, spacing?)` once at
 /// session creation. `scale` defaults to 1 and `spacing` (the **letter
@@ -1338,13 +1314,7 @@ pub(crate) fn register_tri_batch_api(lua: &Lua) -> LuaResult<()> {
 /// nothing. It goes straight to [`wrap`].
 pub(crate) fn tri_batch_check(lua: &Lua) -> LuaResult<LuaFunction> {
     let raw = lua.create_function(|lua, (triangles, options): TriBatchArgs| {
-        Ok(tri_batch(
-            lua,
-            &triangles,
-            options.as_ref(),
-            &mut Vec::new(),
-            |_, _| {},
-        ))
+        Ok(read_batch(lua, &triangles, options.as_ref(), &mut Vec::new()).err())
     })?;
     fallible_at_caller(lua, raw)
 }

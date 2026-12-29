@@ -3,4 +3,4 @@
 import { testDemo, testLibrary } from "./library.mjs";
 
 testLibrary("poly3d");
-testDemo("poly3d", "the poly3d library's demo is flown, shot at and crashed");
+testDemo("poly3d", "the poly3d library's demo is flown, crashed and raced");

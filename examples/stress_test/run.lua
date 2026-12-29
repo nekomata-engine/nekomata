@@ -38,7 +38,8 @@ local function report_engine(run)
   local lua_vm = _VERSION == "Lua 5.5" and "lua55" or "luajit"
   local parts = { "nekomata " .. neko.VERSION, neko.PLATFORM, lua_vm }
   if neko.IS_DEV then parts[#parts + 1] = "dev mode" end
-  if not Platform.covers_screen() then parts[#parts + 1] = "not in fullscreen" end
+  run.covers_screen = Platform.covers_screen()
+  if not run.covers_screen then parts[#parts + 1] = "not in fullscreen" end
   report(run, table.concat(parts, ", "))
 end
 
@@ -57,12 +58,24 @@ local function leave_scene(run)
   run.data = nil
 end
 
+-- Notes when the game no longer covers the screen it covered when the run's
+-- first line was written.
+local function watch_screen(run)
+  if run.covers_screen and not Platform.covers_screen() then run.left_fullscreen = true end
+end
+
+local function finish(run)
+  watch_screen(run)
+  if run.left_fullscreen then warn(run, "fullscreen was left during the run") end
+  run.finished = true
+end
+
 -- Starts the next scene of the run, or ends the run after the last one.
 local function next_scene(run)
   run.position = run.position + 1
   local scene = run.scenes[run.position]
   if not scene then
-    run.finished = true
+    finish(run)
     return
   end
   run.scene = scene
@@ -84,6 +97,8 @@ function Run.new(scenes)
     frame_ms = 1000 / 60,
     lines = {},
     warnings = {},
+    covers_screen = false, -- when the line about the engine was written
+    left_fullscreen = false, -- since then
     finished = false,
   }
 end
@@ -116,12 +131,13 @@ function Run.stop(run)
   if not run.scene then report_engine(run) end
   report(run, "Ended during " .. (run.scene and run.scene.name or "the display check"))
   leave_scene(run)
-  run.finished = true
+  finish(run)
 end
 
 -- Runs one frame, after one that took `dt` seconds.
 function Run.update(run, dt)
   if run.finished then return end
+  watch_screen(run)
   run.frame_ms = run.frame_ms + (dt * 1000 - run.frame_ms) * FRAME_SMOOTHING
 
   local scene = run.scene

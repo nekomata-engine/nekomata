@@ -305,6 +305,50 @@ fn a_double_tap_on_skip_or_end_does_not_close_the_results() {
     }
 }
 
+const LEFT_FULLSCREEN: &str = "WARNING: fullscreen was left during the run";
+
+/// Starts a run in fullscreen, and leaves it for a while in the first scene.
+fn leaves_fullscreen(platform: &str) -> StressTest {
+    let mut test = StressTest::start_after(&two_scenes(), &["First", "Second"]);
+    test.eval::<()>(&format!("(function() neko.PLATFORM = '{platform}' end)()"));
+    test.game.link().fullscreen.set(true);
+    test.run_to("First");
+    test.game.link().fullscreen.set(false);
+    test.update(ON_TIME);
+    test.game.link().fullscreen.set(true);
+    test
+}
+
+#[test]
+fn leaving_fullscreen_during_the_run_is_the_last_line_of_the_results() {
+    let results = leaves_fullscreen("linux").finish(on_time_up_to(99));
+    assert_eq!(results.len(), 4, "{results:#?}");
+    assert!(!results[0].contains("fullscreen"), "{results:#?}");
+    assert_eq!(results[3], LEFT_FULLSCREEN);
+
+    let mut ended = leaves_fullscreen("linux");
+    ended.press(input::ACTION_BTN2);
+    let results = ended.results();
+    assert_eq!(
+        below_engine(&results),
+        ["Ended during First", LEFT_FULLSCREEN]
+    );
+    assert_eq!(*ended.log.borrow(), results);
+}
+
+/// One that was never in fullscreen says so in its first line, and an
+/// Android game always covers the screen.
+#[test]
+fn only_a_run_that_began_in_fullscreen_can_leave_it() {
+    let results = leaves_fullscreen("android").finish(on_time_up_to(99));
+    assert_eq!(results.len(), 3, "{results:#?}");
+
+    let mut test = StressTest::start_after(&two_scenes(), &["First"]);
+    let results = test.finish(on_time_up_to(99));
+    assert!(results[0].ends_with("not in fullscreen"), "{results:#?}");
+    assert_eq!(results.len(), 2, "{results:#?}");
+}
+
 #[test]
 fn the_display_check_can_be_skipped() {
     let mut test = StressTest::start_after(&two_scenes(), &["First"]);

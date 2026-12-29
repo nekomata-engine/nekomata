@@ -94,6 +94,11 @@ twice again.
   game was too slow with nothing but the readout on the screen. Every limit after
   it is meaningless. Look for a display set below 60 Hz, battery saving or a
   browser without its graphics card, and run it again. Don't keep these results.
+- **The fullscreen warning**, "fullscreen was left during the run": the run
+  began in fullscreen and wasn't in it all the time, even if it went back. A
+  smaller window has fewer pixels for a shader, so the limits of the shader and
+  mixed scenes can be too high. Don't keep these results. On the web it can be
+  missing, as "not in fullscreen" can, and on Android it never shows.
 - **"skipped"** and **"Ended during"**: you stopped that scene, so it has no
   limit.
 

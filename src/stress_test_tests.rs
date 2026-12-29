@@ -437,6 +437,50 @@ fn a_result_is_logged_as_soon_as_it_is_known_and_reads_as_on_screen() {
     assert_eq!(*test.log.borrow(), results);
 }
 
+/// With the longest lines there can be, in the engine's font, where every
+/// character is 6 pixels wide.
+#[test]
+fn the_results_of_every_scene_and_both_warnings_fit_above_the_button() {
+    let mut test = StressTest::start(&[]);
+    test.game.link().fullscreen.set(true);
+    let scenes = test.scenes();
+    test.run(&scenes.iter().map(String::as_str).collect::<Vec<_>>());
+    test.eval::<()>(
+        "(function()
+           neko.measure_text = function(text) return 6 * #text, 16 end
+           neko.VERSION, neko.PLATFORM = '10.10.10-dev', 'windows'
+           for _, scene in ipairs(require('scenes')) do
+             scene.start_load = scene.cap or 1000000
+             scene.enter, scene.set_load, scene.update, scene.exit = nil, function() end, function() end, nil
+           end
+         end)()",
+    );
+    // The display check fails, then a scene with a cap reaches it.
+    test.run_until(|_| LATE, |t| t.scene().is_some());
+    test.game.link().fullscreen.set(false);
+    let capped = ["Voices", "Shader"];
+    while let Some(scene) = test.scene() {
+        let dt = if capped.contains(&&*scene) {
+            ON_TIME
+        } else {
+            LATE
+        };
+        test.update(dt);
+    }
+    assert_eq!(test.eval::<usize>("#State.run.lines"), 3 + scenes.len());
+    let texts = test.draw_texts();
+    let (button, rows) = texts.split_last().unwrap();
+    assert!(button.text.starts_with("Back"));
+    let button_top = test.eval::<f32>("neko.GAME_H") - 29.0;
+    for (above, below) in rows.iter().zip(&rows[1..]) {
+        assert!(below.y - above.y >= 9.0, "{} is too close", below.text);
+    }
+    for row in rows {
+        assert!(row.x + 6.0 * row.text.len() as f32 <= 320.0, "{}", row.text);
+        assert!(row.y + 9.0 <= button_top, "{} is on the button", row.text);
+    }
+}
+
 #[test]
 fn two_runs_with_the_same_frame_times_give_the_same_results() {
     let run = || StressTest::pretend().finish(|load| ON_TIME + load as f32 * 1e-7);

@@ -28,4 +28,5 @@ return {
   require("scenes.memory_churn"),
   require("scenes.voices"),
   require("scenes.shader"),
+  require("scenes.mixed"),
 }

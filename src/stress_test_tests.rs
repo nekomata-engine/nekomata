@@ -10,6 +10,7 @@
 mod controls;
 mod lua_work;
 mod memory_churn;
+mod mixed;
 mod shader;
 mod shapes;
 mod sprites;
@@ -23,8 +24,10 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use crate::api::draw_fns::StandIns;
+use crate::audio_engine::{Event, engine};
 use crate::game::{EngineLink, Game};
 use crate::input::{self, InputState};
+use crate::synth::SAMPLE_RATE;
 use crate::vfs::{FsBacked, VirtualFs};
 
 /// The frame time of a machine that keeps up with a 60 Hz display.
@@ -202,6 +205,16 @@ impl StressTest {
             self.update(ON_TIME);
             self.draw();
         }
+    }
+}
+
+/// A test may leave in the middle of a scene: its song and voices stop, so
+/// that the next test on the shared engine starts in silence.
+impl Drop for StressTest {
+    fn drop(&mut self) {
+        crate::song_registry::stop_all();
+        engine().post(Event::StopAll);
+        engine().render_for_test(SAMPLE_RATE as usize);
     }
 }
 

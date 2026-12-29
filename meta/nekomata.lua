@@ -266,6 +266,31 @@ function gfx.spr_ex(index, x, y, flip_x, flip_y, rotation, tint, alpha) end
 ---@param alpha     number    opacity in `0..1`; `1.0` is opaque
 function gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alpha) end
 
+---@class Nekomata.TriBatchOptions
+---@field sheet? boolean  `true` takes the texture from `sprites.png`
+---@field image? string   takes the texture from this image, `images/<name>.png`; a missing one draws nothing
+
+---Triangle batch: draws many triangles in one call, flat or textured,
+---with correct perspective, each hiding what is farther away. The game
+---does the 3D maths and passes where each corner lands on screen.
+---
+---`triangles` is one flat table with 16 numbers per triangle:
+---`x, y, distance, u, v` for each of its three corners, then a palette
+---color. `x, y` are game-space pixels, not rounded; `distance` is how far
+---the corner is from the viewer, above 0, and whatever is nearer than 1
+---is cut away; `u, v` are pixels of the texture, unused without one. The
+---color fills a flat triangle and tints a textured one:
+---`gfx.COLOR_TRUE_WHITE` for no tint. Corners go in any order, and both
+---sides are drawn.
+---
+---Fully transparent pixels draw nothing and hide nothing. All the
+---batches of a `_draw` hide each other; 2D drawing covers what was drawn
+---before it. An empty table draws nothing; a wrong number of values, one
+---that isn't a number, or a distance that isn't above 0 raises an error.
+---@param triangles number[]             16 numbers per triangle; reuse one table across frames
+---@param options?  Nekomata.TriBatchOptions  where the texture comes from: `sheet` or `image`, not both; omit for flat triangles
+function gfx.tri_batch(triangles, options) end
+
 ---Reads a pixel from `sprites.png`. `index` selects a sprite cell
 ---(1-based, same shape as `gfx.spr`); `(x, y)` is the offset inside
 ---the cell, with `(0, 0)` as that cell's top-left. Returns RGB plus

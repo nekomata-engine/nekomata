@@ -157,6 +157,10 @@ details, no specs.
   positions, with flip, rotation, **tint** and **alpha** shared by every
   copy.
   _Avoid_: buffer, instancing.
+- **Triangle batch** — one drawing call that draws many triangles, flat or
+  textured from the **sprite sheet** or one **image**, each hiding what is
+  farther away.
+  _Avoid_: mesh (that is what a game makes them from), polygon list.
 - **Animation** — a named, ordered list of **animation frames** played
   back over time.
   _Avoid_: clip, sequence, anim strip.

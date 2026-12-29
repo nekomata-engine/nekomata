@@ -66,7 +66,7 @@ export const GROUPS = [
         blurb: "Shapes, sprites, text, camera, palettes and fonts.",
         take: ["`gfx`"],
         visual: "palette",
-        games: ["shapes", "spr", "text", "images", "scrolling", "palette_swap"],
+        games: ["shapes", "spr", "text", "images", "scrolling", "palette_swap", "cube"],
       },
       {
         slug: "animation",

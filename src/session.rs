@@ -14,8 +14,8 @@
 
 use crate::api::draw_fns;
 use crate::api::engine::InputBridge;
-use crate::api::engine::{SprBatchExArgs, sprite_batch};
-use crate::api::{fallible, record_err};
+use crate::api::engine::{SprBatchExArgs, TriBatchArgs, sprite_batch, tri_batch};
+use crate::api::{fallible, fallible_at_caller, record_err};
 use crate::assets::{MusicLibrary, SheetImages, SpriteSheet};
 use crate::bindings::LayeredBindings;
 use crate::camera::Camera;
@@ -30,6 +30,8 @@ use crate::palette::color;
 use crate::pause::{PauseAction, PauseMenu};
 use crate::render::{draw_error_overlay, draw_render_target, game_view_transform};
 use crate::shader::ShaderManager;
+use crate::tri_batch::Source;
+use crate::tri_batch::renderer::{TriangleRenderer, View};
 use crate::vfs::VirtualFs;
 
 use mlua::prelude::*;
@@ -333,7 +335,8 @@ pub(crate) fn load_palette_from_vfs(vfs: &dyn VirtualFs) {
 /// pass a stable pointer to emscripten_set_main_loop_arg.
 ///
 /// Field order matters: structs drop fields in declaration order, so GPU
-/// resources (`rt`, `sprites`) must come before `rl`. Otherwise `rl`'s
+/// resources (`rt`, `sprites`, `triangles`) must come before `rl`.
+/// Otherwise `rl`'s
 /// `Drop` calls `CloseWindow` first, killing the GL context, and the
 /// subsequent texture unloads segfault.
 struct Session {
@@ -342,6 +345,8 @@ struct Session {
     sprites: SpriteSheet,
     /// Textures behind the `gfx.img*` draw calls.
     image_textures: ImageTextures,
+    /// Draws `gfx.tri_batch`, with a shader it loads at the first batch.
+    triangles: TriangleRenderer,
     /// Holds the mouse inside the game view when the game asks.
     mouse_grab: crate::mouse_grab::MouseGrab,
     /// The **game** this session runs. Its engine link owns the active
@@ -528,6 +533,7 @@ impl Session {
             rt,
             sprites,
             image_textures,
+            triangles: TriangleRenderer::default(),
             font,
             screen_pixels: None,
             screen_px_used: std::cell::Cell::new(false),
@@ -1668,6 +1674,7 @@ impl Session {
             rt,
             sprites,
             image_textures,
+            triangles,
             screen_pixels,
             font,
             show_debug,
@@ -1712,6 +1719,8 @@ impl Session {
             // `gfx.spr_batch`'s copy of its positions table, reused by
             // every batch this frame.
             let batch_buf: std::cell::RefCell<Vec<LuaValue>> = Default::default();
+            triangles.start_frame();
+            let triangles = std::cell::RefCell::new(triangles);
             // Popped when this block ends, however `lua.scope` returns.
             let translation = CameraTranslation::push(camera.get().offset());
             let translation = &translation;
@@ -1723,6 +1732,8 @@ impl Session {
                     let clear = scope.create_function(|_, c: i32| {
                         last_clear.set(c);
                         d_rt_cell.borrow_mut().clear_background(color(c));
+                        // Clears the depth along with the color.
+                        triangles.borrow_mut().depth_is_clear();
                         Ok(())
                     })?;
                     let text = scope.create_function(
@@ -2086,6 +2097,36 @@ impl Session {
                         },
                     )?;
                     let spr_batch_ex = fallible(lua, spr_batch_ex)?;
+                    let tri_batch_fn =
+                        scope.create_function(|lua, (values, options): TriBatchArgs| {
+                            let renderer = &mut *triangles.borrow_mut();
+                            let mut buf = std::mem::take(&mut renderer.values);
+                            let view = View {
+                                size: (res.w, res.h),
+                                camera: camera.get().offset(),
+                            };
+                            let options = options.as_ref();
+                            let err = tri_batch(lua, &values, options, &mut buf, |source, values| {
+                                match source {
+                                    Source::Flat => renderer.draw(values, None, view),
+                                    Source::Sheet => {
+                                        if let Some(tex) = sprites_ref {
+                                            renderer.draw(values, Some(tex), view);
+                                        }
+                                    }
+                                    Source::Image(name) => draw_image(
+                                        image_textures_ref,
+                                        images_ref,
+                                        &name,
+                                        None,
+                                        |tex, _| renderer.draw(values, Some(tex), view),
+                                    ),
+                                }
+                            });
+                            renderer.values = buf;
+                            Ok(err)
+                        })?;
+                    let tri_batch_fn = fallible_at_caller(lua, tri_batch_fn)?;
                     let sspr = scope.create_function(
                         |_,
                          (sx, sy, sw, sh, dx, dy, a): (
@@ -2278,6 +2319,7 @@ impl Session {
                             ("spr", spr),
                             ("spr_batch", spr_batch),
                             ("spr_batch_ex", spr_batch_ex),
+                            ("tri_batch", tri_batch_fn),
                             ("spr_ex", spr_ex),
                             ("sspr", sspr),
                             ("sspr_ex", sspr_ex),
@@ -3265,7 +3307,7 @@ mod tests {
                 "effect.flash", "neko.menu_item", "neko.save", "neko.load",
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
-                "gfx.spr_batch", "gfx.spr_batch_ex", "anim.frame", "anim.events",
+                "gfx.spr_batch", "gfx.spr_batch_ex", "gfx.tri_batch", "anim.frame", "anim.events",
                 "net", "net.connect",
               }) do has(p) end
             end
@@ -3274,7 +3316,7 @@ mod tests {
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let present: Vec<String> = game.frame().lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 31, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 32, "missing from _init: {present:?}");
     }
 
     #[test]
@@ -3698,6 +3740,50 @@ mod tests {
             .unwrap();
         // 320x180 view on a 960x576 level, the 8 px player at its centre.
         assert_eq!(cams, vec![324.0, 202.0, 0.0, 0.0, 640.0, 396.0]);
+    }
+
+    /// The cube example turns, and hands the batch six textured sides of two
+    /// triangles each, all in front of the viewer and on screen.
+    #[test]
+    fn the_cube_example_draws_six_textured_sides_that_turn() {
+        let mut game = load_example("examples/cube/main.lua");
+        type Seen = (usize, usize, bool, bool, f64, f64);
+        let (values, corners, on_sheet, on_screen, near, moved): Seen = game
+            .frame()
+            .lua
+            .load(
+                "local triangles, options
+                 gfx.tri_batch = function(t, o)
+                   triangles, options = {}, o
+                   for i, v in ipairs(t) do triangles[i] = v end
+                 end
+                 for _, f in ipairs({ 'clear', 'text', 'rect_fill', 'circ_fill' }) do
+                   gfx[f] = function() end
+                 end
+                 _draw(0)
+                 local first = triangles
+                 for _ = 1, 30 do _update(1 / 60) end
+                 _draw(0)
+                 local places, count, on_screen, near = {}, 0, true, math.huge
+                 for i = 1, #triangles, 16 do
+                   for c = i, i + 10, 5 do
+                     local x, y, distance = triangles[c], triangles[c + 1], triangles[c + 2]
+                     local place = string.format('%.3f %.3f', x, y)
+                     if not places[place] then places[place], count = true, count + 1 end
+                     on_screen = on_screen and x > 0 and x < neko.GAME_W and y > 0 and y < neko.GAME_H
+                     near = math.min(near, distance)
+                   end
+                 end
+                 return #triangles, count, options.sheet, on_screen, near,
+                   math.abs(triangles[1] - first[1])",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(values, 6 * 2 * 16);
+        assert_eq!(corners, 8, "the sides meet at the cube's corners");
+        assert!(on_sheet && on_screen);
+        assert!(near > 1.0, "nothing is cut away: {near}");
+        assert!(moved > 1.0, "the cube turned: {moved}");
     }
 
     /// Two pads join as players 1 and 2, move their own paddles, and the
@@ -4957,6 +5043,55 @@ mod tests {
         assert!(
             arg_err.contains("bad argument #2 to 'gfx.spr_batch' (table expected, got number)"),
             "got: {arg_err}"
+        );
+    }
+
+    /// A **triangle batch** checks its triangles and options wherever it is
+    /// called, and its errors name the game's line.
+    #[test]
+    fn a_bad_triangle_batch_is_a_catchable_error_at_the_games_line() {
+        let main = "local function flat(count)\n\
+                    \x20 local t = {}\n\
+                    \x20 for i = 1, count do t[i] = 1 end\n\
+                    \x20 return t\n\
+                    end\n\
+                    local function try(triangles, options)\n\
+                    \x20 local ok, err = pcall(function()\n\
+                    \x20   gfx.tri_batch(triangles, options)\n\
+                    \x20 end)\n\
+                    \x20 return ok and 'ok' or err\n\
+                    end\n\
+                    function _init()\n\
+                    \x20 local behind = flat(16)\n\
+                    \x20 behind[8] = 0\n\
+                    \x20 local text = flat(16)\n\
+                    \x20 text[2] = 'x'\n\
+                    \x20 Got = {\n\
+                    \x20   try({}), try(flat(32)), try(flat(16), { sheet = true }),\n\
+                    \x20   try(flat(16), { image = 'missing' }),\n\
+                    \x20   try(flat(15)), try(text), try(behind),\n\
+                    \x20   try(flat(16), { shet = true }), try(3), try({}, 3),\n\
+                    \x20 }\n\
+                    end\n";
+        let mut game =
+            build_game_for(&project(&[("main.lua", main)]), false, headless_link).unwrap();
+        assert!(game.last_error().is_none(), "{:?}", game.last_error());
+        let got: Vec<String> = game.frame().lua.load("return Got").eval().unwrap();
+        let line = |message: &str| format!("main.lua:8: {message}");
+        assert_eq!(
+            got,
+            [
+                "ok".into(),
+                "ok".into(),
+                "ok".into(),
+                "ok".into(),
+                line("gfx.tri_batch: triangles has 15 values; expected 16 for each triangle"),
+                line("bad triangles[2] to 'gfx.tri_batch' (number expected, got string)"),
+                line("bad triangles[8] to 'gfx.tri_batch' (distance above 0 expected, got 0)"),
+                line("gfx.tri_batch: unknown option 'shet'; expected sheet or image"),
+                line("bad argument #1 to 'gfx.tri_batch' (table expected, got number)"),
+                line("bad argument #2 to 'gfx.tri_batch' (table expected, got number)"),
+            ]
         );
     }
 

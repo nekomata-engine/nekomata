@@ -14,7 +14,7 @@ use mlua::prelude::*;
 
 use super::engine::{
     GFX_IMG_ARGS, GFX_IMG_EX_ARGS, GFX_IMG_SSPR_ARGS, GFX_IMG_SSPR_EX_ARGS, GFX_SPR_BATCH_ARGS,
-    GFX_SPR_BATCH_EX_ARGS,
+    GFX_SPR_BATCH_EX_ARGS, GFX_TRI_BATCH_ARGS,
 };
 use super::{GFX_TEXT_ARGS, GFX_TEXT_EX_ARGS, gfx_camera_binding, wrap};
 #[cfg(desktop)]
@@ -91,6 +91,7 @@ pub(crate) const DRAW_FNS: &[(&str, Signature)] = &[
     ("spr", Args(&["i32", "number", "number", "number?"])),
     ("spr_batch", Args(GFX_SPR_BATCH_ARGS)),
     ("spr_batch_ex", Args(GFX_SPR_BATCH_EX_ARGS)),
+    ("tri_batch", Args(GFX_TRI_BATCH_ARGS)),
     (
         "spr_ex",
         Args(&[
@@ -165,10 +166,11 @@ fn same_names(raw: &[(&str, LuaFunction)]) -> bool {
 }
 
 /// StandIns stand-ins for the [`DRAW_FNS`] functions, already behind
-/// their argument checks: drawing calls draw nothing, the pixel reads
-/// (`gfx.get_px` and `gfx.get_spr_px`) read nothing (four nils), and `gfx.camera` keeps a **Camera** that
-/// [`StandIns::reset_camera`] puts back at the origin, as each `_draw`
-/// starts.
+/// their argument checks: drawing calls draw nothing (`gfx.tri_batch`
+/// still checks what is in its tables), the pixel reads (`gfx.get_px` and
+/// `gfx.get_spr_px`) read nothing (four nils), and `gfx.camera` keeps a
+/// **Camera** that [`StandIns::reset_camera`] puts back at the origin, as
+/// each `_draw` starts.
 #[cfg(desktop)]
 pub(crate) struct StandIns {
     fns: Vec<(&'static str, LuaFunction)>,
@@ -182,6 +184,7 @@ impl StandIns {
         let nothing = lua.create_function(|_, _: LuaMultiValue| Ok(()))?;
         let empty_pixel =
             lua.create_function(|_, _: LuaMultiValue| Ok(crate::pixels::NIL_PIXEL))?;
+        let tri_batch = super::engine::tri_batch_check(lua)?;
         let cam = camera.clone();
         let set_camera = lua.create_function(move |_, (x, y): (Option<f64>, Option<f64>)| {
             let mut c = cam.get();
@@ -195,6 +198,7 @@ impl StandIns {
                 let raw = match (name, signature) {
                     (_, CameraPair) => set_camera.clone(),
                     (n, _) if PIXEL_READS.contains(n) => empty_pixel.clone(),
+                    (&"tri_batch", _) => tri_batch.clone(),
                     _ => nothing.clone(),
                 };
                 Ok((*name, bind(lua, name, raw)?))

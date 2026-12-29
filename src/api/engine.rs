@@ -13,6 +13,7 @@ use crate::effect::Effects;
 use crate::images::ImageIndex;
 use crate::input;
 use crate::players::{MAX_PLAYERS, PlayerInput, Players};
+use crate::tri_batch::{Source, read_options, read_triangles};
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
 use std::rc::Rc;
@@ -41,6 +42,33 @@ pub(crate) fn sprite_batch(
     };
     buf.clear();
     Ok((LuaValue::Nil, err))
+}
+
+/// Argument tuple for `gfx.tri_batch`: `(triangles, options?)`.
+pub(crate) type TriBatchArgs = (LuaTable, Option<LuaTable>);
+
+/// The body shared by every `gfx.tri_batch` registration: reads both
+/// arguments, `triangles` into `buf`, and calls `draw` once when they are
+/// right and there is a triangle. Returns the error's message, or `None`:
+/// the first value [`fallible_at_caller`] looks at.
+pub(crate) fn tri_batch(
+    lua: &Lua,
+    triangles: &LuaTable,
+    options: Option<&LuaTable>,
+    buf: &mut Vec<f32>,
+    draw: impl FnOnce(Source, &[f32]),
+) -> Option<String> {
+    let source = match read_options(options) {
+        Ok(source) => source,
+        Err(e) => return Some(e),
+    };
+    if let Err(e) = read_triangles(lua, triangles, buf) {
+        return Some(e);
+    }
+    if !buf.is_empty() {
+        draw(source, buf);
+    }
+    None
 }
 
 /// Installs `neko.measure_text(text, scale?, spacing?)` once at
@@ -1293,8 +1321,38 @@ pub(crate) fn register_sprite_batch_api(lua: &Lua) -> LuaResult<()> {
     )
 }
 
+/// Registers `gfx.tri_batch` for outside `_draw`, where it draws nothing
+/// and still checks its arguments, as the sprite batches do.
+pub(crate) fn register_tri_batch_api(lua: &Lua) -> LuaResult<()> {
+    let gfx: LuaTable = lua.globals().get("gfx")?;
+    let tri_batch = wrap(
+        lua,
+        tri_batch_check(lua)?,
+        "gfx.tri_batch",
+        GFX_TRI_BATCH_ARGS,
+    )?;
+    gfx.set("tri_batch", tri_batch)
+}
+
+/// A `gfx.tri_batch` that checks its triangles and options and draws
+/// nothing. It goes straight to [`wrap`].
+pub(crate) fn tri_batch_check(lua: &Lua) -> LuaResult<LuaFunction> {
+    let raw = lua.create_function(|lua, (triangles, options): TriBatchArgs| {
+        Ok(tri_batch(
+            lua,
+            &triangles,
+            options.as_ref(),
+            &mut Vec::new(),
+            |_, _| {},
+        ))
+    })?;
+    fallible_at_caller(lua, raw)
+}
+
 /// `wrap` argument types for `gfx.spr_batch(index, positions)`.
 pub(crate) const GFX_SPR_BATCH_ARGS: &[&str] = &["i32", "table"];
+/// `wrap` argument types for `gfx.tri_batch(triangles, options?)`.
+pub(crate) const GFX_TRI_BATCH_ARGS: &[&str] = &["table", "table?"];
 /// `wrap` argument types for `gfx.spr_batch_ex(index, positions, flip_x,
 /// flip_y, rotation, tint, alpha)`: all seven required, per the `_ex`
 /// convention.

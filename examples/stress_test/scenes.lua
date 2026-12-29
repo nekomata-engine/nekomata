@@ -24,6 +24,8 @@ return {
   require("scenes.sprites"),
   require("scenes.shapes"),
   require("scenes.text"),
+  require("scenes.lua_work"),
+  require("scenes.memory_churn"),
   require("scenes.voices"),
   require("scenes.shader"),
 }

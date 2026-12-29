@@ -56,8 +56,13 @@ local function shade(y)
   return gfx.COLOR_INDIGO
 end
 
--- Kept between frames, so that drawing makes no garbage.
+-- Kept between frames, so that `_draw` makes no new tables.
 local triangles = {}
+local options = { sheet = true }
+local points = {} -- where each corner lands on screen
+for i = 1, #CORNERS do
+  points[i] = {}
+end
 
 -- Adds one corner's five numbers after the first `n`.
 local function add_corner(n, point, u, v)
@@ -74,17 +79,15 @@ function _draw(_dt)
 
   local turn = State.time * 0.9 - 2
   local tilt = 0.6 * math.sin(State.time * 0.6) -- the top shows, then the bottom
-  local points = {}
   for i, corner in ipairs(CORNERS) do
     local x, y, z = rotated(corner, turn, tilt)
     local distance = z + VIEW_DISTANCE
     -- What is twice as far away looks half as big.
-    points[i] = {
-      x = neko.GAME_W / 2 + x * ZOOM / distance,
-      y = neko.GAME_H / 2 + y * ZOOM / distance,
-      distance = distance,
-      height = y,
-    }
+    local point = points[i]
+    point.x = neko.GAME_W / 2 + x * ZOOM / distance
+    point.y = neko.GAME_H / 2 + y * ZOOM / distance
+    point.distance = distance
+    point.height = y
   end
 
   -- Two triangles per side. The engine hides the sides behind.
@@ -106,7 +109,7 @@ function _draw(_dt)
     triangles[n + 1] = color
     n = n + 1
   end
-  gfx.tri_batch(triangles, { sheet = true })
+  gfx.tri_batch(triangles, options)
 
   -- 2D drawing goes on top, as always.
   gfx.text("gfx.tri_batch", 4, 4, gfx.COLOR_WHITE)

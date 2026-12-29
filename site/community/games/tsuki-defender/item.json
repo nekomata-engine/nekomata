@@ -8,7 +8,7 @@
     "arcade",
     "physics"
   ],
-  "engine": "4.2.0",
+  "engine": "4.3.0",
   "controls": {
     "keyboard": [
       [

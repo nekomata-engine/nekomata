@@ -6,6 +6,8 @@
 //! results, on a [`PRETEND`] scene that costs nothing to run. Each real
 //! scene has a file of its own next to `sprites.rs`.
 
+mod lua_work;
+mod memory_churn;
 mod sprites;
 
 use std::cell::RefCell;

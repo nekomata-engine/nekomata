@@ -22,4 +22,6 @@
 -- needs no cleaning up. A scene keeps nothing anywhere else.
 return {
   require("scenes.sprites"),
+  require("scenes.lua_work"),
+  require("scenes.memory_churn"),
 }

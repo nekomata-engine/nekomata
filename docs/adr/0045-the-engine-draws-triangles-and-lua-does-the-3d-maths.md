@@ -56,7 +56,9 @@ because WebGL 1 can't repeat a picture of any size, and no graphics card can rep
 part of one. `u, v` count from the rectangle's corner, and no pixel outside it is ever
 read. Before a triangle is handed over, its `u, v` are brought near the texture's start,
 where a float is still exact, and a thousandth of a pixel inwards, so an edge from `0` to
-`16` shows exactly those 16 pixels.
+`16` shows exactly those 16 pixels. Where one triangle repeats the texture over thousands
+of pixels, floats are coarser there and it goes further inwards, by at most half a pixel. A
+triangle whose three corners share a `u` or a `v` shows the one pixel that number is in.
 
 **A wrong option is an error, but a rectangle that leaves the picture draws nothing**,
 like a sprite index past the end of the sheet. A picture can shrink in a live reload, and

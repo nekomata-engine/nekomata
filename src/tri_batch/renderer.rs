@@ -315,6 +315,11 @@ impl TriangleRenderer {
 /// pixels of the texture.
 const HAIR: f32 = 1.0 / 1024.0;
 
+/// The hair of a corner far from the texture's start, as a part of how far
+/// it is: 8 to 16 times the step between two floats there. The graphics
+/// card's rounding between the corners is a few such steps.
+const HAIR_PART: f32 = 1.0 / (1 << 20) as f32;
+
 /// The `u` or the `v` of a triangle's three corners as the graphics card
 /// gets them, for a texture that repeats every `size` pixels.
 ///
@@ -325,13 +330,22 @@ const HAIR: f32 = 1.0 / 1024.0;
 /// Then each goes a hair nearer to their middle. An edge of the triangle can
 /// run right through the middle of a screen pixel. With `u` exactly at the
 /// end of the texture there, that pixel would already show its other side.
+///
+/// Corners at one and the same place have no middle to go to. They get the
+/// middle of the texture's pixel there, so that all of the triangle shows it.
 fn place(corners: [f32; 3], size: f32) -> [f32; 3] {
     let size = f64::from(size);
     let lowest = f64::from(corners[0].min(corners[1]).min(corners[2]));
     let start = (lowest / size).floor() * size;
     let corners = corners.map(|c| (f64::from(c) - start) as f32);
     let middle = corners.iter().sum::<f32>() / 3.0;
-    corners.map(|c| c + (middle - c).clamp(-1.0, 1.0) * HAIR)
+    if corners.iter().all(|c| (c - middle).abs() < HAIR) {
+        return [middle.floor() + 0.5; 3];
+    }
+    let highest = corners[0].max(corners[1]).max(corners[2]);
+    // Never as much as a whole pixel.
+    let hair = (highest * HAIR_PART).clamp(HAIR, 0.5);
+    corners.map(|c| c + (middle - c).clamp(-hair, hair))
 }
 
 /// Hands every triangle's corners to rlgl, for a texture of `rect`'s size and
@@ -385,7 +399,36 @@ mod tests {
         let end = 16.0 - HAIR;
         assert_eq!(place([0.0, 16.0, 16.0], 16.0), [HAIR, end, end]);
         assert_eq!(place([16.0, 0.0, 0.0], 16.0), [end, HAIR, HAIR]);
-        assert_eq!(place([5.0; 3], 16.0), [5.0; 3], "nothing to be inside of");
+    }
+
+    /// Between two pixels of the texture, rounding would pick one or the
+    /// other for each pixel on screen.
+    #[test]
+    fn corners_that_share_a_place_are_handed_over_in_the_middle_of_its_pixel() {
+        for (shared, middle) in [
+            (0.0, 0.5),
+            (5.0, 5.5),
+            (5.75, 5.5),
+            (16.0, 0.5),
+            (-1.0, 15.5),
+            (1_000_005.0, 5.5),
+        ] {
+            assert_eq!(place([shared; 3], 16.0), [middle; 3], "{shared}");
+        }
+        // As near to each other as the maths of a game may leave them.
+        assert_eq!(place([5.0, 5.0, 5.0001], 16.0), [5.5; 3]);
+    }
+
+    /// The graphics card keeps 24 bits of a number, and loses a few of
+    /// them between the corners.
+    #[test]
+    fn a_corner_stays_inside_the_edge_however_often_the_texture_repeats() {
+        for span in [1024.0_f32, 16_000.0, 16_384.0, 65_536.0, 1_000_000.0] {
+            let [start, end, _] = place([0.0, span, span], 16.0);
+            let rounding = span.next_up() - span;
+            assert!(span - end >= 4.0 * rounding, "{span}: {end}");
+            assert!(start > 0.0 && span - end < 1.0, "{span}: {start}, {end}");
+        }
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! as the mouse, so a tap here is a click.
 
 use super::{LATE, ON_TIME, PRETEND, StressTest, on_time_up_to};
+use crate::audio_engine::{Event, engine};
 use crate::input::{self, GamepadFamily, InputSource, InputState};
+use crate::synth::SAMPLE_RATE;
 
 /// Two scenes in place of the real ones, so that a run is short.
 fn two_scenes() -> String {
@@ -328,6 +330,32 @@ fn a_scene_that_is_skipped_or_ended_cleans_up_once() {
         assert!(test.finished());
         let calls: Vec<String> = test.eval("Calls");
         assert_eq!(calls, ["enter", "load 100", "exit after updates"]);
+    }
+}
+
+/// The same with the two real scenes that leave something in the engine.
+#[test]
+fn leaving_early_silences_the_voices_and_turns_the_shader_off() {
+    for leave in [input::ACTION_BTN3, input::ACTION_BTN2] {
+        let mut test = StressTest::start(&["Voices"]);
+        engine().post(Event::StopAll);
+        engine().render_for_test(SAMPLE_RATE as usize);
+        test.run_to("Voices");
+        engine().render_for_test(1);
+        assert!(!engine().held_voices().is_empty());
+        test.press(leave);
+        assert!(test.finished());
+        engine().render_for_test(SAMPLE_RATE as usize);
+        assert_eq!(engine().sounding_for_test(), 0);
+        drop(test); // it holds the engine
+
+        let mut test = StressTest::start(&["Shader"]);
+        let shader = test.game.link().shader.clone();
+        test.run_to("Shader");
+        assert_eq!(shader.borrow().requested_for_test(), Some(Some("rounds")));
+        test.press(leave);
+        assert!(test.finished());
+        assert_eq!(shader.borrow().requested_for_test(), Some(None));
     }
 }
 

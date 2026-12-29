@@ -178,6 +178,8 @@ mod macos_app;
 mod refresh;
 #[cfg(all(test, desktop))]
 mod snippet_tests;
+#[cfg(all(test, desktop))]
+mod stress_test_tests;
 #[cfg(desktop)]
 mod templates;
 #[cfg(desktop)]

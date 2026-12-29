@@ -1,0 +1,395 @@
+//! The **stress test** (`examples/stress_test/`) on machines that don't
+//! exist: each test makes up the frame times and reads what the screen and
+//! the log say.
+//!
+//! The tests here are about the rule that finds a **limit** and the
+//! results, on a [`PRETEND`] scene that costs nothing to run. Each real
+//! scene has a file of its own next to `sprites.rs`.
+
+mod sprites;
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use mlua::prelude::*;
+
+use crate::api::draw_fns::StandIns;
+use crate::game::{EngineLink, Game};
+use crate::vfs::{FsBacked, VirtualFs};
+
+/// The frame time of a machine that keeps up with a 60 Hz display.
+const ON_TIME: f32 = 1.0 / 60.0;
+/// One that doesn't.
+const LATE: f32 = 1.0 / 50.0;
+/// More frames than any run of one scene takes: a run still going then
+/// never ends.
+const MAX_FRAMES: usize = 60 * 60 * 10;
+
+/// A scene that does nothing but note what the run asks of it, in the
+/// global `Calls`. It starts at 100 things, up to the global `Cap`.
+const PRETEND: &str = r#"
+Calls = {}
+local function note(call) Calls[#Calls + 1] = call end
+table.insert(require("scenes"), {
+  name = "Pretend",
+  unit = "things",
+  start_load = 100,
+  cap = Cap,
+  enter = function(data) data.updates = 0; note("enter") end,
+  set_load = function(_, load) note("load " .. load) end,
+  update = function(data) data.updates = data.updates + 1 end,
+  draw = function() end,
+  exit = function(data) note("exit after " .. (data.updates > 0 and "updates" or "nothing")) end,
+})
+"#;
+
+/// The stress test, running without a window.
+struct StressTest {
+    game: Game,
+    stand_ins: StandIns,
+    log: Rc<RefCell<Vec<String>>>,
+    /// A scene may play voices, on the engine all tests share. So a test
+    /// has one stress test at a time.
+    _audio: std::sync::MutexGuard<'static, ()>,
+}
+
+impl StressTest {
+    /// Starts a run of the scenes with these names, and no others.
+    fn start(scenes: &[&str]) -> Self {
+        Self::start_after("", scenes)
+    }
+
+    /// Starts a run of the [`PRETEND`] scene.
+    fn pretend() -> Self {
+        Self::start_after(PRETEND, &["Pretend"])
+    }
+
+    /// Starts a run of `scenes` once `setup`, which may add some, has run.
+    fn start_after(setup: &str, scenes: &[&str]) -> Self {
+        let audio = crate::audio_engine::lock_engine_for_test();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(Path::new(
+            "examples/stress_test/main.lua",
+        )));
+        let id = crate::game_id::GameId::resolve(Some("com.nekomata.test"), None, None);
+        let lua_vm = crate::config::declared_lua_vm(&vfs);
+        let mut game =
+            Game::build(&vfs, true, lua_vm, move |_| Ok(EngineLink::headless(id))).unwrap();
+        assert_eq!(game.last_error(), None);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let lua = game.frame().lua;
+        let sink = log.clone();
+        crate::api::install_print(lua, move |line| sink.borrow_mut().push(line.to_owned()))
+            .unwrap();
+        lua.load(setup).exec().unwrap();
+        lua.load("State.run = require('run').new({ ... })")
+            .call::<()>(LuaVariadic::from_iter(scenes.iter().copied()))
+            .unwrap();
+        let stand_ins = StandIns::new(lua).unwrap();
+        Self {
+            game,
+            stand_ins,
+            log,
+            _audio: audio,
+        }
+    }
+
+    fn eval<T: FromLuaMulti>(&mut self, expression: &str) -> T {
+        self.game
+            .frame()
+            .lua
+            .load(format!("return {expression}"))
+            .eval()
+            .unwrap()
+    }
+
+    /// Runs one `_update`, after a frame that took `dt` seconds.
+    fn update(&mut self, dt: f32) {
+        let frame = self.game.frame();
+        let update = frame.callbacks.update.as_ref().unwrap();
+        update.call::<()>(dt).unwrap();
+    }
+
+    /// Runs one `_draw` with the headless drawing functions, which check
+    /// their arguments, and gives the texts it drew. Without a font every
+    /// text measures 0 wide, so a line of the results is never broken.
+    fn draw(&mut self) -> Vec<String> {
+        let frame = self.game.frame();
+        let texts = Rc::new(RefCell::new(Vec::new()));
+        let sink = texts.clone();
+        let text = frame
+            .lua
+            .create_function(move |_, (text, _): (String, LuaMultiValue)| {
+                sink.borrow_mut().push(text);
+                Ok(())
+            })
+            .unwrap();
+        let text = [("text", text)];
+        self.stand_ins.reset_camera();
+        let fns = self.stand_ins.fns(None).chain(&text);
+        let draw = frame.callbacks.draw.as_ref().unwrap();
+        crate::check::with_fns(frame.lua, fns, || draw.call::<()>(ON_TIME)).unwrap();
+        texts.take()
+    }
+
+    /// The load the running scene is at: 0 while the display is checked.
+    fn load(&mut self) -> i64 {
+        self.eval("State.run.search.load")
+    }
+
+    fn finished(&mut self) -> bool {
+        self.eval("State.run.finished")
+    }
+
+    /// Runs to the results on a machine whose frames take what `machine`
+    /// says of the load, and gives the results: the lines on the screen.
+    fn finish(&mut self, mut machine: impl FnMut(i64) -> f32) -> Vec<String> {
+        for _ in 0..MAX_FRAMES {
+            if self.finished() {
+                return self.draw();
+            }
+            let dt = machine(self.load());
+            self.update(dt);
+        }
+        panic!("the run never ends; the log is {:#?}", self.log.borrow());
+    }
+
+    /// Runs and draws `frames` frames of the scene that runs now, or of the
+    /// first one while the display is still checked.
+    fn draw_scene(&mut self, frames: usize) {
+        for _ in 0..60 * 4 {
+            if self.load() > 0 {
+                break;
+            }
+            self.update(ON_TIME);
+        }
+        assert!(self.load() > 0, "the first scene never started");
+        for _ in 0..frames {
+            self.update(ON_TIME);
+            self.draw();
+        }
+    }
+}
+
+/// A machine that is on time up to a load of `most`, and late above it.
+fn on_time_up_to(most: i64) -> impl FnMut(i64) -> f32 {
+    move |load| if load <= most { ON_TIME } else { LATE }
+}
+
+/// The load a results line such as "Sprites: 1234 sprites, 16.67 ms" gives
+/// as `scene`'s limit, which has to be a plain one: not "under" the
+/// starting load, and no cap.
+#[track_caller]
+fn limit_of(scene: &str, unit: &str, results: &[String]) -> i64 {
+    let start = format!("{scene}: ");
+    let end = format!(" {unit}, 16.67 ms");
+    results
+        .iter()
+        .find_map(|line| line.strip_prefix(&start)?.strip_suffix(&end)?.parse().ok())
+        .unwrap_or_else(|| panic!("no limit of {scene} in {unit} in {results:#?}"))
+}
+
+/// Whether `limit` is at most 5% below `most`, the last load a machine
+/// kept up with, and not above it.
+#[track_caller]
+fn assert_just_below(limit: i64, most: i64) {
+    assert!(
+        limit <= most && limit as f64 >= most as f64 * 0.95,
+        "found {limit} on a machine that manages {most}"
+    );
+}
+
+#[test]
+fn a_limit_is_within_5_percent_below_what_the_machine_manages() {
+    for most in [100, 101, 149, 150, 733, 5000, 76_543] {
+        let results = StressTest::pretend().finish(on_time_up_to(most));
+        assert_just_below(limit_of("Pretend", "things", &results), most);
+    }
+}
+
+/// Each step holds a load for 3 seconds: it grows by half until one fails
+/// twice, then by 5% of the last that passed, until one fails twice again.
+#[test]
+fn the_load_grows_by_half_and_after_a_failure_by_5_percent() {
+    let mut machine = on_time_up_to(240);
+    let mut held: Vec<(i64, f32)> = Vec::new();
+    StressTest::pretend().finish(|load| {
+        let dt = machine(load);
+        match held.last_mut() {
+            Some((last, seconds)) if *last == load => *seconds += dt,
+            _ => held.push((load, dt)),
+        }
+        dt
+    });
+    let held: Vec<_> = held.iter().map(|(l, s)| (*l, s.round())).collect();
+    assert_eq!(
+        held,
+        [
+            (0, 3.0),
+            (100, 3.0),
+            (150, 3.0),
+            (225, 3.0),
+            (337, 6.0),
+            (236, 3.0),
+            (247, 6.0),
+        ]
+    );
+}
+
+#[test]
+fn the_first_second_of_a_step_is_not_measured() {
+    let mut load_before = 0;
+    let mut seconds = 0.0;
+    let results = StressTest::pretend().finish(|load| {
+        if load != load_before {
+            (load_before, seconds) = (load, 0.0);
+        }
+        let dt = if load > 733 || (load > 0 && seconds < 0.8) {
+            LATE
+        } else {
+            ON_TIME
+        };
+        seconds += dt;
+        dt
+    });
+    assert_just_below(limit_of("Pretend", "things", &results), 733);
+}
+
+#[test]
+fn a_late_step_that_passes_on_its_second_try_does_not_end_the_scene() {
+    let mut hiccup = 150; // frames: one step
+    let results = StressTest::pretend().finish(|load| {
+        if load == 150 && hiccup > 0 {
+            hiccup -= 1;
+            return LATE;
+        }
+        on_time_up_to(733)(load)
+    });
+    assert_eq!(hiccup, 0);
+    assert_just_below(limit_of("Pretend", "things", &results), 733);
+}
+
+#[test]
+fn a_scene_that_fails_at_its_starting_load_reads_under_it() {
+    let results = StressTest::pretend().finish(on_time_up_to(99));
+    assert_eq!(results[1], "Pretend: under 100 things, 20.00 ms");
+}
+
+#[test]
+fn a_scene_that_passes_at_its_cap_ends_there_and_says_so() {
+    let capped =
+        |cap: i64| StressTest::start_after(&format!("Cap = {cap}\n{PRETEND}"), &["Pretend"]);
+    let mut most = 0;
+    let results = capped(200).finish(|load| {
+        most = most.max(load);
+        ON_TIME
+    });
+    assert_eq!(most, 200);
+    assert_eq!(results[1], "Pretend: 200 things, 16.67 ms, reached its cap");
+
+    let results = capped(200).finish(on_time_up_to(180));
+    assert_just_below(limit_of("Pretend", "things", &results), 180);
+}
+
+#[test]
+fn a_display_that_does_not_hold_60_gives_a_warning_first_and_the_run_still_ends() {
+    let results = StressTest::pretend().finish(|_| LATE);
+    assert_eq!(results.len(), 3, "{results:#?}");
+    assert!(results[0].starts_with("WARNING: "), "{results:#?}");
+    assert!(results[0].contains("20.00 ms"), "{results:#?}");
+    assert!(results[1].starts_with("nekomata "), "{results:#?}");
+    assert!(results[2].starts_with("Pretend: under "), "{results:#?}");
+}
+
+#[test]
+fn the_results_name_the_engine_and_what_makes_them_not_count() {
+    let lua_vm = if cfg!(luajit) { "luajit" } else { "lua55" };
+    let engine = format!(
+        "nekomata {}, {}, {lua_vm}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    );
+    let results = StressTest::pretend().finish(on_time_up_to(100));
+    assert_eq!(results[0], format!("{engine}, dev mode, not in fullscreen"));
+
+    let mut released = StressTest::pretend();
+    released.game.link().fullscreen.set(true);
+    released.eval::<()>("(function() neko.IS_DEV = false end)()");
+    assert_eq!(released.finish(on_time_up_to(100))[0], engine);
+}
+
+/// Each result is in the log before the next scene is over, and the log
+/// ends up with the lines the screen shows.
+#[test]
+fn a_result_is_logged_as_soon_as_it_is_known_and_reads_as_on_screen() {
+    let mut test = StressTest::start_after(PRETEND, &["Pretend", "Pretend"]);
+    while test.eval::<i64>("State.run.position") < 2 {
+        let load = test.load();
+        test.update(on_time_up_to(100)(load));
+    }
+    assert_eq!(test.log.borrow().len(), 2, "{:#?}", test.log.borrow());
+    let results = test.finish(on_time_up_to(100));
+    assert_eq!(results.len(), 3);
+    assert_eq!(*test.log.borrow(), results);
+}
+
+#[test]
+fn two_runs_with_the_same_frame_times_give_the_same_results() {
+    let run = || StressTest::pretend().finish(|load| ON_TIME + load as f32 * 1e-7);
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn the_screen_shows_the_scene_its_load_and_its_frame_time() {
+    let mut test = StressTest::pretend();
+    test.update(ON_TIME);
+    assert_eq!(test.draw()[0], "Checking the display");
+    test.draw_scene(1);
+    assert_eq!(test.draw(), ["Pretend", "100 things", "16.7 ms per frame"]);
+}
+
+/// A scene is entered before its first load, left once it is over, and
+/// starts afresh when it runs again.
+#[test]
+fn a_scene_cleans_up_when_it_ends() {
+    let mut test = StressTest::start_after(PRETEND, &["Pretend", "Pretend"]);
+    test.finish(on_time_up_to(99));
+    let calls: Vec<String> = test.eval("Calls");
+    let once = ["enter", "load 100", "exit after updates"];
+    assert_eq!(calls, [once, once].concat());
+}
+
+/// Every scene in the list, so a new one can't be left undrawn.
+#[test]
+fn starting_the_stress_test_runs_and_draws_every_scene_by_itself() {
+    let mut test = StressTest::start(&[]);
+    test.eval::<()>("_init()");
+    let scenes: Vec<String> = test.eval("require('run').all_scenes()");
+    assert!(!scenes.is_empty());
+    for scene in &scenes {
+        // Late from its first load on: the quickest way to the next one.
+        while test.eval::<Option<String>>("State.run.scene").as_ref() != Some(scene) {
+            assert!(!test.finished(), "{scene} never ran");
+            test.update(LATE);
+        }
+        test.draw_scene(3);
+    }
+    let results = test.finish(|_| LATE);
+    // The warning, the engine and a line per scene.
+    assert_eq!(results.len(), 2 + scenes.len(), "{results:#?}");
+}
+
+/// The generator is the "minimal standard" one, whose authors give this
+/// check: from seed 1, the 10,000th number is 1043618065.
+#[test]
+fn random_numbers_are_the_same_on_every_lua_vm() {
+    let mut test = StressTest::start(&[]);
+    let last: i64 = test.eval(
+        "(function()
+           local rng, n = { seed = 1 }, nil
+           for _ = 1, 10000 do n = require('rng').int(rng, 0, 2147483646) end
+           return n
+         end)()",
+    );
+    assert_eq!(last, 1043618065);
+}

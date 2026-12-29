@@ -270,7 +270,7 @@ fn check_on(
 /// Runs `body` with `fns` set on `gfx`, then puts back what `gfx` held
 /// before, as the session's per-frame bindings go away after their
 /// frame.
-fn with_fns<'a>(
+pub(crate) fn with_fns<'a>(
     lua: &Lua,
     fns: impl Iterator<Item = &'a (&'static str, LuaFunction)>,
     body: impl FnOnce() -> LuaResult<()>,

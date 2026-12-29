@@ -16,6 +16,7 @@ Writes (dimensions/format/mode match what the engine and docs expect):
 - editors/vscode/icon.png       256x256 RGBA, the VS Code plug-in's icon
 - examples/sprites.png          32x16 RGBA, tiles 1-2 (happy/dazed cat)
 - examples/animation/sprites.png  the same sheet, for the animation example
+- examples/stress_test/sprites.png  the same sheet, for the stress test
 - examples/spr/sprites.png      tiles 1-2 (cat, robo-cat ship) patched
 - examples/pico8/sprites.png    in place; the rest of each sheet is kept
 
@@ -255,6 +256,7 @@ def main():
         "assets/icon.png": icon(),
         "examples/sprites.png": example_sheet(),
         "examples/animation/sprites.png": example_sheet(),
+        "examples/stress_test/sprites.png": example_sheet(),
         "examples/spr/sprites.png": patch_sheet(ROOT / "examples/spr/sprites.png"),
         "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png"),
         "docs/images/card-logo.png": card_logo(),

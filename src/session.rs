@@ -1703,6 +1703,7 @@ impl Session {
         if let Some(draw_fn) = draw.as_ref() {
             let d_rt_cell = std::cell::RefCell::new(&mut d_rt);
             let sprites_ref = sprites.texture();
+            crate::proto3d::begin_draw(sprites_ref.map(|t| t as _), res.w, res.h);
             let image_textures_ref: &ImageTextures = image_textures;
             let images_ref: &std::cell::RefCell<ImageIndex> = &images;
             let sprite_pixels_ref: Option<&crate::pixels::Pixels> = sprites.pixels();

@@ -93,6 +93,7 @@ mod players;
 mod portable_stdlib;
 mod preprocess;
 mod project_name;
+mod proto3d;
 mod render;
 mod reset_debounce;
 mod sample;

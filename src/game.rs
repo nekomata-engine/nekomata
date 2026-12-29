@@ -841,6 +841,7 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     link.net.declare_access(config.network);
     crate::net::register_api(lua, &link.net).map_err(ctx("net.* API"))?;
     register_sprite_batch_api(lua).map_err(ctx("gfx.spr_batch*"))?;
+    crate::proto3d::register(lua).map_err(ctx("gfx.p3d_*"))?;
 
     let neko: LuaTable = lua.globals().get("neko")?;
     neko.set("GAME_W", config.resolution.w)?;

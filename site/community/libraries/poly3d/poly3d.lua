@@ -40,14 +40,17 @@
 --        gfx.text(triangles .. " triangles", 4, 4, gfx.COLOR_WHITE)
 --      end
 --
--- 4. Pictures: a sprite by its number, or an image by its name. A floor lies flat,
---    and is a mesh like any other. It shows its picture once, or repeats it. A
---    billboard stands at a place and always faces you, for a tree or a kart.
+-- 4. Pictures: a sprite by its number, or an image by its name. A floor lies flat
+--    and a wall stands. Both show their picture once, or repeat it, and are meshes
+--    like any other. A billboard stands at a place and always faces you, for a
+--    tree or a kart.
 --
 --      Poly3D.set_sheet_columns(8) -- how many sprites a row of sprites.png has
 --
 --      local TRACK = Poly3D.floor(200, 200, "track") -- images/track.png, once
 --      local GRASS = Poly3D.floor(900, 900, 3, 4)    -- sprite 3, on tiles of 4 by 4
+--      local HEDGE = Poly3D.wall(40, 4, "hedge", 8)  -- on tiles of 8 by 8
+--      local CHEST = Poly3D.box(3, 2, 2, { picture = "chest" }, gfx.COLOR_BROWN)
 --      local GRASS_PLACE = { y = -0.5 }
 --
 --      -- in _draw, between begin and finish
@@ -55,6 +58,26 @@
 --      Poly3D.draw(TRACK, State.track)
 --      Poly3D.billboard("tree", State.tree, 6) -- 6 units high, standing on its place
 --      Poly3D.billboard(5, State.kart, 2)
+--
+-- 5. Your own meshes take pictures too, a different one on each face if you like.
+--    With four corners, start at the picture's top left, and it shows once:
+--
+--      { 1, 2, 3, 4, picture = "door" }
+--
+--    To show a part of it, or repeat it, say where each corner is in the picture,
+--    with two numbers for each: 0, 0 is its top left and 1, 1 its bottom right,
+--    whatever its size. Past those it starts again. A `color` is its tint.
+--
+--      local HOUSE = {
+--        points = {
+--          { -4, 3, 0 }, { 4, 3, 0 }, { 4, 0, 0 }, { -4, 0, 0 }, -- the front
+--          { 0, 6, 0 },                                          -- the top of the gable
+--        },
+--        faces = {
+--          { 1, 2, 3, 4, picture = "bricks", uv = { 0, 0, 2, 0, 2, 1, 0, 1 } }, -- twice, side by side
+--          { 1, 5, 2, picture = "planks", uv = { 0, 1, 0.5, 0, 1, 1 }, color = gfx.COLOR_PEACH },
+--        },
+--      }
 --
 --    To draw something 2D over a point of the scene, ask `to_screen` where it is.
 --
@@ -70,8 +93,12 @@
 --   make it shorter. When the 3D camera rolls, it leans with the scene. All of
 --   it is at one distance, and it goes away as a whole when that is below 1.
 -- - Everything with one picture goes to the engine in one batch. The billboards of
---   all sprites share one too, but each sprite on a floor has its own, because
+--   all sprites share one too, but each sprite on a face has its own, because
 --   only then can it repeat. A few more batches cost next to nothing.
+-- - See-through pixels of a picture show what is behind them, so a wall can be a
+--   fence. Say `both_sides = true` on its mesh to see it from behind too.
+-- - A viewer who walks has to keep about 1.6 away from walls, or the cut at 1
+--   opens a hole in them. More if the zoom is lower.
 -- - Two floors at one height flicker where they overlap, so put one a bit lower.
 -- - The matrices work without the rest. For a part that hangs on another, such as
 --   a turret on a tank, combine two and draw the mesh there: `draw` also takes
@@ -115,7 +142,12 @@ local NEAR = 1
 ---@field [integer] integer
 ---@field color? integer a gfx.COLOR_* constant. With a picture, it's the tint and can be left out
 ---@field picture? Poly3D.Picture its texture
----@field uv? number[] where each corner is in the picture, `{ u1, v1, u2, v2, ... }`. 0, 0 is its top left and 1, 1 its bottom right. Past those, it repeats
+---@field uv? number[] where each corner is in the picture, `{ u1, v1, u2, v2, ... }`. 0, 0 is its top left and 1, 1 its bottom right. Past those, it repeats. Four corners can do without: they show the whole picture, from its top left
+
+---@class Poly3D.Surface what the side of a box shows: a picture
+---@field picture Poly3D.Picture
+---@field color? integer its tint, a gfx.COLOR_* constant
+---@field uv? number[] as in Poly3D.Face. The whole picture when left out
 
 ---@class Poly3D.Fog
 ---@field color integer the color that far things fade into
@@ -268,6 +300,16 @@ local function problem_with_picture(picture)
   end
 end
 
+-- Whether a face's `uv` has two numbers for each corner.
+local function fits(uv, corners)
+  if uv == nil then return corners == 4 end
+  if type(uv) ~= "table" or #uv ~= corners * 2 then return false end
+  for _, value in ipairs(uv) do
+    if type(value) ~= "number" then return false end
+  end
+  return true
+end
+
 -- What is wrong with a mesh, or nil.
 local function problem_with(mesh)
   if type(mesh) ~= "table" or type(mesh.points) ~= "table" or type(mesh.faces) ~= "table" then
@@ -284,11 +326,11 @@ local function problem_with(mesh)
       if not mesh.points[corner] then return ("face %d has no point %s"):format(i, tostring(corner)) end
     end
     if face.picture == nil then
-      if type(face.color) ~= "number" then return ("face %d needs a color"):format(i) end
+      if type(face.color) ~= "number" then return ("face %d needs a color or a picture"):format(i) end
     else
       local problem = problem_with_picture(face.picture)
-      if problem then return problem end
-      if type(face.uv) ~= "table" or #face.uv ~= #face * 2 then
+      if problem then return ("face %d: %s"):format(i, problem) end
+      if not fits(face.uv, #face) then
         return ("face %d needs a uv with two numbers for each corner"):format(i)
       end
     end
@@ -391,15 +433,16 @@ local function add(ax, ay, ad, au, av, bx, by, bd, bu, bv, cx, cy, cd, cu, cv, c
   used = n + 16
 end
 
--- A face without a texture has the same numbers in the batch, unused.
-local NO_UV = { 0, 0, 0, 0, 0, 0, 0, 0 }
+-- The uv of a face that has none: the whole picture. A face without a picture
+-- gets it too, because the batch needs the numbers, but doesn't use them.
+local WHOLE_PICTURE = { 0, 0, 1, 0, 1, 1, 0, 1 }
 local NO_TINT = gfx.COLOR_TRUE_WHITE
 
 -- Draws a face that reaches behind NEAR: cuts that part off, and fills what is
 -- left, which has up to five corners.
 local function add_cut(face, color, both_sides)
   local n = 0
-  local corners, uv = #face, face.uv or NO_UV
+  local corners, uv = #face, face.uv or WHOLE_PICTURE
   local from = face[corners]
   local fx, fy, fd = xs[from], ys[from], distances[from]
   local fu, fv = uv[corners * 2 - 1], uv[corners * 2]
@@ -502,7 +545,7 @@ function Poly3D.draw(mesh, place, color)
         local picture = face.picture or FLAT
         if picture ~= chosen then choose(picture) end
         local tint = color or face.color or NO_TINT
-        local uv = face.uv or NO_UV
+        local uv = face.uv or WHOLE_PICTURE
         local wide, high = u_size, v_size
         local au, av, cu, cv = uv[1] * wide, uv[2] * high, uv[5] * wide, uv[6] * high
         add(ax, ay, ad, au, av, bx, by, bd, uv[3] * wide, uv[4] * high, cx, cy, cd, cu, cv, tint)
@@ -591,16 +634,22 @@ end
 
 ------------------------------------------------------------- ready-made meshes
 
+local function box_face(a, b, c, d, surface)
+  if type(surface) ~= "table" then return { a, b, c, d, color = surface } end
+  return { a, b, c, d, picture = surface.picture, color = surface.color, uv = surface.uv }
+end
+
 -- A box around the middle, `width` along x, `height` along y and `depth` along
 -- z. `front` colors its front and back, `side` its left and right, and `top` its
--- top and bottom. Without the last two, it's all one color. Its faces are in
--- the order front, back, left, right, top, bottom.
+-- top and bottom. Without the last two, it's all like the front. Each is a color,
+-- or a table with a picture: `{ picture = "crate" }`. Its faces are in the
+-- order front, back, left, right, top, bottom.
 ---@param width number
 ---@param height number
 ---@param depth number
----@param front integer a gfx.COLOR_* constant
----@param side? integer
----@param top? integer
+---@param front integer|Poly3D.Surface a gfx.COLOR_* constant, or a picture
+---@param side? integer|Poly3D.Surface
+---@param top? integer|Poly3D.Surface
 ---@return Poly3D.Mesh
 function Poly3D.box(width, height, depth, front, side, top)
   local x, y, z = width / 2, height / 2, depth / 2
@@ -611,11 +660,18 @@ function Poly3D.box(width, height, depth, front, side, top)
       { -x, y, z }, { x, y, z }, { x, -y, z }, { -x, -y, z },
     },
     faces = {
-      { 1, 2, 3, 4, color = front }, { 6, 5, 8, 7, color = front },
-      { 5, 1, 4, 8, color = side }, { 2, 6, 7, 3, color = side },
-      { 5, 6, 2, 1, color = top }, { 4, 3, 7, 8, color = top },
+      box_face(1, 2, 3, 4, front), box_face(6, 5, 8, 7, front),
+      box_face(5, 1, 4, 8, side), box_face(2, 6, 7, 3, side),
+      box_face(5, 6, 2, 1, top), box_face(4, 3, 7, 8, top),
     },
   }
+end
+
+-- The uv of a rectangle that shows a picture once, or repeats it on tiles.
+local function tiled(width, height, tile_width, tile_height)
+  local across = width / (tile_width or width)
+  local down = height / (tile_height or tile_width or height)
+  return { 0, 0, across, 0, across, down, 0, down }
 end
 
 -- A flat floor around the middle, seen from above: `width` along x and `depth`
@@ -630,11 +686,26 @@ end
 ---@return Poly3D.Mesh
 function Poly3D.floor(width, depth, picture, tile_width, tile_depth)
   local x, z = width / 2, depth / 2
-  local across = width / (tile_width or width)
-  local along = depth / (tile_depth or tile_width or depth)
   return {
     points = { { -x, 0, z }, { x, 0, z }, { x, 0, -z }, { -x, 0, -z } },
-    faces = { { 1, 2, 3, 4, picture = picture, uv = { 0, 0, across, 0, across, along, 0, along } } },
+    faces = { { 1, 2, 3, 4, picture = picture, uv = tiled(width, depth, tile_width, tile_depth) } },
+  }
+end
+
+-- A flat wall that stands on its place, `width` along x and `height` along y, seen
+-- from the front: from where z is lower. Turn it with its place's `yaw`. It shows
+-- its picture once, or repeats it from the top left, on tiles as a floor has them.
+---@param width number
+---@param height number
+---@param picture Poly3D.Picture
+---@param tile_width? number
+---@param tile_height? number
+---@return Poly3D.Mesh
+function Poly3D.wall(width, height, picture, tile_width, tile_height)
+  local x = width / 2
+  return {
+    points = { { -x, height, 0 }, { x, height, 0 }, { x, 0, 0 }, { -x, 0, 0 } },
+    faces = { { 1, 2, 3, 4, picture = picture, uv = tiled(width, height, tile_width, tile_height) } },
   }
 end
 

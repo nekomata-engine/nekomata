@@ -52,8 +52,22 @@ tests["a picture that can't be drawn"] = function()
   Poly3D.set_sheet_columns(4)
   ---@diagnostic disable-next-line: param-type-mismatch
   expect_error("a picture is a sprite's number or an image's name", function() Poly3D.billboard({}, {}, 2) end)
-  floor.faces[1].uv = { 0, 0 }
-  expect_error("face 1 needs a uv with two numbers for each corner", function() draw(floor) end)
+end
+
+tests["a face with a picture and something wrong"] = function()
+  local points = { { 0, 0, 5 }, { 0, 1, 5 }, { 1, 1, 5 }, { 1, 0, 5 } }
+  local function face(corners, picture, uv)
+    corners.picture, corners.uv = picture, uv
+    return function() draw({ points = points, faces = { { 1, 2, 3, color = 9 }, corners } }) end
+  end
+  local uv_error = "face 2 needs a uv with two numbers for each corner"
+  expect_error(uv_error, face({ 1, 2, 3, 4 }, "road", { 0, 0 }))
+  expect_error(uv_error, face({ 1, 2, 3 }, "road", { 0, 0, 1, 0, 1, 1, 0, 1 }))
+  expect_error(uv_error, face({ 1, 2, 3 }, "road")) -- only four corners can do without
+  expect_error(uv_error, face({ 1, 2, 3 }, "road", { 0, 0, 1, 0, 1, "1" }))
+  expect_error(uv_error, face({ 1, 2, 3 }, "road", { { 0, 0 }, { 1, 0 }, { 1, 1 } }))
+  expect_error("face 2: a picture is a sprite's number or an image's name", face({ 1, 2, 3, 4 }, { "road" }))
+  expect_error("face 2 needs a color or a picture", face({ 1, 2, 3, 4 }))
 end
 
 tests["a billboard with something missing"] = function()

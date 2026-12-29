@@ -8,20 +8,41 @@
     "shooter",
     "one button"
   ],
-  "engine": "4.2.0",
+  "engine": "4.3.0",
   "controls": {
     "keyboard": [
-      ["J, Space or click", "Turn around and fire"],
-      ["Hold", "Charge a bigger shot"]
+      [
+        "J, Space or click",
+        "Turn around and fire"
+      ],
+      [
+        "Hold",
+        "Charge a bigger shot"
+      ]
     ],
     "gamepad": [
-      ["A", "Turn around and fire"],
-      ["Hold A", "Charge a bigger shot"]
+      [
+        "A",
+        "Turn around and fire"
+      ],
+      [
+        "Hold A",
+        "Charge a bigger shot"
+      ]
     ],
     "touch": [
-      ["Tap", "Turn around and fire"],
-      ["Hold", "Charge a bigger shot"]
+      [
+        "Tap",
+        "Turn around and fire"
+      ],
+      [
+        "Hold",
+        "Charge a bigger shot"
+      ]
     ]
   },
-  "cover_colors": { "background": "#1d2b53", "accent": "#ff77a8" }
+  "cover_colors": {
+    "background": "#1d2b53",
+    "accent": "#ff77a8"
+  }
 }

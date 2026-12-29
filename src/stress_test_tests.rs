@@ -312,11 +312,22 @@ fn a_limit_is_within_5_percent_below_what_the_machine_manages() {
     }
 }
 
-/// Each step holds a load for 3 seconds: it grows by half until one fails
-/// twice, then by 5% of the last that passed, until one fails twice again.
+/// 60 fps is 16.67 ms, and a display is never exactly on it.
 #[test]
-fn the_load_grows_by_half_and_after_a_failure_by_5_percent() {
-    let mut machine = on_time_up_to(240);
+fn a_step_passes_up_to_16_75_ms() {
+    let capped = || StressTest::start_after(&format!("Cap = 200\n{PRETEND}"), &["Pretend"]);
+    let results = capped().finish(|_| 0.01672);
+    assert_eq!(
+        results[1..],
+        ["Pretend: 200 things, 16.72 ms, reached its cap"]
+    );
+    let results = capped().finish(|_| 0.01680);
+    assert_eq!(results[2..], ["Pretend: under 100 things, 16.80 ms"]);
+}
+
+/// The loads a run of the [`PRETEND`] scene holds on this machine, each
+/// with how many seconds, in whole ones.
+fn held_loads(mut machine: impl FnMut(i64) -> f32) -> Vec<(i64, f32)> {
     let mut held: Vec<(i64, f32)> = Vec::new();
     StressTest::pretend().finish(|load| {
         let dt = machine(load);
@@ -326,9 +337,15 @@ fn the_load_grows_by_half_and_after_a_failure_by_5_percent() {
         }
         dt
     });
-    let held: Vec<_> = held.iter().map(|(l, s)| (*l, s.round())).collect();
+    held.into_iter().map(|(l, s)| (l, s.round())).collect()
+}
+
+/// Each step holds a load for 3 seconds: it grows by half until one fails
+/// twice, then by 5% of the last that passed, until one fails twice again.
+#[test]
+fn the_load_grows_by_half_and_after_a_failure_by_5_percent() {
     assert_eq!(
-        held,
+        held_loads(on_time_up_to(240)),
         [
             (0, 3.0),
             (100, 3.0),
@@ -341,37 +358,54 @@ fn the_load_grows_by_half_and_after_a_failure_by_5_percent() {
     );
 }
 
+/// This machine is late for nearly the whole first second of every step,
+/// which has to count for nothing. Above its limit it is late in the second
+/// second alone, which has to be enough to fail.
 #[test]
-fn the_first_second_of_a_step_is_not_measured() {
+fn exactly_the_first_second_of_a_step_is_not_measured() {
     let mut load_before = 0;
     let mut seconds = 0.0;
     let results = StressTest::pretend().finish(|load| {
-        if load != load_before {
+        // A step is over after 3 seconds, or it is the same load's second try.
+        if load != load_before || seconds >= 3.0 {
             (load_before, seconds) = (load, 0.0);
         }
-        let dt = if load > 733 || (load > 0 && seconds < 0.8) {
-            LATE
+        let late = if seconds < 1.0 {
+            seconds < 0.95
         } else {
-            ON_TIME
+            load > 733 && seconds < 2.0
         };
-        seconds += dt;
+        let dt = if late { LATE } else { ON_TIME };
+        seconds += f64::from(dt);
         dt
     });
     assert_just_below(limit_of("Pretend", "things", &results), 733);
 }
 
+/// It goes on as if the late step had never been: by half, not by 5%.
 #[test]
 fn a_late_step_that_passes_on_its_second_try_does_not_end_the_scene() {
-    let mut hiccup = 150; // frames: one step
-    let results = StressTest::pretend().finish(|load| {
+    let mut hiccup = 151; // frames: one step
+    let held = held_loads(|load| {
         if load == 150 && hiccup > 0 {
             hiccup -= 1;
             return LATE;
         }
-        on_time_up_to(733)(load)
+        on_time_up_to(240)(load)
     });
     assert_eq!(hiccup, 0);
-    assert_just_below(limit_of("Pretend", "things", &results), 733);
+    assert_eq!(
+        held,
+        [
+            (0, 3.0),
+            (100, 3.0),
+            (150, 6.0),
+            (225, 3.0),
+            (337, 6.0),
+            (236, 3.0),
+            (247, 6.0),
+        ]
+    );
 }
 
 #[test]
@@ -478,6 +512,46 @@ fn the_results_of_every_scene_and_both_warnings_fit_above_the_button() {
     for row in rows {
         assert!(row.x + 6.0 * row.text.len() as f32 <= 320.0, "{}", row.text);
         assert!(row.y + 9.0 <= button_top, "{} is on the button", row.text);
+    }
+}
+
+/// Every scene is made to hold its load up and down on this machine. So
+/// a scene has to keep either a list of that many things or the number
+/// itself. (What it draws of the list is in the scene's own file.)
+#[test]
+fn every_scene_holds_the_load_it_reports_also_when_it_goes_down() {
+    let mut test = StressTest::start(&[]);
+    for scene in test.scenes() {
+        let start: i64 = test.eval(&format!(
+            "(function()
+               for _, scene in ipairs(require('scenes')) do
+                 if scene.name == '{scene}' then return scene.start_load end
+               end
+             end)()"
+        ));
+        test.run(&[&scene]);
+        let mut loads: Vec<i64> = Vec::new();
+        test.run_to_end(on_time_up_to(start * 5 / 4), |test| {
+            let load = test.load();
+            if load == 0 || loads.last() == Some(&load) {
+                return;
+            }
+            loads.push(load);
+            let held: bool = test.eval(
+                "(function()
+                   local load = State.run.search.load
+                   for _, held in pairs(State.run.data) do
+                     if held == load or type(held) == 'table' and #held == load then return true end
+                   end
+                   return false
+                 end)()",
+            );
+            assert!(held, "{scene} doesn't hold {load}, after {loads:?}");
+        });
+        assert!(
+            loads.windows(2).any(|pair| pair[1] < pair[0]),
+            "{scene} never went down: {loads:?}"
+        );
     }
 }
 

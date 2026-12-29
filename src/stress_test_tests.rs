@@ -7,7 +7,9 @@
 //! scene has a file of its own next to `sprites.rs`.
 
 mod shader;
+mod shapes;
 mod sprites;
+mod text;
 mod voices;
 
 use std::cell::RefCell;

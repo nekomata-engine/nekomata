@@ -19,10 +19,16 @@
 --    as seen from outside. From behind it isn't drawn, unless the mesh says
 --    `both_sides = true`.
 --
--- 2. Keep a 3D camera, a table with a position and a direction. It's plain data
---    too, so both can live in State and survive live reload.
+-- 2. Keep a 3D camera, a table with a position and a direction. It's plain data,
+--    so it can live in State and survive live reload. A mesh can too.
 --
---      State = { eye = { x = 0, y = 2, z = -10 }, crate = { x = 0, y = 1, z = 5, yaw = 0 } }
+--      function _init()
+--        State = {
+--          eye = { x = 0, y = 2, z = -10 }, -- the 3D camera
+--          crate = { x = 0, y = 1, z = 5, yaw = 0 },
+--          kart = { x = 5, y = 0, z = 3 },
+--        }
+--      end
 --
 -- 3. Draw between `begin` and `finish`. A mesh can be drawn at many places. A
 --    place is any table with some of these fields, so an object of your game
@@ -40,29 +46,37 @@
 --        gfx.text(triangles .. " triangles", 4, 4, gfx.COLOR_WHITE)
 --      end
 --
--- 4. Pictures: a sprite by its number, or an image by its name. A floor lies flat
---    and a wall stands. Both show their picture once, or repeat it, and are meshes
---    like any other. A billboard stands at a place and always faces you, for a
---    tree or a kart.
+-- 4. Pictures: a sprite by its number, or an image by its name. Wherever a box, a
+--    floor or a wall takes a color, it also takes a table with a picture. A floor
+--    lies flat and a wall stands. Both show their picture once, or repeat it, and
+--    are meshes like any other. A billboard is a picture that stands at a place
+--    and always faces you, for a tree or a kart.
 --
 --      Poly3D.set_sheet_columns(8) -- how many sprites a row of sprites.png has
 --
---      local TRACK = Poly3D.floor(200, 200, "track") -- images/track.png, once
---      local GRASS = Poly3D.floor(900, 900, 3, 4)    -- sprite 3, on tiles of 4 by 4
---      local HEDGE = Poly3D.wall(40, 4, "hedge", 8)  -- on tiles of 8 by 8
+--      local TRACK = Poly3D.floor(200, 200, { picture = "track" }) -- images/track.png, once
+--      local GRASS = Poly3D.floor(900, 900, { picture = 3 }, 4)    -- sprite 3, on tiles of 4 by 4
+--      local HEDGE = Poly3D.wall(40, 4, { picture = "hedge" }, 8)  -- on tiles of 8 by 8
 --      local CHEST = Poly3D.box(3, 2, 2, { picture = "chest" }, gfx.COLOR_BROWN)
---      local GRASS_PLACE = { y = -0.5 }
+--      local TRACK_PLACE, GRASS_PLACE = { y = 0 }, { y = -0.5 }
+--      local HEDGE_PLACE, CHEST_PLACE = { z = 20 }, { x = -3, y = 1 }
+--      local TREE_PLACE = { x = -6, z = 6 }
 --
---      -- in _draw, between begin and finish
---      Poly3D.draw(GRASS, GRASS_PLACE)
---      Poly3D.draw(TRACK, State.track)
---      Poly3D.billboard("tree", State.tree, 6) -- 6 units high, standing on its place
---      Poly3D.billboard(5, State.kart, 2)
+--      function _draw()
+--        gfx.clear(gfx.COLOR_BLUE)
+--        Poly3D.begin(State.eye, FOG)
+--        Poly3D.draw(GRASS, GRASS_PLACE)
+--        Poly3D.draw(TRACK, TRACK_PLACE)
+--        Poly3D.draw(HEDGE, HEDGE_PLACE)
+--        Poly3D.draw(CHEST, CHEST_PLACE)
+--        Poly3D.billboard("tree", TREE_PLACE, 6) -- 6 units high, standing on its place
+--        Poly3D.billboard(5, State.kart, 2)
+--        Poly3D.finish()
+--      end
 --
--- 5. Your own meshes take pictures too, a different one on each face if you like.
---    With four corners, start at the picture's top left, and it shows once:
---
---      { 1, 2, 3, 4, picture = "door" }
+-- 5. Your own meshes take pictures too, a different one on each face if you like,
+--    such as `{ 1, 2, 3, 4, picture = "door" }`. With four corners, start at the
+--    picture's top left, and it shows once.
 --
 --    To show a part of it, or repeat it, say where each corner is in the picture,
 --    with two numbers for each: 0, 0 is its top left and 1, 1 its bottom right,
@@ -86,15 +100,18 @@
 --   scene farther than that.
 -- - Positive `pitch` lifts the nose, `yaw` turns it to the right, and `roll`
 --   drops the right wing. Roll comes first, then pitch, then yaw.
+-- - A mesh is checked when it's first drawn, and not again. You can move its
+--   points and change its colors later, but a mistake you make then is an error
+--   inside this file. To repeat a sprite that showed once, make a new mesh.
 -- - Drawing makes no new tables, so keep your places and your fog in tables too,
 --   as above, instead of writing them out in `_draw`.
 -- - A billboard's place is the middle of its picture's bottom. It isn't turned:
 --   the picture is always flat to the screen, so looking down from above doesn't
 --   make it shorter. When the 3D camera rolls, it leans with the scene. All of
 --   it is at one distance, and it goes away as a whole when that is below 1.
--- - Everything with one picture goes to the engine in one batch. The billboards of
---   all sprites share one too, but each sprite on a face has its own, because
---   only then can it repeat. A few more batches cost next to nothing.
+-- - Everything with one picture goes to the engine in one batch, and so do all
+--   sprites together. Only a sprite that repeats on a face has a batch of its own.
+--   A few more batches cost next to nothing.
 -- - See-through pixels of a picture show what is behind them, so a wall can be a
 --   fence. Say `both_sides = true` on its mesh to see it from behind too.
 -- - A viewer who walks has to keep about 1.6 away from walls, or the cut at 1
@@ -102,9 +119,11 @@
 -- - Two floors at one height flicker where they overlap, so put one a bit lower.
 -- - The matrices work without the rest. For a part that hangs on another, such as
 --   a turret on a tank, combine two and draw the mesh there: `draw` also takes
---   a matrix as the place.
+--   a matrix as the place. To do that in `_draw` without new tables, give each
+--   function one more table at the end, which its matrix goes into.
 --
---      local turret = Poly3D.combine(Poly3D.turn(0, State.aim, 0), Poly3D.place(State.tank))
+--      local TANK_PLACE = { x = -3, z = 9, yaw = 0.5 }
+--      local TURRET_PLACE = Poly3D.combine(Poly3D.turn(0, 1.2, 0), Poly3D.place(TANK_PLACE))
 
 local Poly3D = {}
 
@@ -144,7 +163,7 @@ local NEAR = 1
 ---@field picture? Poly3D.Picture its texture
 ---@field uv? number[] where each corner is in the picture, `{ u1, v1, u2, v2, ... }`. 0, 0 is its top left and 1, 1 its bottom right. Past those, it repeats. Four corners can do without: they show the whole picture, from its top left
 
----@class Poly3D.Surface what the side of a box shows: a picture
+---@class Poly3D.Surface what a floor, a wall or the side of a box shows, when it isn't a plain color
 ---@field picture Poly3D.Picture
 ---@field color? integer its tint, a gfx.COLOR_* constant
 ---@field uv? number[] as in Poly3D.Face. The whole picture when left out
@@ -153,6 +172,30 @@ local NEAR = 1
 ---@field color integer the color that far things fade into
 ---@field from number the distance where that starts
 ---@field to number the distance where only the color is left
+
+------------------------------------------------------------------ mistakes
+-- Each is an error at the line in the game that called the library.
+
+local function check(passed, message)
+  if not passed then error("poly3d: " .. message, 3) end
+end
+
+local function is_number_or_nil(value)
+  return value == nil or type(value) == "number"
+end
+
+local PLACE_FIELDS = { "x", "y", "z", "pitch", "yaw", "roll", "scale" }
+local CAMERA_FIELDS = { "x", "y", "z", "pitch", "yaw", "roll", "zoom" }
+
+-- Looks at the fields of a place or a 3D camera. `draw` and `billboard` run for
+-- each object, so they only do this once their maths has failed.
+local function check_fields(t, owner, fields)
+  for _, field in ipairs(fields) do
+    if not is_number_or_nil(t[field]) then
+      error(("poly3d: the %s's %s isn't a number"):format(owner, field), 3)
+    end
+  end
+end
 
 ------------------------------------------------------------------ matrices
 -- Each function here takes a table as its last argument, to put its matrix into.
@@ -234,11 +277,7 @@ function Poly3D.apply(matrix, x, y, z)
     matrix[9] * x + matrix[10] * y + matrix[11] * z + matrix[12]
 end
 
--- The matrix of a place: it scales, turns, then moves.
----@param place Poly3D.Place
----@param into? Poly3D.Matrix
----@return Poly3D.Matrix
-function Poly3D.place(place, into)
+local function matrix_of(place, into)
   local m = Poly3D.turn(place.pitch or 0, place.yaw or 0, place.roll or 0, into)
   local scale = place.scale or 1
   m[1], m[2], m[3], m[4] = m[1] * scale, m[2] * scale, m[3] * scale, place.x or 0
@@ -247,23 +286,41 @@ function Poly3D.place(place, into)
   return m
 end
 
+-- The matrix of a place: it scales, turns, then moves.
+---@param place Poly3D.Place
+---@param into? Poly3D.Matrix
+---@return Poly3D.Matrix
+function Poly3D.place(place, into)
+  check(type(place) == "table", "place needs a place, a table with x, y and z")
+  check_fields(place, "place", PLACE_FIELDS)
+  return matrix_of(place, into)
+end
+
+-- Whether a matrix turns left into right, as in a mirror.
+local function mirrors(m)
+  return m[1] * (m[6] * m[11] - m[7] * m[10]) - m[2] * (m[5] * m[11] - m[7] * m[9])
+    + m[3] * (m[5] * m[10] - m[6] * m[9]) < 0
+end
+
 ------------------------------------------------------------------- drawing
 
 -- Work tables, kept from frame to frame so that drawing makes no garbage.
-local view, turned, lens, whole = {}, {}, {}, {}
+-- `view` takes a point of the scene onto the screen, and `onto_screen` a point of
+-- the mesh being drawn.
+local view, turned, lens, onto_screen = {}, {}, {}, {}
 -- Each point of the mesh being drawn: its distance, and its place on screen.
 -- One nearer than NEAR has that place still multiplied by its distance.
 local xs, ys, distances = {}, {}, {}
 -- The corners that are left of a face once it's cut.
 local cut_x, cut_y, cut_d, cut_u, cut_v = {}, {}, {}, {}, {}
 
--- One batch for each picture that was ever drawn, by its sprite index or image
--- name. Two more: one for the faces without a picture, and one for the whole
--- sheet, which holds the billboards of all its sprites. A batch has the flat
--- table for `gfx.tri_batch`, its options, how many of the table's numbers are in
--- use, and how many pixels a u and a v of 1 are.
+-- The batches that were ever drawn, by their picture. One more is for the faces
+-- without a picture, and one for the whole sheet: it holds all sprites, except
+-- those that repeat on a face. A batch has the flat table for `gfx.tri_batch`,
+-- its options, how many of the table's numbers are in use, and how many pixels
+-- a u and a v of 1 are.
 local batches = {}
-local FLAT, SHEET = false, true
+local FLAT, SHEET = {}, {} -- the keys of those two
 -- The batches that this frame uses, in the order they came up.
 local frame_batches, batch_count = {}, 0
 local frame = 0
@@ -274,7 +331,9 @@ local is_drawing = false
 local batch, chosen
 local triangles, used, u_size, v_size = {}, 0, 0, 0
 
+-- A copy of the scene's fog, or nil. The engine refuses a table with more fields.
 local fog
+local fog_copy = {}
 local sheet_columns -- set by the game
 -- For the billboards: the 3D camera's zoom, and which way their right side goes
 -- on screen, as x and y of length 1.
@@ -283,18 +342,16 @@ local zoom, right_x, right_y = 1, 1, 0
 -- The part of the scene that shows, in game-space pixels.
 local left, top, right, bottom = 0, 0, 0, 0
 
--- The meshes that were found to be in order, so that each is looked at once.
+-- The meshes that were found to be in order, so that each is looked at once. Each
+-- has a table of its faces that show a sprite without repeating it, and that
+-- sprite: those can share the sheet's batch.
 local checked = setmetatable({}, { __mode = "k" })
-
--- An error at the line in the game that called the library.
-local function check(passed, message)
-  if not passed then error("poly3d: " .. message, 3) end
-end
 
 -- What is wrong with a picture, or nil.
 local function problem_with_picture(picture)
   if type(picture) == "string" then return nil end
   if type(picture) ~= "number" then return "a picture is a sprite's number or an image's name" end
+  if picture < 1 or picture % 1 ~= 0 then return "a sprite's number is a whole one, from 1 up" end
   if not sheet_columns then
     return "to draw a sprite, first call Poly3D.set_sheet_columns with how many sprites a row of sprites.png has"
   end
@@ -315,18 +372,25 @@ local function problem_with(mesh)
   if type(mesh) ~= "table" or type(mesh.points) ~= "table" or type(mesh.faces) ~= "table" then
     return "a mesh needs points and faces"
   end
-  for i, point in ipairs(mesh.points) do
+  for i = 1, #mesh.points do
+    local point = mesh.points[i]
     for axis = 1, 3 do
-      if type(point[axis]) ~= "number" then return ("point %d needs three numbers"):format(i) end
+      if type(point) ~= "table" or type(point[axis]) ~= "number" then
+        return ("point %d needs three numbers"):format(i)
+      end
     end
   end
-  for i, face in ipairs(mesh.faces) do
-    if #face ~= 3 and #face ~= 4 then return ("face %d needs three or four corners"):format(i) end
+  for i = 1, #mesh.faces do
+    local face = mesh.faces[i]
+    if type(face) ~= "table" or #face ~= 3 and #face ~= 4 then
+      return ("face %d needs three or four corners"):format(i)
+    end
     for _, corner in ipairs(face) do
       if not mesh.points[corner] then return ("face %d has no point %s"):format(i, tostring(corner)) end
     end
+    if not is_number_or_nil(face.color) then return ("face %d: a color is a number"):format(i) end
     if face.picture == nil then
-      if type(face.color) ~= "number" then return ("face %d needs a color or a picture"):format(i) end
+      if not face.color then return ("face %d needs a color or a picture"):format(i) end
     else
       local problem = problem_with_picture(face.picture)
       if problem then return ("face %d: %s"):format(i, problem) end
@@ -337,11 +401,28 @@ local function problem_with(mesh)
   end
 end
 
+-- The faces of a mesh that show a sprite without repeating it, each with that sprite.
+local function faces_with_one_sprite(mesh)
+  local found = {}
+  for _, face in ipairs(mesh.faces) do
+    local is_inside = type(face.picture) == "number"
+    for _, value in ipairs(face.uv or {}) do is_inside = is_inside and value >= 0 and value <= 1 end
+    if is_inside then found[face] = face.picture end
+  end
+  return found
+end
+
 -- Tells how many sprites a row of sprites.png has: its width divided by
 -- `sprite_size`. A game that draws sprites calls it once, outside its functions.
 ---@param columns integer
 function Poly3D.set_sheet_columns(columns)
+  check(type(columns) == "number" and columns >= 1 and columns % 1 == 0,
+    "set_sheet_columns needs a whole number, how many sprites a row of sprites.png has")
   sheet_columns = columns
+end
+
+local function zoom_of(camera)
+  return camera.zoom or neko.GAME_W / 2
 end
 
 -- The matrix that takes a point of the scene to its place on screen.
@@ -353,7 +434,7 @@ local function view_from(camera, into)
     m[1], m[5], m[9], -(m[1] * x + m[5] * y + m[9] * z),
     m[2], m[6], m[10], -(m[2] * x + m[6] * y + m[10] * z),
     m[3], m[7], m[11], -(m[3] * x + m[7] * y + m[11] * z))
-  Poly3D.perspective(camera.zoom or neko.GAME_W / 2, neko.GAME_W / 2, neko.GAME_H / 2, lens)
+  Poly3D.perspective(zoom_of(camera), neko.GAME_W / 2, neko.GAME_H / 2, lens)
   return Poly3D.combine(m, lens, into)
 end
 
@@ -363,14 +444,24 @@ end
 ---@param scene_fog? Poly3D.Fog
 function Poly3D.begin(camera, scene_fog)
   check(type(camera) == "table", "begin needs a 3D camera, a table with x, y and z")
+  check_fields(camera, "3D camera", CAMERA_FIELDS)
+  fog = nil
+  if scene_fog then
+    local is_fog = type(scene_fog) == "table"
+    local color, from, to = is_fog and scene_fog.color, is_fog and scene_fog.from, is_fog and scene_fog.to
+    check(type(color) == "number" and type(from) == "number" and type(to) == "number",
+      "a fog needs three numbers: color, from and to")
+    check(from >= 0 and to > from, "a fog's from is 0 or more, and its to is more than that")
+    fog = fog_copy
+    fog.color, fog.from, fog.to = color, from, to
+  end
   view_from(camera, view)
   left, top = gfx.camera()
   gfx.camera(left, top) -- asking for it had put it back to 0, 0
   right, bottom = left + neko.GAME_W, top + neko.GAME_H
   -- A billboard leans with the scene, and hangs upside down if the scene does.
   local roll, way_up = camera.roll or 0, math.cos(camera.pitch or 0) < 0 and -1 or 1
-  zoom, right_x, right_y = camera.zoom or neko.GAME_W / 2, math.cos(roll) * way_up, -math.sin(roll) * way_up
-  fog = scene_fog
+  zoom, right_x, right_y = zoom_of(camera), math.cos(roll) * way_up, -math.sin(roll) * way_up
   frame, batch_count = frame + 1, 0
   batch, chosen = nil, nil
   is_drawing = true
@@ -380,12 +471,12 @@ end
 local function cell_of(index)
   local size = neko.SPRITE_SIZE
   local column = (index - 1) % sheet_columns
-  return column * size, (index - 1 - column) / sheet_columns * size, size
+  return column * size, (index - 1 - column) / sheet_columns * size
 end
 
--- How large a picture is, in pixels.
+-- How large a picture is, in pixels. The sheet counts in sprites.
 local function size_of(picture)
-  if type(picture) == "number" then return neko.SPRITE_SIZE, neko.SPRITE_SIZE end
+  if type(picture) == "number" or picture == SHEET then return neko.SPRITE_SIZE, neko.SPRITE_SIZE end
   local width, height
   if type(picture) == "string" then width, height = gfx.img_size(picture) end
   return width or 1, height or 1 -- a missing image isn't drawn anyway
@@ -399,8 +490,7 @@ local function new_batch(picture)
     options.sheet = true
   elseif picture ~= FLAT then
     -- Only a batch with a rect can repeat one cell of the sheet.
-    local x, y, size = cell_of(picture)
-    options.sheet, options.rect = true, { x = x, y = y, w = size, h = size }
+    options.sheet, options.rect = true, {}
   end
   return { triangles = {}, options = options }
 end
@@ -417,10 +507,28 @@ local function choose(picture)
     batch.frame, batch.used, batch.options.fog = frame, 0, fog
     batch_count = batch_count + 1
     frame_batches[batch_count] = batch
-    -- Asked again in each frame, because live reload can bring another image.
+    -- Asked again in each frame, because live reload can bring another image,
+    -- and the game another number of columns.
     batch.u_size, batch.v_size = size_of(picture)
+    local rect = batch.options.rect
+    if rect then
+      rect.x, rect.y = cell_of(picture)
+      rect.w, rect.h = batch.u_size, batch.v_size
+    end
   end
   triangles, used, u_size, v_size = batch.triangles, batch.used, batch.u_size, batch.v_size
+end
+
+-- Chooses the batch of a face, and returns where its picture starts in there, in
+-- pixels. `one_sprite` is the table that `checked` has for the face's mesh.
+local function choose_for(face, one_sprite)
+  local picture = face.picture or FLAT
+  if one_sprite[face] == picture then
+    if chosen ~= SHEET then choose(SHEET) end
+    return cell_of(picture)
+  end
+  if chosen ~= picture then choose(picture) end
+  return 0, 0
 end
 
 -- Adds one triangle to the chosen batch.
@@ -439,8 +547,8 @@ local WHOLE_PICTURE = { 0, 0, 1, 0, 1, 1, 0, 1 }
 local NO_TINT = gfx.COLOR_TRUE_WHITE
 
 -- Draws a face that reaches behind NEAR: cuts that part off, and fills what is
--- left, which has up to five corners.
-local function add_cut(face, color, both_sides)
+-- left, which has up to five corners. `front` is as in `draw`.
+local function add_cut(face, color, both_sides, front, one_sprite)
   local n = 0
   local corners, uv = #face, face.uv or WHOLE_PICTURE
   local from = face[corners]
@@ -468,7 +576,7 @@ local function add_cut(face, color, both_sides)
   if n < 3 then return end
 
   local x1, y1, d1 = cut_x[1], cut_y[1], cut_d[1]
-  local area = 0 -- above 0 when the corners go around clockwise on screen
+  local area = 0
   local low_x, high_x, low_y, high_y = x1, x1, y1, y1
   for i = 2, n do
     local x, y = cut_x[i], cut_y[i]
@@ -476,17 +584,27 @@ local function add_cut(face, color, both_sides)
     low_y, high_y = math.min(low_y, y), math.max(high_y, y)
     if i < n then area = area + (x - x1) * (cut_y[i + 1] - y1) - (y - y1) * (cut_x[i + 1] - x1) end
   end
-  if area <= 0 and not both_sides then return end
+  if area * front <= 0 and not both_sides then return end
   if high_x < left or low_x > right or high_y < top or low_y > bottom then return end
 
-  local picture = face.picture or FLAT
-  if picture ~= chosen then choose(picture) end
-  for i = 1, n do cut_u[i], cut_v[i] = cut_u[i] * u_size, cut_v[i] * v_size end
+  local from_u, from_v = choose_for(face, one_sprite)
+  for i = 1, n do cut_u[i], cut_v[i] = from_u + cut_u[i] * u_size, from_v + cut_v[i] * v_size end
   for i = 2, n - 1 do
     add(x1, y1, d1, cut_u[1], cut_v[1],
       cut_x[i], cut_y[i], cut_d[i], cut_u[i], cut_v[i],
       cut_x[i + 1], cut_y[i + 1], cut_d[i + 1], cut_u[i + 1], cut_v[i + 1], color)
   end
+end
+
+-- What takes a mesh at this place onto the screen, and whether it mirrors.
+local function matrix_onto_screen(place)
+  local matrix, is_mirrored = place, nil
+  if place[1] then
+    is_mirrored = mirrors(place)
+  else
+    matrix, is_mirrored = matrix_of(place, onto_screen), (place.scale or 1) < 0
+  end
+  return Poly3D.combine(matrix, view, onto_screen), is_mirrored
 end
 
 -- Draws `mesh` at a place: a table with `x, y, z` and so on, or a matrix.
@@ -498,14 +616,25 @@ end
 function Poly3D.draw(mesh, place, color)
   check(is_drawing, "call begin before draw")
   check(type(place) == "table", "draw needs a place, a table with x, y and z")
-  if not checked[mesh] then
+  if color then check(type(color) == "number", "draw's color isn't a number") end
+  local one_sprite = checked[mesh]
+  if not one_sprite then
     local problem = problem_with(mesh)
     check(not problem, problem)
-    checked[mesh] = true
+    one_sprite = faces_with_one_sprite(mesh)
+    checked[mesh] = one_sprite
   end
 
+  local passed, m, is_mirrored = pcall(matrix_onto_screen, place)
+  if not passed then
+    check(not place[1], "a matrix needs 12 numbers")
+    check_fields(place, "place", PLACE_FIELDS)
+  end
+  -- The area of a face on screen is above 0 when its corners go around clockwise.
+  -- Times `front`, it is above 0 when the face is seen from the front.
+  local front = is_mirrored and -1 or 1
+
   -- Every point once, though several faces share it.
-  local m = Poly3D.combine(place[1] and place or Poly3D.place(place, whole), view, whole)
   local m1, m2, m3, m4 = m[1], m[2], m[3], m[4]
   local m5, m6, m7, m8 = m[5], m[6], m[7], m[8]
   local m9, m10, m11, m12 = m[9], m[10], m[11], m[12]
@@ -535,24 +664,28 @@ function Poly3D.draw(mesh, place, color)
     local ad, bd, cd, ed = distances[a], distances[b], distances[c], distances[e]
     if ad >= NEAR and bd >= NEAR and cd >= NEAR and ed >= NEAR then
       local ax, ay, bx, by, cx, cy, ex, ey = xs[a], ys[a], xs[b], ys[b], xs[c], ys[c], xs[e], ys[e]
-      -- Above 0 when the corners go around clockwise on screen.
       local area = (cx - ax) * (ey - by) - (cy - ay) * (ex - bx)
-      if (area > 0 or both_sides)
+      if (area * front > 0 or both_sides)
         and (ax >= left or bx >= left or cx >= left or ex >= left)
         and (ax <= right or bx <= right or cx <= right or ex <= right)
         and (ay >= top or by >= top or cy >= top or ey >= top)
         and (ay <= bottom or by <= bottom or cy <= bottom or ey <= bottom) then
-        local picture = face.picture or FLAT
-        if picture ~= chosen then choose(picture) end
+        -- In the batch of its own picture already, it starts at 0, 0.
+        local from_u, from_v = 0, 0
+        if (face.picture or FLAT) ~= chosen then from_u, from_v = choose_for(face, one_sprite) end
         local tint = color or face.color or NO_TINT
         local uv = face.uv or WHOLE_PICTURE
         local wide, high = u_size, v_size
-        local au, av, cu, cv = uv[1] * wide, uv[2] * high, uv[5] * wide, uv[6] * high
-        add(ax, ay, ad, au, av, bx, by, bd, uv[3] * wide, uv[4] * high, cx, cy, cd, cu, cv, tint)
-        if d then add(ax, ay, ad, au, av, cx, cy, cd, cu, cv, ex, ey, ed, uv[7] * wide, uv[8] * high, tint) end
+        local au, av = from_u + uv[1] * wide, from_v + uv[2] * high
+        local bu, bv = from_u + uv[3] * wide, from_v + uv[4] * high
+        local cu, cv = from_u + uv[5] * wide, from_v + uv[6] * high
+        add(ax, ay, ad, au, av, bx, by, bd, bu, bv, cx, cy, cd, cu, cv, tint)
+        if d then
+          add(ax, ay, ad, au, av, cx, cy, cd, cu, cv, ex, ey, ed, from_u + uv[7] * wide, from_v + uv[8] * high, tint)
+        end
       end
     elseif ad >= NEAR or bd >= NEAR or cd >= NEAR or ed >= NEAR then
-      add_cut(face, color or face.color or NO_TINT, both_sides)
+      add_cut(face, color or face.color or NO_TINT, both_sides, front, one_sprite)
     end
   end
 end
@@ -572,12 +705,15 @@ function Poly3D.billboard(picture, place, height, color, is_mirrored)
   check(not problem, problem)
   check(type(place) == "table" and not place[1], "billboard needs a place, a table with x, y and z")
   check(type(height) == "number", "billboard needs a height")
+  if color then check(type(color) == "number", "billboard's color isn't a number") end
 
-  local foot_x, foot_y, d = Poly3D.apply(view, place.x or 0, place.y or 0, place.z or 0)
+  local scale = place.scale or 1
+  local passed, foot_x, foot_y, d = pcall(Poly3D.apply, view, place.x or 0, place.y or 0, place.z or 0)
+  if not passed or type(scale) ~= "number" then check_fields(place, "place", PLACE_FIELDS) end
   if d < NEAR then return end
   foot_x, foot_y = foot_x / d, foot_y / d
   local u, v, width_px, height_px = 0, 0, size_of(picture)
-  local high = height * (place.scale or 1) * zoom / d
+  local high = height * scale * zoom / d
   local wide = high * width_px / height_px
   local reach = high + wide
   if foot_x + reach < left or foot_x - reach > right or foot_y + reach < top or foot_y - reach > bottom then return end
@@ -627,44 +763,68 @@ end
 ---@return number? y
 ---@return number? distance
 function Poly3D.to_screen(camera, x, y, z)
-  local across, down, distance = Poly3D.apply(view_from(camera, whole), x, y, z)
+  check(type(camera) == "table", "to_screen needs a 3D camera, a table with x, y and z")
+  check_fields(camera, "3D camera", CAMERA_FIELDS)
+  check(type(x) == "number" and type(y) == "number" and type(z) == "number",
+    "to_screen needs a point, as three numbers after the 3D camera")
+  local across, down, distance = Poly3D.apply(view_from(camera, onto_screen), x, y, z)
   if distance < NEAR then return nil end
   return across / distance, down / distance, distance
 end
 
 ------------------------------------------------------------- ready-made meshes
 
-local function box_face(a, b, c, d, surface)
-  if type(surface) ~= "table" then return { a, b, c, d, color = surface } end
-  return { a, b, c, d, picture = surface.picture, color = surface.color, uv = surface.uv }
+-- Each takes what it shows as a color, a gfx.COLOR_* constant, or as a table with
+-- a picture: `{ picture = "crate" }`. A `color` in there is the tint, and `uv` is
+-- as in a face.
+
+local function are_sizes(a, b, c)
+  return type(a) == "number" and type(b) == "number" and type(c) == "number"
+end
+
+local function is_surface(surface)
+  return type(surface) == "number" or type(surface) == "table" and surface.picture ~= nil
+end
+
+-- A face that shows a surface. `uv` is for a picture that has none of its own.
+local function face_of(a, b, c, d, surface, uv)
+  if type(surface) == "number" then return { a, b, c, d, color = surface } end
+  return { a, b, c, d, picture = surface.picture, color = surface.color, uv = surface.uv or uv }
 end
 
 -- A box around the middle, `width` along x, `height` along y and `depth` along
--- z. `front` colors its front and back, `side` its left and right, and `top` its
--- top and bottom. Without the last two, it's all like the front. Each is a color,
--- or a table with a picture: `{ picture = "crate" }`. Its faces are in the
--- order front, back, left, right, top, bottom.
+-- z. `front` is for its front and back, `side` for its left and right, and `top`
+-- for its top and bottom. Without the last two, it's all like the front. Its
+-- faces are in the order front, back, left, right, top, bottom.
 ---@param width number
 ---@param height number
 ---@param depth number
----@param front integer|Poly3D.Surface a gfx.COLOR_* constant, or a picture
+---@param front integer|Poly3D.Surface
 ---@param side? integer|Poly3D.Surface
 ---@param top? integer|Poly3D.Surface
 ---@return Poly3D.Mesh
 function Poly3D.box(width, height, depth, front, side, top)
-  local x, y, z = width / 2, height / 2, depth / 2
   side, top = side or front, top or front
+  check(are_sizes(width, height, depth), "box needs a width, a height and a depth")
+  check(is_surface(front) and is_surface(side) and is_surface(top),
+    "box needs a color, or a table with a picture, for its sides")
+  local x, y, z = width / 2, height / 2, depth / 2
   return {
     points = {
       { -x, y, -z }, { x, y, -z }, { x, -y, -z }, { -x, -y, -z },
       { -x, y, z }, { x, y, z }, { x, -y, z }, { -x, -y, z },
     },
     faces = {
-      box_face(1, 2, 3, 4, front), box_face(6, 5, 8, 7, front),
-      box_face(5, 1, 4, 8, side), box_face(2, 6, 7, 3, side),
-      box_face(5, 6, 2, 1, top), box_face(4, 3, 7, 8, top),
+      face_of(1, 2, 3, 4, front), face_of(6, 5, 8, 7, front),
+      face_of(5, 1, 4, 8, side), face_of(2, 6, 7, 3, side),
+      face_of(5, 6, 2, 1, top), face_of(4, 3, 7, 8, top),
     },
   }
+end
+
+local function are_tiles(width, height)
+  return (width == nil or type(width) == "number" and width > 0)
+    and (height == nil or type(height) == "number" and height > 0)
 end
 
 -- The uv of a rectangle that shows a picture once, or repeats it on tiles.
@@ -675,37 +835,43 @@ local function tiled(width, height, tile_width, tile_height)
 end
 
 -- A flat floor around the middle, seen from above: `width` along x and `depth`
--- along z. It shows the picture once, with its top far away. With
+-- along z. It shows a picture once, with its top far away. With
 -- `tile_width` and `tile_depth`, the picture is that large and repeats. With
 -- only the first, a tile is as deep as it is wide.
 ---@param width number
 ---@param depth number
----@param picture Poly3D.Picture
+---@param surface integer|Poly3D.Surface
 ---@param tile_width? number
 ---@param tile_depth? number
 ---@return Poly3D.Mesh
-function Poly3D.floor(width, depth, picture, tile_width, tile_depth)
+function Poly3D.floor(width, depth, surface, tile_width, tile_depth)
+  check(are_sizes(width, depth, 0), "floor needs a width and a depth")
+  check(is_surface(surface), "floor needs a color, or a table with a picture")
+  check(are_tiles(tile_width, tile_depth), "a tile's size is above 0")
   local x, z = width / 2, depth / 2
   return {
     points = { { -x, 0, z }, { x, 0, z }, { x, 0, -z }, { -x, 0, -z } },
-    faces = { { 1, 2, 3, 4, picture = picture, uv = tiled(width, depth, tile_width, tile_depth) } },
+    faces = { face_of(1, 2, 3, 4, surface, tiled(width, depth, tile_width, tile_depth)) },
   }
 end
 
 -- A flat wall that stands on its place, `width` along x and `height` along y, seen
 -- from the front: from where z is lower. Turn it with its place's `yaw`. It shows
--- its picture once, or repeats it from the top left, on tiles as a floor has them.
+-- a picture once, or repeats it from the top left, on tiles as a floor has them.
 ---@param width number
 ---@param height number
----@param picture Poly3D.Picture
+---@param surface integer|Poly3D.Surface
 ---@param tile_width? number
 ---@param tile_height? number
 ---@return Poly3D.Mesh
-function Poly3D.wall(width, height, picture, tile_width, tile_height)
+function Poly3D.wall(width, height, surface, tile_width, tile_height)
+  check(are_sizes(width, height, 0), "wall needs a width and a height")
+  check(is_surface(surface), "wall needs a color, or a table with a picture")
+  check(are_tiles(tile_width, tile_height), "a tile's size is above 0")
   local x = width / 2
   return {
     points = { { -x, height, 0 }, { x, height, 0 }, { x, 0, 0 }, { -x, 0, 0 } },
-    faces = { { 1, 2, 3, 4, picture = picture, uv = tiled(width, height, tile_width, tile_height) } },
+    faces = { face_of(1, 2, 3, 4, surface, tiled(width, height, tile_width, tile_height)) },
   }
 end
 

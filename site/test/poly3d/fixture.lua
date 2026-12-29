@@ -4,6 +4,7 @@
 -- The pictures beside this file: `road` is 64x32, `tree` is 16x32, and the sheet
 -- has two rows of four sprites, 16x16 each.
 
+local Expect = require("expect")
 local Poly3D = require("poly3d")
 
 Poly3D.set_sheet_columns(4)
@@ -37,8 +38,14 @@ local function read(triangles)
   return list
 end
 
+-- What a batch draws: an image by its name, one repeated "cell" of the sheet, the
+-- whole "sheet", or "flat" colors.
+local function source_of(options)
+  return options.image or options.rect and "cell" or options.sheet and "sheet" or "flat"
+end
+
 -- Calls `draw`, and returns the batches it handed over, each a list of
--- triangles with the batch's `options` and its own table, `raw`.
+-- triangles with the batch's `source` and `options`, and its own table, `raw`.
 function Fixture.record(draw)
   local batches = {}
   local tri_batch = gfx.tri_batch
@@ -46,7 +53,7 @@ function Fixture.record(draw)
   gfx.tri_batch = function(triangles, options)
     tri_batch(triangles, options) -- raises what the engine refuses
     local batch = read(triangles)
-    batch.raw, batch.options = triangles, options
+    batch.source, batch.options, batch.raw = source_of(options), options, triangles
     table.insert(batches, batch)
   end
   local passed, problem = pcall(draw)
@@ -55,13 +62,19 @@ function Fixture.record(draw)
   return batches
 end
 
--- Draws one mesh, and returns its triangles.
-function Fixture.drawn(mesh, place, camera)
-  local batches = Fixture.record(function()
-    Poly3D.begin(camera or {})
-    Poly3D.draw(mesh, place)
+-- Records a scene seen from `camera`. `draw` runs between begin and finish.
+function Fixture.scene(camera, draw)
+  return Fixture.record(function()
+    Poly3D.begin(camera)
+    draw()
     Poly3D.finish()
   end)
+end
+
+-- Draws a mesh of one texture, and returns its triangles.
+function Fixture.drawn(mesh, place, camera)
+  local batches = Fixture.scene(camera or {}, function() Poly3D.draw(mesh, place) end)
+  if #batches > 1 then error("the mesh has more than one texture", 2) end
   return batches[1] or {}
 end
 
@@ -87,6 +100,13 @@ function Fixture.texture_at(triangles, x, y)
     end
   end
   return u, v
+end
+
+-- Fails unless the triangles show the texture's pixel u, v at x, y on screen.
+function Fixture.expect_texture(triangles, x, y, wanted_u, wanted_v)
+  local u, v = Fixture.texture_at(triangles, x, y)
+  Expect.near(u, wanted_u, ("u at %g, %g"):format(x, y))
+  Expect.near(v, wanted_v, ("v at %g, %g"):format(x, y))
 end
 
 -- Fails on a function or a metatable anywhere in `data`.

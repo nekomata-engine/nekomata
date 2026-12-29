@@ -25,8 +25,8 @@ local FOG = { color = HAZE, from = 60, to = 210 }
 local VIEWS = 9
 local PUFF, WATER, BUSH = 37, 38, 39
 
-local ISLAND = Poly3D.floor(256, 256, "track")
-local SEA = Poly3D.floor(1200, 1200, WATER, 16)
+local ISLAND = Poly3D.floor(256, 256, { picture = "track" })
+local SEA = Poly3D.floor(1200, 1200, { picture = WATER }, 16)
 local ISLAND_PLACE, SEA_PLACE = {}, { y = -0.4 }
 
 -- LuaJIT has `math.atan2`, and Lua 5.5 has it as `math.atan`.

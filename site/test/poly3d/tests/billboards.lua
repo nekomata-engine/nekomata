@@ -10,11 +10,9 @@ local tests = {}
 
 -- Draws one billboard, and returns its triangles.
 local function drawn(camera, ...)
-  local arguments = { n = select("#", ...), ... }
-  local batches = Fixture.record(function()
-    Poly3D.begin(camera)
+  local arguments = { ... }
+  local batches = Fixture.scene(camera, function()
     Poly3D.billboard(arguments[1], arguments[2], arguments[3], arguments[4], arguments[5])
-    Poly3D.finish()
   end)
   return batches[1] or {}
 end

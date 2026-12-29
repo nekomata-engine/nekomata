@@ -57,6 +57,19 @@ tests["a face is drawn from behind only if the mesh says both sides show"] = fun
   Expect.equal(#Fixture.drawn(mesh, { z = 5, yaw = math.pi }), 1, "from behind, with both sides")
 end
 
+tests["a mirrored mesh shows the sides that face the viewer, also where it's cut"] = function()
+  local box = Poly3D.box(2, 2, 2, RED, BLUE, WHITE)
+  Expect.equal(colors(Fixture.drawn(box, { x = -5, y = -3, z = 10, scale = -1 })), colored(WHITE, WHITE, RED, RED, BLUE, BLUE))
+  local front = Fixture.drawn(box, Poly3D.combine(Poly3D.scale(-1, 1, 1), Poly3D.move(0, 0, 11)))
+  Expect.near(front[1][1].distance, 10, "the distance of the front, mirrored by a matrix")
+  Expect.equal(#Fixture.drawn(box, Poly3D.combine(Poly3D.scale(-1, -1, 1), Poly3D.move(0, 0, 11))), 2, "triangles, mirrored twice")
+
+  local floor = Poly3D.floor(200, 200, RED)
+  local mirrored = Poly3D.scale(-1, 1, 1)
+  Expect.equal(#Fixture.drawn(floor, mirrored, { y = 1 }), #Fixture.drawn(floor, {}, { y = 1 }), "triangles of a cut floor")
+  Expect.equal(#Fixture.drawn(floor, mirrored, { y = -1 }), 0, "triangles of a cut floor from below")
+end
+
 tests["what is behind the viewer or outside the view gives nothing"] = function()
   local box = Poly3D.box(2, 2, 2, RED)
   for name, place in pairs({
@@ -118,7 +131,7 @@ tests["the batch gets the fog, and none without it"] = function()
     Poly3D.draw(box, { z = 10 })
     Poly3D.finish()
   end)
-  Expect.equal(batches[1].options.fog, fog, "the fog")
+  Expect.equal(batches[1].options.fog.to, 40, "the end of the fog")
   local again = Fixture.record(function()
     Poly3D.begin({})
     Poly3D.draw(box, { z = 10 })

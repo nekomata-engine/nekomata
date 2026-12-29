@@ -26,15 +26,17 @@ end
 tests["drawing makes no garbage"] = function()
   local Poly3D = require("poly3d")
   local box, camera, place = Poly3D.box(2, 2, 2, gfx.COLOR_RED), { y = 1 }, { x = 0, z = 1.5, yaw = 0.3 }
-  local road, tiles, ahead = Poly3D.floor(90, 90, "road"), Poly3D.floor(90, 90, 3, 2), { z = 20 }
+  local road, tiles, ahead = Poly3D.floor(90, 90, { picture = "road" }), Poly3D.floor(90, 90, { picture = 3 }, 2), { z = 20 }
+  local crate, fog = Poly3D.box(2, 2, 2, { picture = 3 }), { color = 1, from = 5, to = 50 }
   local function frame()
-    Poly3D.begin(camera)
+    Poly3D.begin(camera, fog)
     Poly3D.draw(box, place) -- cut at the near distance
     place.z = 9
     Poly3D.draw(box, place)
     place.z = 1.5
     Poly3D.draw(road, ahead)
     Poly3D.draw(tiles, ahead)
+    Poly3D.draw(crate, ahead)
     Poly3D.billboard("tree", ahead, 2)
     Poly3D.billboard(5, ahead, 2)
     Poly3D.finish()
@@ -68,10 +70,12 @@ tests["a frame that an error cut short leaves nothing behind"] = function()
 end
 
 tests["a mesh and a 3D camera in State still draw after a live reload"] = function()
-  State = { mesh = require("poly3d").box(2, 2, 2, gfx.COLOR_RED), camera = { x = 0, y = 0, z = -11 } }
+  local Poly3D = require("poly3d")
+  State = { mesh = Poly3D.box(2, 2, 2, gfx.COLOR_RED), camera = { x = 0, y = 0, z = -11 } }
   Fixture.expect_plain_data(State)
   package.loaded["poly3d"] = nil
   local Reloaded = require("poly3d")
+  package.loaded["poly3d"] = Poly3D -- the other tests go on with theirs
   Reloaded.set_sheet_columns(4) -- main.lua runs again too
   local batches = Fixture.record(function()
     Reloaded.begin(State.camera)

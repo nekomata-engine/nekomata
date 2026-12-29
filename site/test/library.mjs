@@ -12,7 +12,7 @@ import { SITE, loadBinary } from "../lib/engine.mjs";
 
 const binary = loadBinary();
 const TESTS = join(SITE, "test");
-const VMS = ["lua55", "luajit"];
+export const VMS = ["lua55", "luajit"];
 
 /** Has a project declare its Lua VM: `nekomata check` hands a LuaJIT game to
     `nekomata-jit`, which it takes from its own folder or downloads. */
@@ -64,6 +64,14 @@ export function testLibrary(name) {
       }
     });
   }
+}
+
+/** Runs `main`, a game's code, for some frames in a project with the library. */
+export function checkWith(t, name, vm, main) {
+  const project = projectWith(t, name);
+  writeFileSync(join(project, "main.lua"), `${main}\n`);
+  runOn(vm, project);
+  return check(project, 10);
 }
 
 /** Plays the library's demo with test/<name>-demo/, which presses its buttons and prints when it's done. */

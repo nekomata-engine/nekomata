@@ -4,28 +4,19 @@ local Expect = require("expect")
 local Fixture = require("fixture")
 local Poly3D = require("poly3d")
 
+local drawn, expect_texture = Fixture.drawn, Fixture.expect_texture
+
 local tests = {}
 
--- Draws meshes at the middle of the scene, and returns the batches by their picture.
-local function drawn(camera, ...)
+-- Draws meshes at the middle of the scene, and returns the batches by their source.
+local function batches_of(camera, ...)
   local meshes = { ... }
-  local batches = Fixture.record(function()
-    Poly3D.begin(camera)
+  local batches = Fixture.scene(camera, function()
     for _, mesh in ipairs(meshes) do Poly3D.draw(mesh, {}) end
-    Poly3D.finish()
   end)
-  local by_picture = { count = #batches }
-  for _, batch in ipairs(batches) do
-    local options = batch.options
-    by_picture[options.image or options.rect and "cell" or "flat"] = batch
-  end
-  return by_picture
-end
-
-local function expect_texture(triangles, x, y, wanted_u, wanted_v)
-  local u, v = Fixture.texture_at(triangles, x, y)
-  Expect.near(u, wanted_u, ("u at %g, %g"):format(x, y))
-  Expect.near(v, wanted_v, ("v at %g, %g"):format(x, y))
+  local by_source = { count = #batches }
+  for _, batch in ipairs(batches) do by_source[batch.source] = batch end
+  return by_source
 end
 
 -- A hut seen from the front: a wall of `road`, a gable of `tree`, a door of
@@ -47,18 +38,18 @@ local function hut()
 end
 
 tests["the faces of one mesh have different pictures, or only a color"] = function()
-  local batches = drawn({}, hut())
+  local batches = batches_of({}, hut())
   Expect.equal(batches.count, 4, "batches")
   Expect.equal(#batches.road, 2, "triangles of the wall")
   Expect.equal(#batches.tree, 1, "of the gable")
-  Expect.equal(#batches.cell, 2, "of the door")
+  Expect.equal(#batches.sheet, 2, "of the door")
   Expect.equal(#batches.flat, 2, "of the step")
   Expect.equal(batches.road[1].color, gfx.COLOR_TRUE_WHITE, "the wall's tint")
   Expect.equal(batches.tree[1].color, gfx.COLOR_PINK, "the gable's tint")
 end
 
 tests["each corner has the part of the picture that its uv says"] = function()
-  local batches = drawn({}, hut())
+  local batches = batches_of({}, hut())
   -- The wall is 128 by 64 pixels on screen, and shows the 64x32 road twice.
   expect_texture(batches.road, 160 - 64, 90 - 32, 0, 0)
   expect_texture(batches.road, 160, 90, 64, 16)
@@ -68,18 +59,19 @@ tests["each corner has the part of the picture that its uv says"] = function()
 end
 
 tests["two huts share the batches of their pictures"] = function()
-  local batches = drawn({}, hut(), hut())
+  local batches = batches_of({}, hut(), hut())
   Expect.equal(batches.count, 4, "batches")
   Expect.equal(#batches.road, 4, "triangles of the walls")
 end
 
 tests["four corners without uv show the whole picture once"] = function()
-  local door = drawn({}, hut()).cell
+  local door = batches_of({}, hut()).sheet
   local low_u, high_u = Fixture.range(door, "u")
   local low_v, high_v = Fixture.range(door, "v")
-  Expect.equal(low_u .. " " .. high_u .. " " .. low_v .. " " .. high_v, "0 16 0 16")
+  -- Sprite 6 is the second one of the second row.
+  Expect.equal(("%g %g %g %g"):format(low_u, high_u, low_v, high_v), "16 32 16 32")
   -- Its first corner is at the picture's top left.
-  expect_texture(door, 160 - 160 / 9, 90, 0, 0)
+  expect_texture(door, 160 - 160 / 9, 90, 16, 16)
 end
 
 -- A wall 4 high along the right of the way ahead, 3 beside the viewer, from
@@ -93,7 +85,7 @@ tests["a wall that runs past the viewer keeps its picture in place where it's cu
   for _, camera in ipairs({
     {}, { yaw = 0.4 }, { yaw = 1.2, z = 5 }, { x = 1.5, y = 1, z = -20, yaw = 0.7, pitch = 0.2, roll = 0.3 },
   }) do
-    local wall = drawn(camera, SIDE_WALL).road
+    local wall = drawn(SIDE_WALL, {}, camera)
     local nearest = Fixture.range(wall, "distance")
     Expect.equal(nearest, 1, "the nearest corner")
     -- A line of the wall's own points: to_screen says where each one shows.
@@ -108,12 +100,12 @@ end
 
 tests["a box takes pictures in place of colors"] = function()
   local box = Poly3D.box(2, 4, 2, { picture = "road" }, { picture = 6, color = gfx.COLOR_PINK }, gfx.COLOR_RED)
-  local front = drawn({ z = -11 }, box)
-  Expect.equal(front.count, 1, "batches of the front")
-  expect_texture(front.road, 160, 90, 32, 16)
-  expect_texture(front.road, 144 + 8, 58 + 16, 16, 8)
-  Expect.equal(drawn({ y = 12, pitch = -math.pi / 2 }, box).flat[1].color, gfx.COLOR_RED, "the top")
-  Expect.equal(drawn({ x = 11, yaw = -math.pi / 2 }, box).cell[1].color, gfx.COLOR_PINK, "the side's tint")
+  local front = drawn(box, {}, { z = -11 })
+  Expect.equal(front.source, "road", "the front's source")
+  expect_texture(front, 160, 90, 32, 16)
+  expect_texture(front, 144 + 8, 58 + 16, 16, 8)
+  Expect.equal(drawn(box, {}, { y = 12, pitch = -math.pi / 2 })[1].color, gfx.COLOR_RED, "the top")
+  Expect.equal(drawn(box, {}, { x = 11, yaw = -math.pi / 2 })[1].color, gfx.COLOR_PINK, "the side's tint")
   Fixture.expect_plain_data(box)
 end
 
@@ -124,7 +116,7 @@ tests["every side of a box shows its picture upright, and not mirrored"] = funct
     front = { z = -11 }, back = { z = 11, yaw = 2 * right }, left = { x = -11, yaw = right }, right = { x = 11, yaw = -right },
     top = { y = 11, pitch = -right },
   }) do
-    local side = drawn(camera, box).road
+    local side = drawn(box, {}, camera)
     local u, v = Fixture.texture_at(side, 160 - 8, 90 - 8)
     Expect.near(u, 16, "u at the top left of the " .. name)
     Expect.near(v, 8, "v at the top left of the " .. name)
@@ -133,27 +125,35 @@ end
 
 tests["a box's uv repeats its picture"] = function()
   local box = Poly3D.box(2, 2, 2, { picture = "road", uv = { 0, 0, 3, 0, 3, 2, 0, 2 } })
-  expect_texture(drawn({ z = -11 }, box).road, 160, 90, 1.5 * 64, 32)
+  expect_texture(drawn(box, {}, { z = -11 }), 160, 90, 1.5 * 64, 32)
 end
 
 tests["a wall stands on its place, and shows its picture once"] = function()
-  local wall = drawn({ z = -10 }, Poly3D.wall(8, 4, "road")).road
+  local wall = drawn(Poly3D.wall(8, 4, { picture = "road" }), {}, { z = -10 })
   Expect.equal(#wall, 2, "triangles")
   expect_texture(wall, 160 - 64 + 1, 90 - 64 + 1, 0.5, 0.5)
   expect_texture(wall, 160, 90 - 32, 32, 16)
   Expect.equal(select(2, Fixture.range(wall, "y")), 90, "its foot")
-  Fixture.expect_plain_data(Poly3D.wall(8, 4, "road"))
+  Fixture.expect_plain_data(Poly3D.wall(8, 4, { picture = "road" }))
 end
 
 tests["a wall repeats its picture from its top left"] = function()
-  local wall = drawn({ z = -10 }, Poly3D.wall(8, 4, "road", 4, 2)).road
+  local wall = drawn(Poly3D.wall(8, 4, { picture = "road" }, 4, 2), {}, { z = -10 })
   expect_texture(wall, 160, 90 - 32, 64, 32)
-  local square = drawn({ z = -10 }, Poly3D.wall(8, 4, "road", 2)).road
+  local square = drawn(Poly3D.wall(8, 4, { picture = "road" }, 2), {}, { z = -10 })
   expect_texture(square, 160, 90 - 32, 2 * 64, 32)
 end
 
+tests["a wall takes what a side of a box takes: a color, or a picture with a tint and a uv"] = function()
+  local plain = drawn(Poly3D.wall(8, 4, gfx.COLOR_GREEN), {}, { z = -10 })
+  Expect.equal(plain.source .. " " .. plain[1].color, "flat " .. gfx.COLOR_GREEN)
+  local half = drawn(Poly3D.wall(8, 4, { picture = "road", color = gfx.COLOR_PINK, uv = { 0, 0, 0.5, 0, 0.5, 1, 0, 1 } }), {}, { z = -10 })
+  Expect.equal(half[1].color, gfx.COLOR_PINK, "the tint")
+  expect_texture(half, 160, 90 - 32, 16, 16)
+end
+
 tests["a wall isn't seen from behind"] = function()
-  Expect.equal(drawn({ z = 10, yaw = math.pi }, Poly3D.wall(8, 4, "road")).count, 0, "batches")
+  Expect.equal(#drawn(Poly3D.wall(8, 4, { picture = "road" }), {}, { z = 10, yaw = math.pi }), 0, "triangles")
 end
 
 return tests

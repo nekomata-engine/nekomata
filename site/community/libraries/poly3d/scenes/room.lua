@@ -117,7 +117,7 @@ local function temple()
 end
 
 local TEMPLE, TEMPLE_PLACE = temple(), {}
-local GATE = Poly3D.wall(CELL, CELL, "gate")
+local GATE = Poly3D.wall(CELL, CELL, { picture = "gate" })
 local PILLAR = Poly3D.box(3, CELL, 3, { picture = "pillar" })
 local CRATE_BOX = Poly3D.box(3, 3, 3, { picture = CRATE })
 local ALTAR = Poly3D.box(4, 2, 4, { picture = BLOCK, uv = { 0, 0, 2, 0, 2, 1, 0, 1 } }, nil, { picture = "slabs" })

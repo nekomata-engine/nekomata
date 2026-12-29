@@ -4,29 +4,14 @@ local Expect = require("expect")
 local Fixture = require("fixture")
 local Poly3D = require("poly3d")
 
+local drawn, expect_texture = Fixture.drawn, Fixture.expect_texture
 local RIGHT_ANGLE = math.pi / 2
 
 local tests = {}
 
-local function drawn(mesh, camera, place)
-  local batches = Fixture.record(function()
-    Poly3D.begin(camera)
-    Poly3D.draw(mesh, place or {})
-    Poly3D.finish()
-  end)
-  Expect.equal(#batches, 1, "batches")
-  return batches[1]
-end
-
-local function expect_texture(floor, x, y, wanted_u, wanted_v)
-  local u, v = Fixture.texture_at(floor, x, y)
-  Expect.near(u, wanted_u, ("u at %g, %g"):format(x, y))
-  Expect.near(v, wanted_v, ("v at %g, %g"):format(x, y))
-end
-
 tests["a floor shows its image once, with the image's top far away"] = function()
   -- From 10 above, looking down, one unit is 16 pixels.
-  local floor = drawn(Poly3D.floor(8, 4, "road"), { y = 10, pitch = -RIGHT_ANGLE })
+  local floor = drawn(Poly3D.floor(8, 4, { picture = "road" }), {}, { y = 10, pitch = -RIGHT_ANGLE })
   Expect.equal(floor.options.image, "road", "the image")
   Expect.equal(floor.options.rect, nil, "the rect")
   Expect.equal(floor[1].color, gfx.COLOR_TRUE_WHITE, "the tint")
@@ -36,14 +21,14 @@ tests["a floor shows its image once, with the image's top far away"] = function(
 end
 
 tests["an image repeats once for every tile's size"] = function()
-  local floor = drawn(Poly3D.floor(16, 8, "road", 4, 2), { y = 10, pitch = -RIGHT_ANGLE })
+  local floor = drawn(Poly3D.floor(16, 8, { picture = "road" }, 4, 2), {}, { y = 10, pitch = -RIGHT_ANGLE })
   -- One tile is 64 by 32 pixels, both on screen and in the image.
   expect_texture(floor, 160, 90, 2 * 64, 2 * 32)
   expect_texture(floor, 170, 85, 2 * 64 + 10, 2 * 32 - 5)
 end
 
 tests["a floor of one sprite repeats that cell of the sheet"] = function()
-  local floor = drawn(Poly3D.floor(200, 200, 6, 2), { y = 10, pitch = -RIGHT_ANGLE })
+  local floor = drawn(Poly3D.floor(200, 200, { picture = 6 }, 2), {}, { y = 10, pitch = -RIGHT_ANGLE })
   local options = floor.options
   Expect.equal(options.sheet, true, "the sheet")
   -- The sixth cell is the second one of the second row.
@@ -67,14 +52,14 @@ local function ground_at(camera, x, y)
 end
 
 tests["a floor covers everything below the horizon, and its picture stays in place"] = function()
-  local mesh = Poly3D.floor(4000, 4000, "road", 10)
+  local mesh = Poly3D.floor(4000, 4000, { picture = "road" }, 10)
   for _, camera in ipairs({
     { x = 3, y = 2, z = -7, pitch = 0, yaw = 0, roll = 0 },
     { x = -120, y = 4, z = 310, pitch = -0.3, yaw = 0.8, roll = 0 },
     { x = 0, y = 30, z = 0, pitch = -1.2, yaw = -2.5, roll = 0.4 },
     { x = 55, y = 1.5, z = 55, pitch = 0.2, yaw = 4, roll = -0.6 },
   }) do
-    local floor = drawn(mesh, camera)
+    local floor = drawn(mesh, {}, camera)
     Fixture.each_corner(floor, function(corner)
       Expect.equal(corner.distance >= 1, true, "a corner at " .. corner.distance .. " is far enough")
     end)
@@ -95,26 +80,29 @@ tests["a floor covers everything below the horizon, and its picture stays in pla
 end
 
 tests["a floor lies where its place is, and can be tinted"] = function()
-  local floor = Fixture.record(function()
-    Poly3D.begin({ y = 10, pitch = -RIGHT_ANGLE })
-    Poly3D.draw(Poly3D.floor(8, 4, "road"), { x = 1 }, gfx.COLOR_PINK)
-    Poly3D.finish()
+  local floor = Fixture.scene({ y = 10, pitch = -RIGHT_ANGLE }, function()
+    Poly3D.draw(Poly3D.floor(8, 4, { picture = "road" }), { x = 1 }, gfx.COLOR_PINK)
   end)[1]
   expect_texture(floor, 160 + 16, 90, 32, 16)
   Expect.equal(floor[1].color, gfx.COLOR_PINK, "the tint")
 end
 
 tests["a floor isn't seen from below"] = function()
-  local batches = Fixture.record(function()
-    Poly3D.begin({ y = -5, pitch = RIGHT_ANGLE })
-    Poly3D.draw(Poly3D.floor(8, 4, "road"), {})
-    Poly3D.finish()
-  end)
-  Expect.equal(#batches, 0, "batches")
+  Expect.equal(#drawn(Poly3D.floor(8, 4, { picture = "road" }), {}, { y = -5, pitch = RIGHT_ANGLE }), 0, "triangles")
+end
+
+tests["a floor takes a plain color, or a picture with a tint"] = function()
+  local above = { y = 10, pitch = -RIGHT_ANGLE }
+  local plain = drawn(Poly3D.floor(8, 4, gfx.COLOR_GREEN), {}, above)
+  Expect.equal(plain.source, "flat", "the plain one's source")
+  Expect.equal(plain[1].color, gfx.COLOR_GREEN, "its color")
+  local tinted = drawn(Poly3D.floor(8, 4, { picture = "road", color = gfx.COLOR_PINK }), {}, above)
+  Expect.equal(tinted.source, "road", "the tinted one's source")
+  Expect.equal(tinted[1].color, gfx.COLOR_PINK, "its tint")
 end
 
 tests["a floor is plain data"] = function()
-  Fixture.expect_plain_data(Poly3D.floor(8, 4, "road", 2))
+  Fixture.expect_plain_data(Poly3D.floor(8, 4, { picture = "road" }, 2))
 end
 
 return tests

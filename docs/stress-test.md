@@ -75,7 +75,8 @@ A scene holds a load for 3 seconds and ignores the first. The load passes when
 the frames of the other two average at most 16.75 ms. It then grows by half; one
 that fails is tried once more. After the first load that fails twice, the scene
 goes back to the last one that passed and grows by 5% of it, until a load fails
-twice again.
+twice again. If it gets as far as the load that failed and passes there, that
+failure was a passing one, and it grows by half again.
 
 - **Limit**: the number in a scene's line, the last load that passed. The next
   one up, about 5% more, was too much, so a difference of 5% between two runs

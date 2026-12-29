@@ -408,6 +408,27 @@ fn a_late_step_that_passes_on_its_second_try_does_not_end_the_scene() {
     );
 }
 
+/// A machine can be busy with something else for longer than a step and its
+/// second try. The failure that causes must not leave the scene to climb to a
+/// limit far above it in 5% steps, which would take many minutes.
+#[test]
+fn a_load_that_failed_and_passes_later_makes_the_load_grow_by_half_again() {
+    let mut busy = 302; // frames: a step and its second try
+    let held = held_loads(|load| {
+        if load == 150 && busy > 0 {
+            busy -= 1;
+            return LATE;
+        }
+        on_time_up_to(240)(load)
+    });
+    assert_eq!(busy, 0);
+    let climb = (100..=150).step_by(5).skip(1).map(|load| (load, 3.0));
+    let mut expected = vec![(0, 3.0), (100, 3.0), (150, 6.0)];
+    expected.extend(climb);
+    expected.extend([(225, 3.0), (337, 6.0), (236, 3.0), (247, 6.0)]);
+    assert_eq!(held, expected);
+}
+
 #[test]
 fn a_scene_that_fails_at_its_starting_load_reads_under_it() {
     let results = StressTest::pretend().finish(on_time_up_to(99));

@@ -9,7 +9,10 @@
 -- 3. A step that fails is tried once more. If it passes then, the search
 --    goes on.
 -- 4. After the first real failure, the load goes back to the last one that
---    passed and grows by 5% of it per step, until a step fails again.
+--    passed and grows by 5% of it per step, until a step fails again. If it
+--    gets to the load that failed and passes there, the machine was only busy
+--    with something else then: back to 2, or the climb could take many
+--    minutes.
 -- 5. The limit is the last load that passed.
 --
 -- A search is a plain table. What others read of it:
@@ -26,8 +29,8 @@ local Limit = {}
 local STEP_SECONDS = 3
 local IGNORED_SECONDS = 1
 local MAX_MS = 16.75
-local FAST_GROWTH = 1.5 -- times the load, until the first failure
-local SLOW_GROWTH = 0.05 -- of the last load that passed, after it
+local FAST_GROWTH = 1.5 -- times the load, until a failure
+local SLOW_GROWTH = 0.05 -- of the last load that passed, after a failure
 
 local function start_step(search, load)
   search.load = load
@@ -49,6 +52,7 @@ local function pass(search, ms)
   local load = search.load
   search.limit = load
   search.limit_ms = ms
+  if search.growth and load >= search.failed_load then search.growth = nil end
   if search.cap and load >= search.cap then
     finish(search, "cap")
   elseif search.growth then
@@ -69,6 +73,7 @@ local function fail(search, ms)
   elseif search.growth then
     finish(search, "slow")
   else
+    search.failed_load = search.load
     search.growth = math.max(1, math.floor(search.limit * SLOW_GROWTH))
     grow_to(search, search.limit + search.growth)
   end

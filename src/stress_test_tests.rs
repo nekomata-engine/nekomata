@@ -6,7 +6,9 @@
 //! results, on a [`PRETEND`] scene that costs nothing to run. Each real
 //! scene has a file of its own next to `sprites.rs`.
 
+mod shapes;
 mod sprites;
+mod text;
 
 use std::cell::RefCell;
 use std::path::Path;

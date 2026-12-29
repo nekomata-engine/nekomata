@@ -166,8 +166,8 @@ details, no specs.
   the game or by a library it copied in.
   _Avoid_: camera alone (that is the **Camera**), viewpoint.
 - **Mesh** — the points and faces of one 3D object, as plain data. It can
-  stand at many places of a scene, and becomes a **triangle batch** each
-  time it is drawn.
+  stand at many places of a scene. Meshes that show the same texture are
+  drawn in one **triangle batch**.
   _Avoid_: model (that is a synth's), 3D object.
 - **Billboard** — a sprite or **image** that stands at a point of a 3D scene
   and always faces the viewer. It gets smaller with distance.

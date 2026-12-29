@@ -101,6 +101,8 @@ fn each_place_offers_the_names_of_its_kind() {
         r#"gfx.img_sspr_ex("|")"#,
         r#"local w, h = gfx.img_size("|")"#,
         r#"if gfx.has_img("|") then"#,
+        r#"gfx.tri_batch(tris, { image = "|" })"#,
+        "gfx.tri_batch({ f(1), 2 }, {\n  image = '|',\n})",
     ] {
         assert_eq!(typing.names(code), IMAGES, "{code}");
     }
@@ -173,6 +175,11 @@ fn nothing_is_offered_anywhere_else() {
         r#"gfx.img(|)"#,
         r#"gfx.img("hero", "|")"#,
         r#"gfx.text("|")"#,
+        r#"gfx.tri_batch("|")"#,
+        r#"gfx.tri_batch(tris, { fog = "|" })"#,
+        r#"gfx.tri_batch(tris, { image = f("|") })"#,
+        r#"my.gfx.tri_batch(tris, { image = "|" })"#,
+        r#"return { image = "|" }"#,
         r#"my.gfx.img("|")"#,
         r#"img("|")"#,
         r#"music.stop("|")"#,

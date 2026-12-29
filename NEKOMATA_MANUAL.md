@@ -380,6 +380,7 @@ for completion inside the string:
 | Where | What is offered |
 |---|---|
 | the image name in `gfx.img`, `gfx.img_ex`, `gfx.img_sspr`, `gfx.img_sspr_ex`, `gfx.img_size` and `gfx.has_img` | the images in `images/` |
+| the `image` field in the options of `gfx.tri_batch` | the images in `images/` |
 | the track in `music.play`, `music.loop` and `music.play_ex` | the tracks in `music/` |
 | a `sample` field, as in `{ sample = "jump" }` | the sounds in `sfx/` |
 

@@ -107,6 +107,29 @@ local function finish_display_check(run)
   next_scene(run)
 end
 
+-- Goes on to the next scene without this one's limit, or to the first one
+-- without the display check.
+function Run.skip(run)
+  if run.finished then return end
+  if run.scene then
+    report(run, run.scene .. ": skipped")
+    leave_scene(run)
+  else
+    report(run, describe_engine())
+    report(run, "Display check: skipped")
+  end
+  next_scene(run)
+end
+
+-- Ends the run now, with the results so far.
+function Run.stop(run)
+  if run.finished then return end
+  if not run.scene then report(run, describe_engine()) end
+  report(run, "Ended during " .. (run.scene or "the display check"))
+  leave_scene(run)
+  run.finished = true
+end
+
 -- Runs one frame, after one that took `dt` seconds.
 function Run.update(run, dt)
   if run.finished then return end

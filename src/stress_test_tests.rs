@@ -3,9 +3,11 @@
 //! the log say.
 //!
 //! The tests here are about the rule that finds a **limit** and the
-//! results, on a [`PRETEND`] scene that costs nothing to run. Each real
-//! scene has a file of its own next to `sprites.rs`.
+//! results, on a [`PRETEND`] scene that costs nothing to run. The start
+//! screen and the controls are in `controls.rs`, and each real scene has a
+//! file of its own next to `sprites.rs`.
 
+mod controls;
 mod sprites;
 
 use std::cell::RefCell;
@@ -16,6 +18,7 @@ use mlua::prelude::*;
 
 use crate::api::draw_fns::StandIns;
 use crate::game::{EngineLink, Game};
+use crate::input::{self, InputState};
 use crate::vfs::{FsBacked, VirtualFs};
 
 /// The frame time of a machine that keeps up with a 60 Hz display.
@@ -43,6 +46,13 @@ table.insert(require("scenes"), {
   exit = function(data) note("exit after " .. (data.updates > 0 and "updates" or "nothing")) end,
 })
 "#;
+
+/// A text on the screen, at `x`, `y`.
+struct Text {
+    text: String,
+    x: f32,
+    y: f32,
+}
 
 /// The stress test, running without a window.
 struct StressTest {
@@ -76,6 +86,8 @@ impl StressTest {
         let mut game =
             Game::build(&vfs, true, lua_vm, move |_| Ok(EngineLink::headless(id))).unwrap();
         assert_eq!(game.last_error(), None);
+        let idle = InputState::idle(&crate::bindings::Bindings::default());
+        game.link().input.state.set(idle);
         let log = Rc::new(RefCell::new(Vec::new()));
         let lua = game.frame().lua;
         let sink = log.clone();
@@ -114,15 +126,22 @@ impl StressTest {
     /// their arguments, and gives the texts it drew. Without a font every
     /// text measures 0 wide, so a line of the results is never broken.
     fn draw(&mut self) -> Vec<String> {
+        self.draw_texts().into_iter().map(|t| t.text).collect()
+    }
+
+    /// Like [`Self::draw`], with where each text is.
+    fn draw_texts(&mut self) -> Vec<Text> {
         let frame = self.game.frame();
         let texts = Rc::new(RefCell::new(Vec::new()));
         let sink = texts.clone();
         let text = frame
             .lua
-            .create_function(move |_, (text, _): (String, LuaMultiValue)| {
-                sink.borrow_mut().push(text);
-                Ok(())
-            })
+            .create_function(
+                move |_, (text, x, y, _): (String, f32, f32, LuaMultiValue)| {
+                    sink.borrow_mut().push(Text { text, x, y });
+                    Ok(())
+                },
+            )
             .unwrap();
         let text = [("text", text)];
         self.stand_ins.reset_camera();
@@ -142,16 +161,25 @@ impl StressTest {
     }
 
     /// Runs to the results on a machine whose frames take what `machine`
-    /// says of the load, and gives the results: the lines on the screen.
+    /// says of the load, and gives the results: the lines on the screen,
+    /// without the button below them.
     fn finish(&mut self, mut machine: impl FnMut(i64) -> f32) -> Vec<String> {
         for _ in 0..MAX_FRAMES {
             if self.finished() {
-                return self.draw();
+                return self.results();
             }
             let dt = machine(self.load());
             self.update(dt);
         }
         panic!("the run never ends; the log is {:#?}", self.log.borrow());
+    }
+
+    /// The lines of the results on the screen, without the button below.
+    fn results(&mut self) -> Vec<String> {
+        assert!(self.finished());
+        let mut texts = self.draw();
+        assert!(texts.pop().is_some_and(|t| t.starts_with("Back")));
+        texts
     }
 
     /// Runs and draws `frames` frames of the scene that runs now, or of the
@@ -345,7 +373,10 @@ fn the_screen_shows_the_scene_its_load_and_its_frame_time() {
     test.update(ON_TIME);
     assert_eq!(test.draw()[0], "Checking the display");
     test.draw_scene(1);
-    assert_eq!(test.draw(), ["Pretend", "100 things", "16.7 ms per frame"]);
+    assert_eq!(
+        test.draw()[..3],
+        ["Pretend", "100 things", "16.7 ms per frame"]
+    );
 }
 
 /// A scene is entered before its first load, left once it is over, and
@@ -361,9 +392,10 @@ fn a_scene_cleans_up_when_it_ends() {
 
 /// Every scene in the list, so a new one can't be left undrawn.
 #[test]
-fn starting_the_stress_test_runs_and_draws_every_scene_by_itself() {
+fn all_scenes_runs_and_draws_every_scene_by_itself() {
     let mut test = StressTest::start(&[]);
     test.eval::<()>("_init()");
+    test.press(input::ACTION_BTN1);
     let scenes: Vec<String> = test.eval("require('run').all_scenes()");
     assert!(!scenes.is_empty());
     for scene in &scenes {

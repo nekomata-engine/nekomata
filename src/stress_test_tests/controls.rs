@@ -288,6 +288,23 @@ fn ending_the_run_shows_the_results_so_far() {
     }
 }
 
+/// A finger that taps twice where it tapped once, in the last scene, where
+/// the first tap leads to the results.
+#[test]
+fn a_double_tap_on_skip_or_end_does_not_close_the_results() {
+    for label in ["Skip", "End"] {
+        let mut test = StressTest::start_after(&two_scenes(), &["First"]);
+        test.run_to("First");
+        let at = test.button(label);
+        test.drag(at, at);
+        assert!(test.finished(), "{label}");
+        test.drag(at, at);
+        assert!(test.draw()[0].starts_with("nekomata "), "{label}");
+        test.tap("Back");
+        test.assert_at_start_screen();
+    }
+}
+
 #[test]
 fn the_display_check_can_be_skipped() {
     let mut test = StressTest::start_after(&two_scenes(), &["First"]);

@@ -29,15 +29,17 @@ local BUTTON_W = 80
 local BUTTON_H = 27
 local BUTTON_Y = neko.GAME_H - BUTTON_H - 2
 local LEFT_X = MARGIN
+local MIDDLE_X = math.floor((neko.GAME_W - BUTTON_W) / 2)
 local RIGHT_X = neko.GAME_W - MARGIN - BUTTON_W
 
 local RUN_BUTTONS = {
   { name = "skip", label = "Skip", action = input.BTN3, x = LEFT_X, y = BUTTON_Y, w = BUTTON_W, h = BUTTON_H },
   { name = "end", label = "End", action = input.BTN2, x = RIGHT_X, y = BUTTON_Y, w = BUTTON_W, h = BUTTON_H },
 }
--- Not where "End" was, so that a second tap there doesn't close the results.
+-- Between where "Skip" and "End" were, so that a second tap on one of them
+-- doesn't close the results.
 local RESULTS_BUTTONS = {
-  { name = "back", label = "Back", action = input.BTN1, x = LEFT_X, y = BUTTON_Y, w = BUTTON_W, h = BUTTON_H },
+  { name = "back", label = "Back", action = input.BTN1, x = MIDDLE_X, y = BUTTON_Y, w = BUTTON_W, h = BUTTON_H },
 }
 
 function _config()

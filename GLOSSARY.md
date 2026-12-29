@@ -169,6 +169,9 @@ details, no specs.
   stand at many places of a scene, and becomes a **triangle batch** each
   time it is drawn.
   _Avoid_: model (that is a synth's), 3D object.
+- **Billboard** — a sprite or **image** that stands at a point of a 3D scene
+  and always faces the viewer. It gets smaller with distance.
+  _Avoid_: imposter, 3D sprite.
 - **Fog** — a **palette slot** color that a **triangle batch** fades into
   with distance, until nothing else is left.
 - **Animation** — a named, ordered list of **animation frames** played

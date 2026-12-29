@@ -1,7 +1,12 @@
 -- What the tests share: a recorder in place of `gfx.tri_batch`. The screen is
 -- 320x180, so its middle is 160, 90, and the 3D camera's zoom is 160.
+--
+-- The pictures beside this file: `road` is 64x32, `tree` is 16x32, and the sheet
+-- has two rows of four sprites, 16x16 each.
 
 local Poly3D = require("poly3d")
+
+Poly3D.set_sheet_columns(4)
 
 local Fixture = {}
 
@@ -22,7 +27,10 @@ local function read(triangles)
     local triangle = { color = triangles[i + 15] }
     for corner = 0, 2 do
       local at = i + corner * 5
-      triangle[corner + 1] = { x = triangles[at], y = triangles[at + 1], distance = triangles[at + 2] }
+      triangle[corner + 1] = {
+        x = triangles[at], y = triangles[at + 1], distance = triangles[at + 2],
+        u = triangles[at + 3], v = triangles[at + 4],
+      }
     end
     table.insert(list, triangle)
   end
@@ -55,6 +63,30 @@ function Fixture.drawn(mesh, place, camera)
     Poly3D.finish()
   end)
   return batches[1] or {}
+end
+
+-- The texture's pixel that a list of triangles shows at x, y on screen, worked out
+-- as the graphics card does it: u / distance, v / distance and 1 / distance
+-- change evenly across the screen. Returns nil where no triangle is, and fails
+-- where two overlap.
+function Fixture.texture_at(triangles, x, y)
+  local u, v
+  for _, triangle in ipairs(triangles) do
+    local a, b, c = triangle[1], triangle[2], triangle[3]
+    local area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    local of_b = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area
+    local of_c = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area
+    local of_a = 1 - of_b - of_c
+    if of_a >= 0 and of_b >= 0 and of_c >= 0 then
+      local is_on_edge = math.min(of_a, of_b, of_c) < 1e-9 -- so two may share it
+      if u and not is_on_edge then error(("two triangles at %g, %g"):format(x, y), 2) end
+      of_a, of_b, of_c = of_a / a.distance, of_b / b.distance, of_c / c.distance
+      local whole = of_a + of_b + of_c
+      u = (of_a * a.u + of_b * b.u + of_c * c.u) / whole
+      v = (of_a * a.v + of_b * b.v + of_c * c.v) / whole
+    end
+  end
+  return u, v
 end
 
 -- Fails on a function or a metatable anywhere in `data`.

@@ -43,4 +43,28 @@ tests["a mesh with something missing"] = function()
   expect_error("face 1 needs a color", function() draw({ points = points, faces = { { 1, 2, 3 } } }) end)
 end
 
+tests["a picture that can't be drawn"] = function()
+  local floor = Poly3D.floor(2, 2, 3)
+  ---@diagnostic disable-next-line: param-type-mismatch
+  Poly3D.set_sheet_columns(nil)
+  expect_error("call Poly3D.set_sheet_columns", function() draw(floor) end)
+  expect_error("call Poly3D.set_sheet_columns", function() Poly3D.billboard(3, {}, 2) end)
+  Poly3D.set_sheet_columns(4)
+  ---@diagnostic disable-next-line: param-type-mismatch
+  expect_error("a picture is a sprite's number or an image's name", function() Poly3D.billboard({}, {}, 2) end)
+  floor.faces[1].uv = { 0, 0 }
+  expect_error("face 1 needs a uv with two numbers for each corner", function() draw(floor) end)
+end
+
+tests["a billboard with something missing"] = function()
+  Poly3D.begin({})
+  ---@diagnostic disable-next-line: missing-parameter
+  expect_error("billboard needs a place", function() Poly3D.billboard("tree") end)
+  expect_error("billboard needs a place", function() Poly3D.billboard("tree", Poly3D.move(0, 0, 9), 2) end)
+  ---@diagnostic disable-next-line: missing-parameter
+  expect_error("billboard needs a height", function() Poly3D.billboard("tree", {}) end)
+  Poly3D.finish()
+  expect_error("call begin before billboard", function() Poly3D.billboard("tree", {}, 2) end)
+end
+
 return tests

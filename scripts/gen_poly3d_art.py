@@ -3,7 +3,7 @@
 
 Requires Pillow (`pip install pillow`). Reads the track's points from
 site/community/libraries/poly3d/scenes/track.lua, so the road is drawn where
-the game drives. Writes, in the same library's folder:
+the game drives, and the two-tailed cat from assets/icon.png. Writes, in the same library's folder:
 
 - palette.png         Pico-8's 16 colors, then 16 more for the race and 16 for the room
 - sprites.png         32x32 cells, 8 in a row: 4 karts seen from 9 sides each
@@ -26,7 +26,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-LIBRARY = Path(__file__).resolve().parent.parent / "site/community/libraries/poly3d"
+ROOT = Path(__file__).resolve().parent.parent
+LIBRARY = ROOT / "site/community/libraries/poly3d"
 
 PICO8 = """000000 1d2b53 7e2553 008751 ab5236 5f574f c2c3c7 fff1e8
            ff004d ffa300 ffec27 00e436 29adff 83769c ff77a8 ffccaa""".split()
@@ -340,7 +341,9 @@ def block():
     draw.line((1, 1, 30, 1), fill=rgba("stone_light"))
     draw.rectangle((5, 5, 26, 26), outline=rgba("gold_dark"))
     draw.rectangle((7, 7, 24, 24), outline=rgba("stone_dark"))
-    cat_face(draw, 16, 16, 6, "gold", "gap")
+    cell.paste(rgba("gold"), (8, 8), icon_cat(1))
+    for x in (10, 12):
+        draw.point((x, 12), fill=rgba("gap"))
     return cell
 
 
@@ -387,13 +390,24 @@ def speckle(draw, box, color, count):
         draw.point((x, y), fill=rgba(color))
 
 
-def cat_face(draw, x, y, r, color, dark):
-    draw.ellipse((x - r, y - r * 0.7, x + r, y + r), fill=rgba(color))
-    for side in (-1, 1):
-        draw.polygon(((x + side * r, y - r * 1.4), (x + side * r, y), (x + side * r * 0.15, y - r * 0.6)), fill=rgba(color))
-        eye = x + side * r * 0.45
-        draw.rectangle((eye - r * 0.12, y - r * 0.1, eye + r * 0.12, y + r * 0.35), fill=rgba(dark))
-    draw.point((x, y + r * 0.5), fill=rgba(dark))
+def icon_cat(scale):
+    """The engine's own cat, from its icon: a mask of its body, `scale` times as large, with smooth slopes."""
+    icon = Image.open(ROOT / "assets/icon.png").convert("RGBA")
+    body = {(x, y) for x in range(16) for y in range(16) if icon.getpixel((x, y)) not in ((0, 0, 0, 0), rgba("navy"))}
+    body |= {(2, 4), (4, 4)}  # the eyes
+    body |= {(4, y) for y in range(12, 15)}  # between the legs
+    mask = Image.new("1", (16 * scale, 16 * scale))
+    for x in range(16):
+        for y in range(16):
+            up, down, left, right = ((x + dx, y + dy) in body for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)))
+            for i in range(scale):
+                for j in range(scale):
+                    # Where two sides meet, their corner takes after them.
+                    across, along = (left if i == 0 else right), (up if j == 0 else down)
+                    is_corner = i in (0, scale - 1) and j in (0, scale - 1)
+                    bends = is_corner and across == along and left != right and up != down
+                    mask.putpixel((x * scale + i, y * scale + j), across if bends else (x, y) in body)
+    return mask
 
 
 def stone(image, box, face="stone", light="stone_light", dark="stone_dark"):
@@ -451,14 +465,13 @@ def wall_cat():
     draw.rectangle((13, 10, 50, 51), fill=rgba("gap"))
     draw.rectangle((14, 11, 49, 50), fill=rgba("stone_dark"), outline=rgba("stone_light"))
     draw.line((15, 49, 48, 49), fill=rgba("stone"))
+    cat = icon_cat(2)
     for shift, color in ((1, "gap"), (0, "stone_light")):
-        for side in (-1, 1):
-            for i in range(20):
-                x = 31.5 + side * (5 + 7 * math.sin(i / 19 * 2.6)) + shift
-                draw.rectangle((x - 1, 41 - i * 1.2 + shift, x + 1, 42 - i * 1.2 + shift), fill=rgba(color))
-        draw.polygon(((25 + shift, 46), (38 + shift, 46), (35 + shift, 30), (28 + shift, 30)), fill=rgba(color))
-    cat_face(draw, 32, 27, 7, "gap", "gap")
-    cat_face(draw, 31, 26, 7, "slab_light", "gap")
+        image.paste(rgba(color), (16 + shift, 15 + shift), cat)
+    for x in (20, 24):
+        draw.rectangle((x, 23, x + 1, 24), fill=rgba("gap"))
+    draw.point((22, 26), fill=rgba("gap"))
+    draw.line((24, 39, 24, 44), fill=rgba("stone"))
     return image
 
 
@@ -505,31 +518,26 @@ def gate():
 
 
 def cat():
-    """The golden cat with two tails, sitting."""
-    image = Image.new("RGBA", (40, 48), (0, 0, 0, 0))
+    """The golden statue of the engine's cat."""
+    image = Image.new("RGBA", (50, 50), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-
-    def body(dx, dy, color, less=0.0):
-        for side in (-1, 1):
-            for i in range(30):
-                t = i / 29
-                x = 19.5 + side * (7 + 9 * math.sin(t * 2.7)) + dx
-                y = 41 - t * 30 + dy
-                r = 2.4 - less - t * 0.6
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=rgba(color))
-        draw.polygon(((9 + dx + less, 45), (30 + dx - less, 45), (25 + dx, 23), (14 + dx, 23)), fill=rgba(color))
-
-    body(0, 0, "gold_dark")
-    body(-0.7, -0.5, "gold", 0.9)
-    draw.line((19, 34, 19, 45), fill=rgba("gold_dark"))
-    draw.line((15, 28, 14, 38), fill=rgba("gold_light"))
-    for x in (13, 21):
-        draw.ellipse((x, 41, x + 6, 46), fill=rgba("gold"), outline=rgba("gold_dark"))
-    cat_face(draw, 20, 17, 9, "gold_dark", "gold_dark")
-    cat_face(draw, 19, 16, 9, "gold", "black")
-    draw.line((13, 11, 17, 10), fill=rgba("gold_light"))
-    draw.rectangle((13, 24, 25, 25), fill=rgba("red"))
-    draw.rectangle((18, 25, 20, 27), fill=rgba("gold_light"))
+    mask = icon_cat(3)
+    image.paste(rgba("gold_dark"), (1, 1), mask)
+    # Lit from the left: what has gold on its right stays gold.
+    lit = Image.new("1", mask.size)
+    for x in range(mask.width - 1):
+        for y in range(mask.height - 1):
+            lit.putpixel((x, y), mask.getpixel((x, y)) and mask.getpixel((x + 1, y)) and mask.getpixel((x, y + 1)))
+    image.paste(rgba("gold"), (1, 1), lit)
+    for x in (4, 16):  # the ears
+        draw.polygon(((x, 9), (x + 2, 9), (x + (0 if x == 4 else 2), 5)), fill=rgba("red"))
+    for x in (7, 13):  # half-closed eyes
+        draw.rectangle((x, 13, x + 2, 15), fill=rgba("black"))
+        draw.line((x, 13, x + 2, 13), fill=rgba("gold_dark"))
+    draw.rectangle((10, 17, 12, 18), fill=rgba("red"))
+    draw.line((5, 11, 5, 21), fill=rgba("gold_light"))
+    draw.line((8, 26, 8, 33), fill=rgba("gold_light"))
+    draw.line((13, 37, 13, 45), fill=rgba("gold_dark"))
     return outlined(image)
 
 

@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { checkedGame } from "./lib/acceptance.mjs";
+import { addCheckedGame } from "./lib/acceptance.mjs";
 import { CACHE, submoduleCommit, submodules } from "./lib/engine.mjs";
 import { github } from "./lib/github.mjs";
 import { confirm, git, withCheckout } from "./lib/maintain.mjs";
@@ -38,7 +38,7 @@ function gamesOfPull(dir) {
 
 /** Adds an issue's game to the checkout, at the commit that was checked. */
 function gameOfIssue(dir) {
-  const { slug, links, problem } = checkedGame(number, dir, github);
+  const { slug, links, problem } = addCheckedGame(number, dir, github);
   if (problem) return fail(problem);
   console.log(links.join("\n"));
   return { slugs: [slug], others: [] };

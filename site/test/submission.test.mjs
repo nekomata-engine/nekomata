@@ -4,7 +4,7 @@ import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FIELDS, applySubmission, readSubmission } from "../lib/submission.mjs";
-import { commit, git, hop, issue, scratch, site } from "./submissions.mjs";
+import { commit, git, hop, issue, scratch, site } from "./submission-fixtures.mjs";
 
 const read = (more, options) => readSubmission(issue(more), { root: site, isRelease: (v) => v === "4.0.0", ...options });
 /** What the checkout has for a game: its item.json and its commit. */

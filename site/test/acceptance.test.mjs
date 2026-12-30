@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, test } from "node:test";
-import { accept, add, check, checkedGame } from "../lib/acceptance.mjs";
+import { beforeEach, mock, test } from "node:test";
+import { accept, add, addCheckedGame, check } from "../lib/acceptance.mjs";
 import { github as real, BOT } from "../lib/github.mjs";
-import { commit, git, hop, issue, scratch, site } from "./submissions.mjs";
+import { commit, git, hop, issue, scratch, site } from "./submission-fixtures.mjs";
 
 // Stands in for GitHub: what it holds, and what was done to it.
 let hub;
+const print = mock.method(console, "log", () => {}).mock;
+const printed = () => print.calls.map((c) => c.arguments[0]);
 const origin = join(scratch, "origin");
 beforeEach(() => {
+  print.resetCalls();
   hub = { now: 0, issues: {}, comments: [], unlabelled: [], pulls: [], merges: [], app: true, mergers: ["andrea"] };
   rmSync(origin, { recursive: true, force: true });
   git(scratch, "clone", "-q", "--bare", site, origin);
@@ -27,6 +30,7 @@ const github = {
   removeLabel: (number, label) => hub.unlabelled.push([number, label]),
   pullOf: (branch) => hub.pulls.find((p) => p.branch === branch),
   openPull(branch, title, body) {
+    if (hub.isDown) throw Object.assign(new Error("gh failed"), { stderr: "gh: Server Error (HTTP 500)" });
     if (hub.pullsAreOff) throw Object.assign(new Error("gh failed"), { stderr: "gh: GitHub Actions is not permitted to create or approve pull requests. (HTTP 403)" });
     const number = 50 + hub.pulls.length;
     hub.pulls.push({ number, html_url: `https://example.com/pull/${number}`, branch, title, body });
@@ -75,17 +79,20 @@ test("an edited issue updates the check's comment, and leaves anyone else's alon
 });
 
 test("a check links to the source, and to the changes of a new version", () => {
+  // An address that ends in .git, which the links leave out.
+  rmSync(`${hop}.git`, { force: true });
+  symlinkSync(hop, `${hop}.git`);
   const first = git(hop, "rev-parse", "v1");
-  submit({ Repository: "https://github.com/ada/hop" });
+  submit({ Repository: "https://github.com/ada/hop.git" });
   check(7, github, site);
   assert.ok(comments()[0].includes(`https://github.com/ada/hop/tree/${first}`));
   assert.doesNotMatch(comments()[0], /compare/);
 
   const second = commit(hop, { "main.lua": "-- hop 2" });
-  git(site, "submodule", "--quiet", "add", "https://github.com/ada/hop", "site/community/games/hop/source");
+  git(site, "submodule", "--quiet", "add", "https://github.com/ada/hop.git", "site/community/games/hop/source");
   git(site, "-C", "site/community/games/hop/source", "checkout", "-q", first);
   commit(site, { "site/community/games/hop/item.json": JSON.stringify({ title: "Hop!" }) });
-  submit({ Repository: "https://github.com/ada/hop", "Commit or tag to publish": "main" });
+  submit({ Repository: "https://github.com/ada/hop.git", "Commit or tag to publish": "main" });
   check(7, github, site);
   assert.ok(comments()[0].includes(`https://github.com/ada/hop/compare/${first}...${second}`));
 });
@@ -107,8 +114,10 @@ const branches = () => git(origin, "branch", "--format=%(refname:short)").split(
 test("accepting a new game opens a pull request with it, which waits for a person", async () => {
   submit();
   check(7, github, site);
-  const { pull } = await acceptIt();
-  assert.deepEqual(hub.pulls, [pull]);
+  await acceptIt();
+  const [pull, ...others] = hub.pulls;
+  assert.equal(others.length, 0);
+  assert.deepEqual(printed(), [pull.html_url]);
   assert.equal(pull.branch, "community-game/7");
   assert.equal(pull.title, "feat(site): a new community game, hop");
   assert.match(pull.body, /^Closes #7\n/);
@@ -226,6 +235,23 @@ test("a repository where GitHub Actions can't open pull requests says which sett
   assert.deepEqual(hub.unlabelled, [[7, "accept-game"]]);
 });
 
+test("any other error from GitHub ends the command, and isn't a refusal", async () => {
+  submit();
+  check(7, github, site);
+  hub.isDown = true;
+  await assert.rejects(acceptIt(), { stderr: /HTTP 500/ });
+  assert.equal(comments().length, 1);
+  assert.deepEqual(hub.unlabelled, []);
+});
+
+test("an issue that only differs in its line endings hasn't changed since its check", async () => {
+  submit();
+  check(7, github, site);
+  hub.issues[7].body = hub.issues[7].body.replaceAll("\n", "\r\n");
+  await acceptIt();
+  assert.equal(pushed().commit, v1());
+});
+
 /** Lists Hop on the site, and submits its second version. */
 async function update({ by = BOT } = {}) {
   submit();
@@ -290,14 +316,14 @@ test("a merge that GitHub refuses leaves the pull request to a person", async ()
 test("adding from a terminal shows the game, and opens its pull request after a yes", async () => {
   submit();
   const asked = [];
-  const yes = async (question) => (asked.push([question, branches()]), true);
+  const yes = async () => (asked.push([printed().join("\n"), branches()]), true);
   const { pull } = await add(7, yes, github, site);
   assert.deepEqual(hub.pulls, [pull]);
   assert.equal(pushed().commit, v1());
-  const [[question, before], ...others] = asked;
+  const [[shown, before], ...others] = asked;
   assert.equal(others.length, 0);
   assert.deepEqual(before, ["main"]);
-  assert.ok(question.startsWith(`hop, from https://example.com/hop at ${v1()}\n{\n  "title": "Hop!"`), question);
+  assert.ok(shown.startsWith(`hop, from https://example.com/hop at ${v1()}\n{\n  "title": "Hop!"`), shown);
   assert.deepEqual([hub.merges, comments()], [[], []]);
 });
 
@@ -333,12 +359,12 @@ test("the game to try is the one that accepting would take", () => {
   check(7, github, site);
   commit(hop, { "main.lua": "-- something else" });
   git(hop, "tag", "-f", "v1");
-  assert.deepEqual(checkedGame(7, site, github), { slug: "hop", links: [`https://example.com/hop at ${first}`] });
+  assert.deepEqual(addCheckedGame(7, site, github), { slug: "hop", links: [`https://example.com/hop at ${first}`] });
   assert.equal(inCheckout(), first);
 });
 
 test("a game that can't be tried says why", () => {
-  const why = () => checkedGame(7, site, github).problem;
+  const why = () => addCheckedGame(7, site, github).problem;
   submit();
   assert.equal(why(), "#7 can't be played: it hasn't been checked yet");
   check(7, github, site);

@@ -1,5 +1,6 @@
-// What the tests of submissions share: temporary repositories, and the text of
-// an issue from the "Share a game" form.
+// What the tests of submissions share: two temporary repositories, made again
+// before each test, and the text of an issue from the "Share a game" form.
+// Importing it points git at those repositories.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

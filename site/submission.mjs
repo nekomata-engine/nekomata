@@ -3,7 +3,8 @@
 // and comments if one crashes. community-game-releases.yml runs `releases`:
 //
 //   node submission.mjs check 123    comments on what the check found
-//   node submission.mjs accept 123   opens the pull request that adds it
+//   node submission.mjs accept 123   opens the pull request that adds it. The
+//                                    issue comes from the label's event
 //   node submission.mjs add 123      the same from a terminal, at the commit
 //                                    the form names now (`just add-game`)
 //   node submission.mjs releases     opens and checks an issue for each new
@@ -24,10 +25,7 @@ function check(issue) {
   console.log(game ? "The game can be added." : problems.join("\n"));
 }
 
-async function accept() {
-  const { pull } = await acceptance.accept(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")), github);
-  if (pull) console.log(pull.html_url);
-}
+const accept = () => acceptance.accept(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")), github);
 
 async function add(issue) {
   const { problems, pull } = await acceptance.add(issue, confirm, github);

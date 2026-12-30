@@ -50,9 +50,9 @@ ${JSON.stringify(game.item, null, 2)}
 `;
 }
 
-/** The commit a check's comment approved for an issue that still says `text`,
-    or why there is none. */
-function approvedCommit(comment, text) {
+/** The commit that passed the check of an issue that still says `text`, by the
+    check's comment, or why there is none. */
+function checkedCommit(comment, text) {
   const mark = comment?.split(/\r?\n/)[0].slice(MARK.length).match(/^(\{.*\}) -->$/)?.[1];
   if (!mark) return { problem: "it hasn't been checked yet" };
   const checked = JSON.parse(mark);
@@ -102,7 +102,7 @@ Before this is merged, someone has to have read the game's code at that commit a
 }
 
 /** Has GitHub merge an accepted version once its checks pass. */
-function mergeWhenChecked(issue, { number, html_url: url }, commit, github) {
+function askForMerge(issue, { number, html_url: url }, commit, github) {
   try {
     github.mergeWhenChecked(number, commit);
   } catch (e) {
@@ -115,7 +115,7 @@ function mergeWhenChecked(issue, { number, html_url: url }, commit, github) {
  * Accepts a submission: opens its pull request, or comments with why not.
  * Takes the event of the `accept-game` label, because it has the issue as it
  * was when the label was added: a check that ran since then may have passed
- * something nobody read. Returns the pull request, if there is one.
+ * something nobody read.
  */
 export async function accept({ issue: labelled, sender }, github, root = ROOT) {
   const issue = labelled.number;
@@ -123,13 +123,12 @@ export async function accept({ issue: labelled, sender }, github, root = ROOT) {
   const refuse = (why) => {
     github.comment(issue, `This game wasn't accepted: ${why}`);
     github.removeLabel(issue, "accept-game");
-    return {};
   };
   const text = labelled.body ?? "";
   const checked = checkComment(issue, github);
-  const { commit, problem } = checked?.updated_at > labelled.updated_at ? { problem: "it was checked again after the label was added" } : approvedCommit(checked?.body, text);
+  const { commit, problem } = checked?.updated_at > labelled.updated_at ? { problem: "it was checked again after the label was added" } : checkedCommit(checked?.body, text);
   if (problem) return refuse(`${problem}. Read the check's comment, and add the label again when it passes.`);
-  return withCheckout("main", (dir) => {
+  await withCheckout("main", (dir) => {
     const { problems, game } = readSubmission(text, { root: dir, commit, isRelease: github.isRelease });
     if (!game) return refuse(`the check doesn't pass any more.\n\n${problemList(problems)}`);
     let pull;
@@ -139,16 +138,16 @@ export async function accept({ issue: labelled, sender }, github, root = ROOT) {
       if (!/not permitted to create or approve pull requests/.test(e.stderr)) throw e;
       return refuse(`GitHub Actions can't open pull requests here. Turn on "Allow GitHub Actions to create and approve pull requests" in the [organization's settings](https://github.com/organizations/nekomata-engine/settings/actions), then in the [repository's](${REPO}/settings/actions), and add the label again.`);
     }
+    console.log(pull.html_url);
     // Any other issue's author can change what it asks for between the
     // reading and the label, so a person merges that one.
-    if (github.isAppSetUp() && game.before && labelled.user.login === BOT && github.canMerge(sender.login)) mergeWhenChecked(issue, pull, git(dir, "rev-parse", "HEAD"), github);
-    return { pull };
+    if (github.isAppSetUp() && game.before && labelled.user.login === BOT && github.canMerge(sender.login)) askForMerge(issue, pull, git(dir, "rev-parse", "HEAD"), github);
   }, root);
 }
 
 /**
  * Opens the pull request of a submission from a terminal, at the commit that
- * its form names now, if `confirm` answers yes to the question it's given.
+ * its form names now, if `confirm` answers yes after the game is shown.
  * Returns the problems, and the pull request if there is one.
  */
 export async function add(issue, confirm, github, root = ROOT) {
@@ -156,8 +155,8 @@ export async function add(issue, confirm, github, root = ROOT) {
   return withCheckout("main", async (dir) => {
     const { problems, game } = readSubmission(text, { root: dir, isRelease: github.isRelease });
     if (!game) return { problems };
-    const shown = `${game.slug}, from ${game.repo} at ${game.commit}\n${JSON.stringify(game.item, null, 2)}`;
-    if (!(await confirm(`${shown}\nOpen a pull request with it?`))) return { problems };
+    console.log(`${game.slug}, from ${game.repo} at ${game.commit}\n${JSON.stringify(game.item, null, 2)}`);
+    if (!(await confirm("Open a pull request with it?"))) return { problems };
     return { problems, pull: propose(issue, game, dir, github, root) };
   }, root);
 }
@@ -167,9 +166,9 @@ export async function add(issue, confirm, github, root = ROOT) {
  * checked: accepting it takes the same one. Returns its slug, and links to its
  * source, or the problem.
  */
-export function checkedGame(issue, dir, github) {
+export function addCheckedGame(issue, dir, github) {
   const text = github.issue(issue).body ?? "";
-  const { commit, problem } = approvedCommit(checkComment(issue, github)?.body, text);
+  const { commit, problem } = checkedCommit(checkComment(issue, github)?.body, text);
   if (problem) return { problem: `#${issue} can't be played: ${problem}` };
   const { problems, game } = readSubmission(text, { root: dir, commit, isRelease: github.isRelease });
   if (!game) return { problem: `#${issue} can't be played, because the check doesn't pass any more:\n${problemList(problems)}` };

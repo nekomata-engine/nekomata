@@ -27,7 +27,7 @@ function page({ title, description, prefix = "", here, body, version }) {
 <meta name="description" content="${description}">
 <meta property="og:title" content="${full}">
 <meta property="og:description" content="${description}">
-<link rel="icon" href="${prefix}images/icon.png">
+<link rel="icon" href="${prefix}images/cat-ginger.png">
 <link rel="preload" href="${prefix}fonts/monogram.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="${prefix}site.css">
 <script type="module" src="${prefix}site.js"></script>
@@ -35,7 +35,7 @@ function page({ title, description, prefix = "", here, body, version }) {
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <a class="logo" href="${prefix}index.html"><img src="${prefix}images/icon.png" alt="" width="32" height="32">Nekomata</a>
+  <a class="logo" href="${prefix}index.html"><img src="${prefix}images/cat-ginger.png" alt="" width="32" height="32">Nekomata</a>
   <nav aria-label="Site">
     ${NAV.map(([id, name, href]) => html`<a href="${prefix}${href}"${id === here && raw(' aria-current="page"')}>${name}</a>`)}
     <a href="${REPO}">GitHub</a>

@@ -459,6 +459,32 @@ DARK_SPRITE = [
     "..aaaccaaccaaa..",
     "....accaacca....",
 ]
+# The head alone, for a bigger picture such as a texture. It has room for the
+# round eyes and the mouth. For a bright coat on something dark: no outline.
+HEAD_SPRITE = [
+    "....a......................a....",
+    "....aa....................aa....",
+    "....ama..................ama....",
+    "....amma................amma....",
+    "....ammma..............ammma....",
+    "....aaaaaaaaaaaaaaaaaaaaaaaa....",
+    "....aaaaaaammaammaammaaaaaaa....",
+    "....aaaaaaamaaammaaamaaaaaaa....",
+    "....aaaoooooaaammaaaoooooaaa....",
+    "....aaofkoofoaaaaaaofkoofoaa....",
+    "...maaofooofoaaaaaaofooofoaam...",
+    "...mmaofooofoaaaaaaofooofoamm...",
+    "...aaaoffoffoaaccaaoffoffoaaa...",
+    "...mmaaoooooaaccccaaoooooaamm...",
+    "...maaaaaaaaaccccccaaaaaaaaam...",
+    "...aaaaaaaaaccnnnnccaaaaaaaaa...",
+    "...aaaaaaaaacccnncccaaaaaaaaa...",
+    "....aaaaaaacoccooccocaaaaaaa....",
+    ".....aaaaaaccooccooccaaaaaa.....",
+    "......aaaaaaccccccccaaaaaa......",
+    "........aaaaaaccccaaaaaa........",
+    "..........aaaaaaaaaaaa..........",
+]
 # Other faces, as rows that replace the sprite's own from FACE_X on.
 FACE_X = 4
 LOOKS_RIGHT = {5: "meoaaeom", 6: "aeoaaeoa"}
@@ -475,4 +501,13 @@ def sprite(coat, face=None):
     rows = DARK_SPRITE if is_dark(coat.coat) else BRIGHT_SPRITE
     for y, part in (face or {}).items():
         rows = [*rows[:y], rows[y][:FACE_X] + part + rows[y][FACE_X + len(part) :], *rows[y + 1 :]]
+    return colored(rows, coat)
+
+
+def head_sprite(coat):
+    """The head, 32 pixels wide, as `sprite` gives it."""
+    return colored(HEAD_SPRITE, coat)
+
+
+def colored(rows, coat):
     return [[None if c == "." else getattr(coat, SPRITE_LETTERS[c]) for c in row] for row in rows]

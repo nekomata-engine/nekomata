@@ -942,6 +942,7 @@ mod escape_tests {
 
     #[test]
     fn esc_while_typing_a_name_is_the_tab_s_own() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         let dir = tempfile::tempdir().unwrap();
         let mut state = state(Some(dir.path()));
         state.instruments.create_instrument();
@@ -980,6 +981,7 @@ mod tab_bar_tests {
 
     #[test]
     fn the_instruments_tab_is_first_and_open_at_the_start() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         assert_eq!(TABS[0], (Tool::Instruments, "Instr"));
         let palette = crate::palette::Palette::pico8();
         let dir = tempfile::tempdir().unwrap();
@@ -1057,7 +1059,8 @@ mod open_file_tests {
 
     /// A project whose folders each hold `a.lua`, which a tab opens by
     /// itself, and `b.lua` with `text`; and the window opened on
-    /// `<folder>/b.lua`.
+    /// `<folder>/b.lua`. Opening a project loads its samples into the global
+    /// engine, so the test holds its lock.
     fn opened_on(folder: &str, text: &str) -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.lua"), "").unwrap();
@@ -1077,6 +1080,7 @@ mod open_file_tests {
 
     #[test]
     fn an_instrument_file_opens_in_the_instr_tab() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         let text = include_str!("../../examples/band/instruments/bass.lua");
         let (_dir, state) = opened_on("instruments", text);
         assert_eq!(state.active, Tool::Instruments);
@@ -1085,6 +1089,7 @@ mod open_file_tests {
 
     #[test]
     fn a_song_file_opens_in_the_song_tab() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         let text = song_doc::save(&song_doc::new_song());
         let (_dir, state) = opened_on("songs", &text);
         assert_eq!(state.active, Tool::Songs);
@@ -1093,6 +1098,7 @@ mod open_file_tests {
 
     #[test]
     fn an_animation_file_opens_in_the_anim_tab() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         let text = include_str!("../../examples/animation/animations/cat.lua");
         let (_dir, state) = opened_on("animations", text);
         assert_eq!(state.active, Tool::Animations);
@@ -1101,6 +1107,7 @@ mod open_file_tests {
 
     #[test]
     fn a_file_that_is_not_plain_data_opens_read_only() {
+        let _engine = crate::audio_engine::lock_engine_for_test();
         let text = "local x = math.random()\nreturn { x }\n";
         let (_dir, state) = opened_on("instruments", text);
         assert_eq!(state.instruments.open_file(), Some(("b", true)));

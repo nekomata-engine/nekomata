@@ -1,7 +1,7 @@
-# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo.
+# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo, and the post-merge hook, which moves the community games' submodules after a pull.
 setup:
     git config core.hooksPath .githooks
-    @echo "[nekomata] git hooks installed (pre-push runs 'just ok')"
+    @echo "[nekomata] git hooks installed (pre-push runs 'just ok', post-merge updates the community games)"
 
 # Last upstream usagi commit (#314). CHANGELOG.md is generated from FORK_POINT..HEAD only, so upstream history stays out of it.
 FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"
@@ -174,7 +174,7 @@ run serve` serves it on http://localhost:3536. Needs `emcc` and node 22.
 """)]
 site-check: build-web-release
     cd site && npm ci && npm install --no-save playwright@1.65.1 && npx playwright install chromium
-    cd site && ENGINE=checkout npm run build && npm test && npm run test:games
+    cd site && export ENGINE=checkout && npm run build && npm test && npm run test:games
 
 build:
     cargo build

@@ -7,9 +7,9 @@ import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { SITE, loadEngine } from "../lib/engine.mjs";
+import { SITE, loadBinary } from "../lib/engine.mjs";
 
-const { binary } = loadEngine();
+const binary = loadBinary();
 const TESTS = join(SITE, "test");
 
 /** Runs a game for some frames. Returns what it printed, and fails on a script error. */

@@ -5,6 +5,9 @@ name: game release
 # "Releasing a game on GitHub"), so its inputs have to keep working. ci.yml
 # tries it here.
 #
+# `nekomata init --github` reads the version the same way, to warn before the
+# first push (src/init/github.rs): change both together.
+#
 # It sets no `permissions`: a called workflow that asks for more than its caller
 # gives doesn't start, and only a caller that releases gives `contents: write`.
 

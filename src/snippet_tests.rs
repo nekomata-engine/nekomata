@@ -143,7 +143,7 @@ fn engine_names(lua: &str) -> Vec<String> {
 /// A new project in `dir` with the ones of `snippets` that `prefixes`
 /// names inserted, and the code a developer adds to use them.
 fn project(dir: &Path, snippets: &BTreeMap<String, CompletionSnippet>, prefixes: &[&str]) {
-    crate::init::run(dir.to_str().unwrap(), None).unwrap();
+    crate::init::run(dir.to_str().unwrap(), None, false).unwrap();
     let main_lua = dir.join("main.lua");
     let mut main = std::fs::read_to_string(&main_lua).unwrap();
     let (mut top, mut init, mut update) = (String::new(), String::new(), String::new());

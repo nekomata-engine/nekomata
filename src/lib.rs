@@ -267,6 +267,13 @@ enum Command {
         /// `.zed/tasks.json`, nekomata's commands as Zed tasks.
         #[arg(long, value_enum)]
         editor: Option<init::CodeEditor>,
+        /// Also write `.github/workflows/check.yml`, which checks the game on
+        /// GitHub and releases its new versions, and `.nekomata-version`, the
+        /// version of nekomata it is checked on (not from a development
+        /// build). Writes neither in a subfolder of a repository, where
+        /// GitHub doesn't look for workflows.
+        #[arg(long)]
+        github: bool,
     },
     /// Open the Nekomata tools window (instrument, song, sheet and other
     /// editors). Defaults to the current directory.
@@ -351,7 +358,8 @@ enum Command {
     /// .luarc.json, NEKOMATA_AGENTS.md) from the running engine version, and
     /// create AGENTS.md / CLAUDE.md when missing. Interactive by default;
     /// never overwrites AGENTS.md or CLAUDE.md, never touches main.lua or
-    /// .gitignore.
+    /// .gitignore. Also prints what to add to guidance no agent is led to, and
+    /// to a workflow that checks the game on GitHub when none releases it.
     Refresh {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
@@ -535,9 +543,11 @@ pub fn main() -> ExitCode {
                 frames,
                 report,
             }) => check::run(path.as_deref().unwrap_or("."), frames, report.as_deref()),
-            Some(Command::Init { path, editor }) => {
-                init::run(path.as_deref().unwrap_or("."), editor)
-            }
+            Some(Command::Init {
+                path,
+                editor,
+                github,
+            }) => init::run(path.as_deref().unwrap_or("."), editor, github),
             Some(Command::Tools { path }) => tools::run(path.as_deref().unwrap_or(".")),
             Some(Command::Lsp) => lsp::run(),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
@@ -966,21 +976,24 @@ mod tests {
     }
 
     #[test]
-    fn init_takes_a_code_editor_it_knows() {
+    fn init_takes_a_code_editor_it_knows_and_github() {
         let cli = Cli::try_parse_from(["nekomata", "init"]).unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Init {
                 path: None,
-                editor: None
+                editor: None,
+                github: false,
             })
         ));
-        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed"]).unwrap();
+        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed", "--github"])
+            .unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Init {
                 path: Some(p),
-                editor: Some(init::CodeEditor::Zed)
+                editor: Some(init::CodeEditor::Zed),
+                github: true,
             }) if p == "game"
         ));
         assert!(Cli::try_parse_from(["nekomata", "init", "--editor", "nano"]).is_err());

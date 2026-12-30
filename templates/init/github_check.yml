@@ -1,0 +1,17 @@
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: nekomata-engine/nekomata/.github/workflows/game-check.yml@main
+  release:
+    needs: check
+    permissions:
+      contents: write
+    uses: nekomata-engine/nekomata/.github/workflows/game-release.yml@main
+    with:
+      version_file: main.lua

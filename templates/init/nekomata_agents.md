@@ -114,8 +114,9 @@ to check it, and `nekomata bounce --song <name>` a song to `bounces/<name>/`.
   `lua-language-server --check=. --checklevel=Information` lints the project
   against `meta/nekomata.lua` (`lowercase-global` reports at Information).
 - On GitHub, Nekomata has a workflow that runs these checks on each pull
-  request: the manual's `### Checking a game on GitHub`. Call it rather than
-  writing one.
+  request: the manual's `### Checking a game on GitHub`. Add it with
+  `nekomata init --github` rather than writing one; it changes no file that is
+  already there.
 
 ## Publishing
 
@@ -135,8 +136,8 @@ release's notes need a line `Nekomata version: 4.3.0` before it's published.
 **Adding a game, or updating one that doesn't follow its releases**:
 
 1. Tag the release in the game's repository and push the tag. Nekomata has a
-   workflow that does it when a new version number is merged: the manual's
-   `### Releasing a game on GitHub`.
+   workflow that does it when a new version number is merged, which
+   `nekomata init --github` adds: the manual's `### Releasing a game on GitHub`.
 2. The developer opens an issue with
    [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
    `nekomata share` prints a link to it with the name, repository, folder, tag and

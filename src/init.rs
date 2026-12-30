@@ -8,6 +8,8 @@ use clap::ValueEnum;
 use std::fs;
 use std::path::Path;
 
+mod github;
+
 const MAIN_LUA: &str = include_str!("../templates/init/main.lua");
 // The engine repo dogfoods its own .luarc.json; reuse it as the user
 // template so config improvements flow into new projects automatically.
@@ -25,8 +27,9 @@ const CLAUDE_MD: &str = include_str!("../templates/init/claude.md");
 // Zed fills in `$ZED_FILE` itself, and offers a task that uses it only while a
 // file is open. A task with no `cwd` runs in the folder that is open in Zed.
 const ZED_TASKS_JSON: &str = include_str!("../templates/init/zed_tasks.json");
-// Where they land in a project, and the import that makes CLAUDE.md read
-// AGENTS.md.
+// Where the docs and the guidance land in a project, and the import that makes
+// CLAUDE.md read AGENTS.md.
+const MANUAL: &str = "NEKOMATA_MANUAL.md";
 const GUIDANCE: &str = "NEKOMATA_AGENTS.md";
 const AGENTS: &str = "AGENTS.md";
 const CLAUDE: &str = "CLAUDE.md";
@@ -37,7 +40,7 @@ const CLAUDE_IMPORT: &str = "@AGENTS.md";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ownership {
     /// The developer's from the start (`main.lua`, `.gitignore`, a code
-    /// editor's files): `refresh` never touches it, even when it's missing.
+    /// editor's files, GitHub's): `refresh` never touches it, even when it's missing.
     User,
     /// The developer's to edit, but every project should have one
     /// (`AGENTS.md`, `CLAUDE.md`): `refresh` creates it when missing and
@@ -59,7 +62,8 @@ pub(crate) struct TemplateFile {
 /// Single source of truth for the files every project gets: `init` writes
 /// them and `refresh` re-syncs them. Adding a new file here automatically
 /// picks it up in both commands; its `ownership` decides what `refresh` does
-/// with it. What only one code editor needs is in [`CodeEditor::files`].
+/// with it. What only one code editor needs is in [`CodeEditor::files`], and
+/// what only a game on GitHub needs in [`github::additions`].
 pub(crate) fn template_files() -> Vec<TemplateFile> {
     vec![
         TemplateFile {
@@ -78,7 +82,7 @@ pub(crate) fn template_files() -> Vec<TemplateFile> {
             ownership: Ownership::User,
         },
         TemplateFile {
-            rel: "NEKOMATA_MANUAL.md",
+            rel: MANUAL,
             contents: stamp_markdown(MANUAL_MD),
             ownership: Ownership::Engine,
         },
@@ -130,10 +134,12 @@ impl CodeEditor {
 /// save files go. Harmless if unused; users can delete them.
 const ASSET_DIRS: &[&str] = &["sfx", "music", "data", "images"];
 
-/// Writes the bootstrap files into `path`, and those `editor` needs when one
-/// is given. Skips files that already exist so re-running on an in-progress
+/// Writes the bootstrap files into `path`, those `editor` needs when one is
+/// given, and with `on_github` those that check and release the game on GitHub,
+/// as far as the project needs them ([`github::additions`]).
+/// Skips files that already exist so re-running on an in-progress
 /// project never clobbers user edits.
-pub fn run(path: &str, editor: Option<CodeEditor>) -> Result<()> {
+pub fn run(path: &str, editor: Option<CodeEditor>, on_github: bool) -> Result<()> {
     let dir = Path::new(path);
     fs::create_dir_all(dir).map_err(|e| Error::Cli(format!("creating {}: {e}", dir.display())))?;
     for d in ASSET_DIRS {
@@ -145,29 +151,21 @@ pub fn run(path: &str, editor: Option<CodeEditor>) -> Result<()> {
             .map_err(|e| Error::Cli(format!("creating {}: {e}", target.display())))?;
     }
 
-    let mut created = 0usize;
-    let mut skipped = 0usize;
+    let mut tally = Tally::default();
     let code_editor_files = editor.map(CodeEditor::files).unwrap_or_default();
-    for tf in template_files().into_iter().chain(code_editor_files) {
-        let target = dir.join(tf.rel);
-        if target.exists() {
-            crate::msg::info!("skipped {} (already exists)", tf.rel);
-            skipped += 1;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| Error::Cli(format!("creating {}: {e}", parent.display())))?;
-            }
-            fs::write(&target, &tf.contents)
-                .map_err(|e| Error::Cli(format!("writing {}: {e}", target.display())))?;
-            crate::msg::info!("created {}", tf.rel);
-            created += 1;
-        }
+    write_missing(dir, template_files(), &mut tally)?;
+    write_missing(dir, code_editor_files, &mut tally)?;
+    let mut notes = Vec::new();
+    if on_github {
+        let additions = github::additions(dir, env!("CARGO_PKG_VERSION"));
+        write_missing(dir, additions.files, &mut tally)?;
+        notes = additions.notes;
     }
 
-    for hint in unlinked_guidance(dir) {
-        crate::msg::warn!("{hint}");
+    for note in notes.into_iter().chain(hints(dir)) {
+        crate::msg::warn!("{note}");
     }
+    let Tally { created, skipped } = tally;
     crate::msg::info!(
         "initialized at {} ({created} created, {skipped} skipped)",
         dir.display()
@@ -183,12 +181,47 @@ pub fn run(path: &str, editor: Option<CodeEditor>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Tally {
+    created: usize,
+    skipped: usize,
+}
+
+/// Writes the `files` that aren't in `dir` yet, and says which.
+fn write_missing(dir: &Path, files: Vec<TemplateFile>, tally: &mut Tally) -> Result<()> {
+    for tf in files {
+        let target = dir.join(tf.rel);
+        if target.exists() {
+            crate::msg::info!("skipped {} (already exists)", tf.rel);
+            tally.skipped += 1;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| Error::Cli(format!("creating {}: {e}", parent.display())))?;
+        }
+        fs::write(&target, &tf.contents)
+            .map_err(|e| Error::Cli(format!("writing {}: {e}", target.display())))?;
+        crate::msg::info!("created {}", tf.rel);
+        tally.created += 1;
+    }
+    Ok(())
+}
+
+/// What `init` and `refresh` tell the developer to add to files that are
+/// theirs, which nothing edits.
+pub(crate) fn hints(dir: &Path) -> Vec<String> {
+    let mut hints = unlinked_guidance(dir);
+    hints.extend(github::release_hint(dir));
+    hints
+}
+
 /// One hint per existing `AGENTS.md` / `CLAUDE.md` that never leads an agent
 /// to `NEKOMATA_AGENTS.md`: a project that had its own before `init` or
 /// `refresh` seeded them. The files are the developer's, so the hint says
 /// what to add and nothing edits them. A `CLAUDE.md` that mentions
 /// `@AGENTS.md` (Claude Code's import) leads there through `AGENTS.md`.
-pub(crate) fn unlinked_guidance(dir: &Path) -> Vec<String> {
+fn unlinked_guidance(dir: &Path) -> Vec<String> {
     // A missing file needs no hint: `init` and `refresh` create it.
     let mentions_any = |rel: &str, markers: &[&str]| {
         fs::read_to_string(dir.join(rel))
@@ -242,7 +275,7 @@ mod tests {
     #[test]
     fn writes_all_template_files() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         assert!(dir.path().join("main.lua").is_file());
         assert!(dir.path().join(".luarc.json").is_file());
         let ignored = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
@@ -254,7 +287,7 @@ mod tests {
     #[test]
     fn writes_agent_guidance_that_claude_md_and_agents_md_lead_to() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         let guidance = fs::read_to_string(dir.path().join("NEKOMATA_AGENTS.md")).unwrap();
         assert!(guidance.starts_with("<!-- Generated by nekomata"));
         assert!(guidance.contains(env!("CARGO_PKG_VERSION")));
@@ -363,7 +396,7 @@ mod tests {
     #[test]
     fn a_fresh_project_needs_no_guidance_hint() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         assert!(unlinked_guidance(dir.path()).is_empty());
     }
 
@@ -374,7 +407,7 @@ mod tests {
         fs::write(&main, b"-- user content").unwrap();
         let agents = dir.path().join("AGENTS.md");
         fs::write(&agents, b"Our notes. See NEKOMATA_AGENTS.md.\n").unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         assert_eq!(fs::read(&main).unwrap(), b"-- user content");
         assert_eq!(
             fs::read(&agents).unwrap(),
@@ -385,7 +418,7 @@ mod tests {
     #[test]
     fn creates_sfx_music_data_and_images_dirs() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         for d in ["sfx", "music", "data", "images"] {
             assert!(dir.path().join(d).is_dir(), "{d}/ should exist");
         }
@@ -394,9 +427,9 @@ mod tests {
     #[test]
     fn idempotent_on_rerun() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         let main_before = fs::read(dir.path().join("main.lua")).unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         let main_after = fs::read(dir.path().join("main.lua")).unwrap();
         assert_eq!(main_before, main_after);
     }
@@ -405,7 +438,7 @@ mod tests {
     fn creates_target_dir_when_missing() {
         let parent = tempdir().unwrap();
         let nested = parent.path().join("new-game");
-        run(nested.to_str().unwrap(), None).unwrap();
+        run(nested.to_str().unwrap(), None, false).unwrap();
         assert!(nested.join("main.lua").is_file());
     }
 
@@ -431,7 +464,7 @@ mod tests {
     #[test]
     fn a_new_project_for_zed_has_the_commands_as_tasks() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed)).unwrap();
+        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed), false).unwrap();
         assert!(dir.path().join("main.lua").is_file());
         assert_eq!(
             zed_command_lines(dir.path()),
@@ -451,14 +484,14 @@ mod tests {
     #[test]
     fn a_project_made_without_an_editor_has_no_zed_folder() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         assert!(!dir.path().join(".zed").exists());
     }
 
     #[test]
     fn zed_tasks_are_added_to_a_project_without_changing_its_files() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         // One of the developer's files, one of the engine's, and one of
         // Zed's beside the tasks.
         fs::create_dir(dir.path().join(".zed")).unwrap();
@@ -466,7 +499,7 @@ mod tests {
         for rel in edited {
             fs::write(dir.path().join(rel), "mine").unwrap();
         }
-        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed)).unwrap();
+        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed), false).unwrap();
         assert!(dir.path().join(".zed/tasks.json").is_file());
         for rel in edited {
             assert_eq!(
@@ -483,7 +516,7 @@ mod tests {
         let tasks = dir.path().join(".zed/tasks.json");
         fs::create_dir(dir.path().join(".zed")).unwrap();
         fs::write(&tasks, "[] // mine").unwrap();
-        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed)).unwrap();
+        run(dir.path().to_str().unwrap(), Some(CodeEditor::Zed), false).unwrap();
         assert_eq!(fs::read_to_string(&tasks).unwrap(), "[] // mine");
     }
 
@@ -509,7 +542,7 @@ mod tests {
     #[test]
     fn written_nekomata_md_is_the_full_manual() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         let doc = fs::read_to_string(dir.path().join("NEKOMATA_MANUAL.md")).unwrap();
         assert!(doc.starts_with("<!-- Generated by nekomata"));
         // Headings that only exist in the full manual (NEKOMATA_MANUAL.md),
@@ -533,7 +566,7 @@ mod tests {
     #[test]
     fn written_meta_lua_contains_version_stamp() {
         let dir = tempdir().unwrap();
-        run(dir.path().to_str().unwrap(), None).unwrap();
+        run(dir.path().to_str().unwrap(), None, false).unwrap();
         let meta = fs::read_to_string(dir.path().join("meta/nekomata.lua")).unwrap();
         assert!(meta.starts_with("---@meta\n"));
         assert!(

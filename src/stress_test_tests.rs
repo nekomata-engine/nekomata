@@ -25,10 +25,9 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use crate::api::draw_fns::StandIns;
-use crate::audio_engine::{Event, engine};
+use crate::audio_engine::engine;
 use crate::game::{EngineLink, Game};
 use crate::input::{self, InputState};
-use crate::synth::SAMPLE_RATE;
 use crate::vfs::{FsBacked, VirtualFs};
 
 /// The file the maintainer keeps the results of real machines in.
@@ -273,8 +272,7 @@ impl Drop for StressTest {
 /// until they have faded.
 fn silence_engine() {
     crate::song_registry::stop_all();
-    engine().post(Event::StopAll);
-    engine().render_for_test(SAMPLE_RATE as usize);
+    engine().kill_all_for_test();
 }
 
 /// A machine that is on time up to a load of `most`, and late above it.

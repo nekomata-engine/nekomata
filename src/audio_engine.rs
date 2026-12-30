@@ -3131,6 +3131,17 @@ impl AudioEngine {
         drop_quietest(voices, too_many);
     }
 
+    /// Test-only: stops every voice dead, whatever its release, so that none
+    /// an earlier test left behind is still sounding.
+    pub(crate) fn kill_all_for_test(&self) {
+        self.render_for_test(1); // takes in the events posted so far
+        // SAFETY: the test holds the engine's lock, so nothing else renders.
+        for v in unsafe { &mut *self.voices.get() } {
+            v.kill();
+        }
+        self.render_for_test(VOLUME_RAMP_SAMPLES as usize + 1);
+    }
+
     /// Test-only: how many voices are sounding, without rendering.
     pub(crate) fn sounding_for_test(&self) -> usize {
         let voices = unsafe { &*self.voices.get() };

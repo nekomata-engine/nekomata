@@ -98,6 +98,12 @@ stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md
 missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
 See [Working with Coding Agents](#working-with-coding-agents) for those files.
 
+When a workflow of your project [checks it on GitHub](#checking-a-game-on-github)
+and none releases it, `refresh` also prints the job that
+[releases its new versions](#releasing-a-game-on-github), for you to add. It
+changes no workflow. A workflow of your own that runs `gh release create` counts
+as releasing the game, so it turns the hint off.
+
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
 (`nekomata.exe.v2.0.0.bak` on Windows). Only the most recent backup is kept. To

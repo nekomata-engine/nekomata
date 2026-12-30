@@ -208,9 +208,9 @@ fn write_missing(dir: &Path, files: Vec<TemplateFile>, tally: &mut Tally) -> Res
     Ok(())
 }
 
-/// What `init` tells the developer to add to files that are
+/// What `init` and `refresh` tell the developer to add to files that are
 /// theirs, which nothing edits.
-fn hints(dir: &Path) -> Vec<String> {
+pub(crate) fn hints(dir: &Path) -> Vec<String> {
     let mut hints = unlinked_guidance(dir);
     hints.extend(github::release_hint(dir));
     hints
@@ -221,7 +221,7 @@ fn hints(dir: &Path) -> Vec<String> {
 /// `refresh` seeded them. The files are the developer's, so the hint says
 /// what to add and nothing edits them. A `CLAUDE.md` that mentions
 /// `@AGENTS.md` (Claude Code's import) leads there through `AGENTS.md`.
-pub(crate) fn unlinked_guidance(dir: &Path) -> Vec<String> {
+fn unlinked_guidance(dir: &Path) -> Vec<String> {
     // A missing file needs no hint: `init` and `refresh` create it.
     let mentions_any = |rel: &str, markers: &[&str]| {
         fs::read_to_string(dir.join(rel))

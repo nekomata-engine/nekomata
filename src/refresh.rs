@@ -10,6 +10,9 @@
 //! owned by the user once `nekomata init` lays them down. To inspect
 //! what would change before accepting, use `git diff` after running
 //! with `--yes` (or revert via `git restore`).
+//!
+//! It ends with hints about files it won't edit: guidance no agent is led to,
+//! and a game checked on GitHub that nothing releases.
 
 use crate::init::{self, Ownership, TemplateFile};
 use crate::{Error, Result, msg};
@@ -109,7 +112,7 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
         }
     }
 
-    for hint in init::unlinked_guidance(dir) {
+    for hint in init::hints(dir) {
         msg::warn!("{hint}");
     }
     if dry_run {

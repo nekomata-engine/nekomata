@@ -358,7 +358,8 @@ enum Command {
     /// .luarc.json, NEKOMATA_AGENTS.md) from the running engine version, and
     /// create AGENTS.md / CLAUDE.md when missing. Interactive by default;
     /// never overwrites AGENTS.md or CLAUDE.md, never touches main.lua or
-    /// .gitignore.
+    /// .gitignore. Also prints what to add to guidance no agent is led to, and
+    /// to a workflow that checks the game on GitHub when none releases it.
     Refresh {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

@@ -54,14 +54,14 @@ to the limit.
 **On Android the audio thread keeps off the slow cores.** Left alone, Android ran it on
 the slow cores about 90% of the time, so a Galaxy S23 played what those can. The
 performance hint of ADR 0021 doesn't change that. Voices held out of 128 asked for, on
-the S23, two or three runs each:
+the S23, two or three runs each unless noted:
 
 | The audio thread | Light | Heavy | Time on the slow cores |
 | --- | --- | --- | --- |
 | As Android places it, hint target of a whole burst | 36-38 | 16 | 90-100% |
 | Hint target of half a burst | 38-40 | 16 | 85-95% |
 | Hint target of a quarter (one run) | 40 | 16 | 97% |
-| Kept off the slow cores | 93-95 | 32-33 | 0% |
+| Kept off the slow cores (four runs) | 93-128 | 32-39 | 0% |
 
 A heavy voice here has two parts of the default model. Asking for a higher clock with
 `sched_setattr` was refused.

@@ -522,14 +522,15 @@ def statue():
     points, faces = {}, []
     for *corners, color in cat_design.mesh(gold):
         # There y goes down and z towards the viewer. Here it's up and away.
-        corners = [(round(x - 8, 2) + 0, round(15.8 - y, 2) + 0, round(-z, 2) + 0) for x, y, z in corners]
-        if len(set(corners)) < 3:
-            continue
+        corners = [(x - 8, 15.8 - y, -z) for x, y, z in corners]
         if color == "gold":
             a, b, c = corners
             normal = cat_design.unit(cat_design.cross(cat_design.sub(b, a), cat_design.sub(c, a)))
             light = cat_design.dot(normal, cat_design.unit((-0.5, 0.7, -0.5)))
             color = "gold_light" if light > 0.93 else "gold" if light > 0.25 else "orange" if light > -0.25 else "gold_dark"
+        corners = [tuple(round(k, 3) + 0 for k in corner) for corner in corners]
+        if len(set(corners)) < 3:
+            continue
         numbers = [points.setdefault(corner, len(points) + 1) for corner in corners]
         faces.append("{ %d, %d, %d, color = %d }" % (*numbers, slots[color]))
 

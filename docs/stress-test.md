@@ -117,9 +117,15 @@ cloud container, a virtual machine or an emulator.
   add the commit.
 - **Platform**: as in the results, with the browser and its version for the web.
 - **Machine**: model, processor, graphics card and operating system.
-- **Screen**: its resolution in real pixels, and its refresh rate.
+- **Screen**: its resolution in real pixels, and its refresh rate. "Virtual" is a
+  screen that only the compositor has: the graphics card draws it, but no monitor
+  shows it. A browser doesn't hold 60 fps on one, so run it on a real screen.
 - **Scenes**: the limit alone, as "under N" or "N (cap)" where the results say
   so, and "–" for a scene that wasn't run or was skipped.
 
 | Date | Engine version | Platform | Lua VM | Machine | Screen | Sprites | Shapes | Triangles | Text | Lua work | Memory churn | Voices | Shader | Mixed |
 | ---- | -------------- | -------- | ------ | ------- | ------ | ------- | ------ | --------- | ---- | -------- | ------------ | ------ | ------ | ----- |
+| 2026-12-30 | 4.4.0-dev (a217ae2) | android | lua55 | Samsung Galaxy S23 (SM-S911B), Android 17 | 2340x1080, 120 Hz | 49705 | 11524 | 14980 | 2934 | 149179 | 31695 | 94 | 4820 | 4593 |
+| 2026-12-30 | 4.4.0-dev (a217ae2) | linux | lua55 | Laptop, AMD Ryzen AI 9 HX 370, Radeon 890M, Omarchy (Linux 7.3.10, Mesa 26.3.1) | 1920x1080, 120 Hz (virtual) | 71315 | 28521 | 27225 | 4593 | 214039 | 51866 | 128 (cap) | 2638 | 8614 |
+| 2026-12-31 | 4.4.0-dev (a217ae2) | linux | luajit | Laptop, AMD Ryzen AI 9 HX 370, Radeon 890M, Omarchy (Linux 7.3.10, Mesa 26.3.1) | 1920x1080, 120 Hz (virtual) | 58349 | 35001 | 56389 | 4784 | 2216391 | 9390 | 128 (cap) | 2638 | 11624 |
+| 2026-12-31 | 4.4.0-dev (a217ae2) | web, Chrome 159 | lua55 | Laptop, AMD Ryzen AI 9 HX 370, Radeon 890M, Omarchy (Linux 7.3.10, Mesa 26.3.1) | 1920x1080, 120 Hz | 56188 | 22470 | 23334 | 4211 | 168637 | 45383 | 102 | 2524 | 7178 |

@@ -6294,6 +6294,39 @@ Asserting your assumptions, especially in `_init` and at function boundaries,
 collapses that distance: the failure points at the real bug instead of at the
 chain reaction it caused.
 
+### How much fits in a frame
+
+About this much fits in a frame at 60 frames per second, when a game does
+nothing else:
+
+| In one frame | Galaxy S23 | Laptop, in Chrome | Laptop, Linux build | Laptop, `luajit` |
+| --- | ---: | ---: | ---: | ---: |
+| Sprites of 16x16, one `gfx.spr` each | 49,000 | 56,000 | 71,000 | 58,000 |
+| Shapes of 16x16, such as `gfx.rect_fill` | 11,000 | 22,000 | 28,000 | 35,000 |
+| Labels of 16 characters that change | 2,900 | 4,200 | 4,500 | 4,700 |
+| Points, each moved by 20 additions and multiplications and a square root | 140,000 | 160,000 | 210,000 | 2,200,000 |
+| New tables with a string and a small table in them, soon thrown away | 31,000 | 45,000 | 51,000 | 9,300 |
+| Triangles moved in Lua, drawn by one [`gfx.tri_batch`](#3d-with-a-triangle-batch) | 14,000 | 23,000 | 27,000 | 56,000 |
+| **Everything at once: enemies** | **4,500** | **7,100** | **8,600** | **11,000** |
+
+**The last row matters most**, because a real game does everything at once. Each of
+its enemies moves, keeps away from its neighbours, and is drawn with a health bar.
+Some have a label or make a table, and a song and a shader run all the time.
+
+LuaJIT is about ten times as fast at arithmetic, but slower at making tables: a
+`luajit` game gains most when it reuses its tables.
+
+The numbers are a guide, not a promise. They are rounded down, and come from a
+Samsung Galaxy S23 and a laptop with an AMD Ryzen AI 9 HX 370 and its built-in
+graphics at 1920x1080, in December 2026. Your players may have slower machines, so
+leave room.
+
+To measure your own machine, get the engine's source and run `just stress-test`, or
+`just stress-test luajit`.
+[docs/stress-test.md](https://github.com/nekomata-engine/nekomata/blob/main/docs/stress-test.md)
+says how to run it in a browser and on a phone, what each number counts, and has the
+full results.
+
 ### Verbose mode (`NEKOMATA_VERBOSE=1`)
 
 Set `NEKOMATA_VERBOSE=1` in your shell to turn on two extra streams:

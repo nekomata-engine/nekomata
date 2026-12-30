@@ -128,7 +128,7 @@ impl Spaces {
     /// device behind it (tests, `nekomata check`).
     #[cfg(desktop)]
     pub(crate) fn headless() -> SharedSpaces {
-        let mixer = Box::leak(Box::new(AudioEngine::new()));
+        let mixer = Box::leak(AudioEngine::boxed());
         Rc::new(RefCell::new(Self::empty(mixer)))
     }
 

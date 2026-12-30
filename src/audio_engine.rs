@@ -2299,6 +2299,22 @@ impl AudioEngine {
         }
     }
 
+    /// A new engine on the heap, for one that isn't the global [`ENGINE`].
+    /// `Box::new(AudioEngine::new())` would build it on the stack first, and
+    /// it is too big for the 1 MB that Windows gives the main thread.
+    #[cfg(any(desktop, test))]
+    pub(crate) fn boxed() -> Box<Self> {
+        static NEW: AudioEngine = AudioEngine::new();
+        let mut engine = Box::<Self>::new_uninit();
+        // SAFETY: `NEW` is never used but here, so it stays what `new` made:
+        // it owns nothing yet, and a copy of its bytes is another new engine.
+        // The copy fills the whole box.
+        unsafe {
+            std::ptr::copy_nonoverlapping(&raw const NEW, engine.as_mut_ptr(), 1);
+            engine.assume_init()
+        }
+    }
+
     /// Allocates the voices' part renderers and the sends, once;
     /// later calls do nothing.
     ///
@@ -2333,7 +2349,7 @@ impl AudioEngine {
     /// `sends` the engine has none, so it renders the dry mix alone.
     #[cfg(desktop)]
     pub(crate) fn offline(sends: Option<crate::sends::Sends>) -> Box<Self> {
-        let mut e = Box::new(AudioEngine::new());
+        let mut e = AudioEngine::boxed();
         *e.parts.get_mut() = Some(
             (0..MAX_VOICES * MAX_PARTS)
                 .map(|_| PartRenderer::new())
@@ -2990,7 +3006,7 @@ impl AudioEngine {
     /// Test-only: an engine of its own, its voices given their part
     /// renderers.
     pub(crate) fn new_for_test() -> Box<Self> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         e
     }
@@ -3044,7 +3060,7 @@ impl AudioEngine {
     /// Test-only: the first `frames` frames of `patch` played alone, held
     /// throughout, on an engine of its own: the left channel.
     pub(crate) fn render_alone_for_test(patch: Instrument, frames: usize) -> Vec<f32> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         e.post(Event::NoteOn(patch));
         e.render_for_test(frames).into_iter().step_by(2).collect()
@@ -3069,7 +3085,7 @@ impl AudioEngine {
         held: usize,
         frames: usize,
     ) -> Vec<f32> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         for &(name, id) in samples {
             e.set_sample(name, Some(id));
@@ -3292,7 +3308,7 @@ mod tests {
 
     // Build a fresh engine (not the global) so tests don't share state.
     fn fresh() -> Box<AudioEngine> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         // SAFETY: nothing renders this engine yet.
         unsafe { e.install_part_renderers() };
         e

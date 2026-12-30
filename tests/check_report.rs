@@ -136,6 +136,21 @@ fn a_check_reports_to_its_file_and_prints_as_it_does_without_one() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+/// Windows gives the main thread 1 MB of stack, and the tests seldom run
+/// there: a check has to fit in it here too.
+#[cfg(unix)]
+#[test]
+fn a_check_fits_in_the_stack_windows_gives_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("main.lua"), "function _update() end").unwrap();
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -s 1024 && exec \"$0\" check \"$1\"", NEKOMATA])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 /// Every check empties the same save first, so two that overlapped would
 /// each read what the other did to it.
 #[test]

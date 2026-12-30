@@ -55,9 +55,9 @@ export function askForReleases(games, github) {
       }
       const waiting = asked.filter(({ state, user, labels }) => state === "open" && user.login === BOT && !labels.some((label) => label.name === "accept-game"));
       const named = engineIn(release.body);
-      const number = github.open(`Game: ${item.title} ${tag}`, issueText(repo, tag, named, named ?? waiting[0]?.form.engine ?? item.engine));
+      const number = github.openIssue(`Game: ${item.title} ${tag}`, issueText(repo, tag, named, named ?? waiting[0]?.form.engine ?? item.engine));
       console.log(`${slug}: #${number} asks for ${tag}`);
-      for (const old of waiting) github.close(old.number, `The game has a newer release, ${tag}: see #${number}.`);
+      for (const old of waiting) github.closeIssue(old.number, `The game has a newer release, ${tag}: see #${number}.`);
       github.check(number);
     } catch (e) {
       failed.push(`${slug}: ${e.message}`);

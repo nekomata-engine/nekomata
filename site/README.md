@@ -106,9 +106,11 @@ made there by hand.
 The workflow needs the labels `community-game` and `accept-game`, and "Allow
 GitHub Actions to create and approve pull requests" in the organization's
 Actions settings, then in the repository's: the repository's box stays greyed
-out until the organization's is ticked. `submission.mjs` is what it and `just add-game` run, and
-`lib/submission.mjs` reads the form: a field renamed in the form has to be
-renamed there too. `nekomata share` (`src/share.rs`) and other links fill the form
+out until the organization's is ticked. `submission.mjs` is what it and `just add-game` run.
+`lib/acceptance.mjs` has the rules: which commit is accepted, and which version
+merges by itself. `test/acceptance.test.mjs` tries each of them with a stand-in
+for GitHub. `lib/submission.mjs` reads the form: a field renamed in the form has
+to be renamed there too. `nekomata share` (`src/share.rs`) and other links fill the form
 in by its fields' ids.
 
 ### The GitHub App

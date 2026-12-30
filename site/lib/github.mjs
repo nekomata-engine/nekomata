@@ -2,21 +2,26 @@
 // the workflows that handle community games.
 
 import { execFileSync } from "node:child_process";
-import { REPO } from "./engine.mjs";
+import { REPO, isRelease } from "./engine.mjs";
 
 const API = `repos/${new URL(REPO).pathname.slice(1)}`;
-export const OWNER = API.split("/")[1];
+const OWNER = API.split("/")[1];
 
 /** Who the workflows' own token acts as. */
 export const BOT = "github-actions[bot]";
 
+// The GitHub App's token, when there is one. A pull request it opens runs its
+// checks right away, and one it merges publishes the site: GitHub starts no
+// workflow for what a workflow's own token does.
+const APP_TOKEN = process.env.APP_TOKEN || undefined;
+
 /** Runs `gh`. `token` signs in as someone else than the environment does. */
-export const gh = (args, { input, token } = {}) =>
+const gh = (args, { input, token } = {}) =>
   execFileSync("gh", args, { encoding: "utf8", input, stdio: "pipe", maxBuffer: 1 << 26, env: { ...process.env, ...(token && { GH_TOKEN: token }) } });
 
 /** Calls GitHub's API. `body` goes in as JSON, so nothing in it is read as an
     option or by a shell. */
-export function api(method, path, body, token) {
+function api(method, path, body, token) {
   const out = gh(["api", "-X", method, `${API}/${path}`, ...(body ? ["--input", "-"] : [])], { input: body && JSON.stringify(body), token });
   return out ? JSON.parse(out) : undefined;
 }
@@ -30,22 +35,38 @@ function* all(path) {
   }
 }
 
-export const comment = (issue, body) => api("POST", `issues/${issue}/comments`, { body });
+/** What the site's commands do on GitHub. The tests of lib/acceptance.mjs and
+    lib/releases.mjs stand in for it. */
+export const github = {
+  issue: (number) => api("GET", `issues/${number}`),
+  /** Every issue that asks for a community game, closed ones too. */
+  issues: () => [...all("issues?labels=community-game&state=all")],
+  openIssue: (title, body) => api("POST", "issues", { title, body, labels: ["community-game"] }).number,
+  closeIssue(issue, why) {
+    github.comment(issue, why);
+    api("PATCH", `issues/${issue}`, { state: "closed", state_reason: "not_planned" });
+  },
 
-/** The check's comment on an issue. Only the workflow's own account counts:
-    anyone can write one that looks the same. */
-export function checkComment(issue) {
-  for (const c of all(`issues/${issue}/comments`)) {
-    if (c.user.login === BOT && c.body.startsWith("<!-- community-game ")) return c;
-  }
-}
+  comment: (issue, body) => api("POST", `issues/${issue}/comments`, { body }),
+  updateComment: (id, body) => api("PATCH", `issues/comments/${id}`, { body }),
+  /** An issue's comments, oldest first. */
+  comments: (issue) => all(`issues/${issue}/comments`),
+  removeLabel: (issue, label) => api("DELETE", `issues/${issue}/labels/${label}`),
 
-/** Whether someone can merge here. Adding a label takes less. */
-export const canMerge = (login) => ["admin", "write"].includes(api("GET", `collaborators/${encodeURIComponent(login)}/permission`).permission);
+  /** The open pull request of a branch, if it has one. */
+  pullOf: (branch) => api("GET", `pulls?state=open&head=${OWNER}:${branch}`)[0],
+  openPull: (branch, title, body) => api("POST", "pulls", { title, body, head: branch, base: "main" }, APP_TOKEN),
+  updatePull: (number, title, body) => api("PATCH", `pulls/${number}`, { title, body }, APP_TOKEN),
+  /** Has GitHub merge a pull request once its checks pass, if it's still at
+      `commit`. */
+  mergeWhenChecked: (number, commit) => gh(["pr", "merge", String(number), "--repo", REPO, "--auto", "--merge", "--match-head-commit", commit], { token: APP_TOKEN }),
+  isAppSetUp: () => APP_TOKEN !== undefined,
+  /** Whether someone can merge here. Adding a label takes less. */
+  canMerge: (login) => ["admin", "write"].includes(api("GET", `collaborators/${encodeURIComponent(login)}/permission`).permission),
 
-/** What `askForReleases` needs from GitHub, except the check itself. `repo` is
-    another repository, as "owner/name". */
-export const releasesHub = {
+  /** Whether a Nekomata version is a published release. */
+  isRelease,
+  /** The latest release of another repository, as "owner/name". */
   latestRelease(repo) {
     try {
       return JSON.parse(gh(["api", `repos/${repo}/releases/latest`]));
@@ -54,6 +75,7 @@ export const releasesHub = {
       throw e;
     }
   },
+  /** How `head` stands to `base` in another repository: "ahead", "behind"... */
   compare(repo, base, head) {
     try {
       return JSON.parse(gh(["api", `repos/${repo}/compare/${base}...${encodeURIComponent(head)}?per_page=1`])).status;
@@ -61,12 +83,5 @@ export const releasesHub = {
       if (/HTTP 404/.test(e.stderr)) return "diverged"; // the listed commit is gone from its history
       throw e;
     }
-  },
-  isChecked: (issue) => checkComment(issue) !== undefined,
-  issues: () => [...all("issues?labels=community-game&state=all")],
-  open: (title, body) => api("POST", "issues", { title, body, labels: ["community-game"] }).number,
-  close(issue, why) {
-    comment(issue, why);
-    api("PATCH", `issues/${issue}`, { state: "closed", state_reason: "not_planned" });
   },
 };

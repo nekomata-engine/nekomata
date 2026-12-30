@@ -1,58 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { after, beforeEach, test } from "node:test";
-import { FIELDS, applySubmission, approvedCommit, readSubmission, report } from "../lib/submission.mjs";
+import { readFileSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { FIELDS, applySubmission, readSubmission } from "../lib/submission.mjs";
+import { commit, git, hop, issue, scratch, site } from "./submissions.mjs";
 
-// A checkout of this repository, and an author's repository that stands in
-// for https://example.com/hop, both in a temporary folder.
-const scratch = mkdtempSync(join(tmpdir(), "submission-"));
-after(() => rmSync(scratch, { recursive: true, force: true }));
-const site = join(scratch, "site");
-const hop = join(scratch, "hop");
-Object.assign(process.env, {
-  GIT_ALLOW_PROTOCOL: "file",
-  GIT_CONFIG_COUNT: "2",
-  GIT_CONFIG_KEY_0: `url.${scratch}/.insteadOf`,
-  GIT_CONFIG_VALUE_0: "https://example.com/",
-  GIT_CONFIG_KEY_1: `url.${scratch}/.insteadOf`,
-  GIT_CONFIG_VALUE_1: "https://github.com/ada/",
-});
-const git = (repo, ...args) => execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
-
-function commit(repo, files) {
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(repo, name)), { recursive: true });
-    writeFileSync(join(repo, name), text);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "--allow-empty", "-m", "x");
-  return git(repo, "rev-parse", "HEAD");
-}
-beforeEach(() => {
-  for (const repo of [site, hop]) {
-    rmSync(repo, { recursive: true, force: true });
-    mkdirSync(repo);
-    git(repo, "init", "-q", "-b", "main");
-  }
-  commit(site, { "README.md": "" });
-  commit(hop, { "main.lua": "-- hop" });
-  git(hop, "tag", "v1");
-});
-
-const FORM = {
-  Title: "Hop!",
-  Repository: "https://example.com/hop",
-  "Commit or tag to publish": "v1",
-  "Nekomata version it runs on": "4.0.0",
-  "What it is, in a sentence": "A frog hops.",
-  "Name to credit": "Ada",
-  License: "All rights reserved",
-};
-/** An issue's text as GitHub writes it from the form. */
-const issue = (more = {}) => Object.entries({ ...FORM, ...more }).map(([label, value]) => `### ${label}\n\n${value || "_No response_"}`).join("\n\n");
 const read = (more, options) => readSubmission(issue(more), { root: site, isRelease: (v) => v === "4.0.0", ...options });
 /** What the checkout has for a game: its item.json and its commit. */
 const listed = (slug) => ({
@@ -193,38 +146,6 @@ test("a version can't be listed twice, and a game can't take another's name", ()
   assert.match(problems(), /already has this version/);
   execFileSync("cp", ["-r", hop, join(scratch, "other")]);
   assert.match(problems({ Repository: "https://example.com/other" }), /another game called Hop!/);
-});
-
-test("accepting takes the commit that was checked, not where its tag went since", () => {
-  const first = git(hop, "rev-parse", "v1");
-  const comment = report(read(), issue());
-  commit(hop, { "main.lua": "-- something else" });
-  git(hop, "tag", "-f", "v1");
-  const { commit: approved } = approvedCommit(comment, issue());
-  assert.equal(approved, first);
-  assert.equal(read({}, { commit: approved }).game.commit, first);
-});
-
-test("an issue can't be accepted without a passing check of its current text", () => {
-  assert.match(approvedCommit(undefined, issue()).problem, /hasn't been checked/);
-  const passed = report(read(), issue());
-  assert.match(approvedCommit(passed, issue({ Title: "Other" })).problem, /changed since/);
-  const missing = { Folder: "src" };
-  assert.match(approvedCommit(report(read(missing), issue(missing)), issue(missing)).problem, /has problems/);
-});
-
-test("what an author types can't pass for a check or mention anyone in its comment", () => {
-  const forged = { Folder: `x\n${report(read(), issue()).split("\n")[0]} @someone` };
-  const comment = report(read(forged), issue(forged));
-  assert.match(approvedCommit(comment, issue(forged)).problem, /has problems/);
-  assert.doesNotMatch(comment, /[^\u200b]@someone|@someone/);
-});
-
-test("a passing check links to the source, and to the changes of a new version", () => {
-  const game = { slug: "hop", repo: "https://github.com/ada/hop.git", commit: "b".repeat(40), item: { title: "Hop" } };
-  assert.match(report({ problems: [], game }, ""), new RegExp(`https://github\\.com/ada/hop/tree/${"b".repeat(40)}`));
-  const update = { ...game, before: { commit: "a".repeat(40) } };
-  assert.match(report({ problems: [], game: update }, ""), new RegExp(`https://github\\.com/ada/hop/compare/${"a".repeat(40)}\\.\\.\\.${"b".repeat(40)}`));
 });
 
 test("the form has every field that is read from it", () => {

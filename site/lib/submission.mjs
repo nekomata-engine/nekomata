@@ -5,12 +5,11 @@
 // so this doesn't even bundle it.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canPin, loadCommunity } from "./community.mjs";
-import { ROOT, isRelease as isPublished, submoduleCommit, submodules } from "./engine.mjs";
+import { ROOT, submoduleCommit, submodules } from "./engine.mjs";
 
 /** The labels of the form's fields, by what they fill in. */
 export const FIELDS = {
@@ -116,9 +115,10 @@ function problemsIn(dir, slug, repo) {
 /**
  * Reads the text of a submission's issue. Returns every problem with it, and
  * without any, the game to add to the checkout at `root`. `commit` takes the
- * place of the form's commit or tag.
+ * place of the form's commit or tag, and `isRelease` says whether Nekomata has
+ * a release with a version.
  */
-export function readSubmission(text, { root = ROOT, commit, isRelease = isPublished } = {}) {
+export function readSubmission(text, { root = ROOT, commit, isRelease }) {
   const form = parseForm(text);
   // "WASD: Move" on each line.
   const keyboard = form.controls.split("\n").filter((line) => line.trim()).map((line) => line.split(/:(?=\s)(.*)/, 2).map((part) => part.trim()));
@@ -188,54 +188,4 @@ export function applySubmission({ slug, repo, commit, item, before }, root = ROO
   git(root, "config", "-f", ".gitmodules", `submodule.${source}.url`, repo);
   git(root, "update-index", "--add", "--cacheinfo", `160000,${commit},${source}`);
   git(root, "add", "--", ".gitmodules", file);
-}
-
-const fingerprint = (text) => createHash("sha256").update(text.replaceAll("\r\n", "\n")).digest("hex");
-// The first line of a check's comment. Accepting reads it back.
-const MARK = /^<!-- community-game (\{.*\}) -->$/;
-
-/** Where to read a game's source at its commit, and what changed in it. */
-export function sourceLinks({ repo, commit, before }) {
-  const base = repo.replace(/\.git$/, "");
-  const [tree, compare] = { "github.com": ["tree", "compare"], "gitlab.com": ["-/tree", "-/compare"], "codeberg.org": ["src/commit", "compare"] }[new URL(base).host] ?? [];
-  if (!tree) return [`${base} at ${commit}`];
-  const links = [`[Source at ${commit.slice(0, 10)}](${base}/${tree}/${commit})`];
-  if (before && before.commit !== commit) links.push(`[Changes since the listed version](${base}/${compare}/${before.commit}...${commit})`);
-  return links;
-}
-
-/** Problems as a list for a comment. They quote what the author typed, so
-    without its markup, and mentioning nobody. */
-export const problemList = (problems) =>
-  problems.map((p) => `- ${p.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("@", "@\u200b").replace(/[`*_[\]]/g, "\\$&")}`).join("\n");
-
-/** The comment that tells an issue's author and the maintainer what the check
-    of `text` found. */
-export function report({ problems, game }, text) {
-  const mark = `<!-- community-game ${JSON.stringify({ commit: game?.commit ?? null, text: fingerprint(text) })} -->`;
-  if (!game) {
-    return `${mark}\nThis game can't be added yet:\n\n${problemList(problems)}\n\nEdit the issue to fix it, and it will be checked again.\n`;
-  }
-  return `${mark}
-This game can be added. It now waits for a person to read its code and play it.
-
-${sourceLinks(game).map((l) => `- ${l}`).join("\n")}
-
-\`site/community/games/${game.slug}/item.json\` would be:
-
-\`\`\`json
-${JSON.stringify(game.item, null, 2)}
-\`\`\`
-`;
-}
-
-/** The commit a check's comment approved for an issue that still says `text`,
-    or why there is none. */
-export function approvedCommit(comment, text) {
-  const mark = comment?.split(/\r?\n/)[0].match(MARK)?.[1];
-  if (!mark) return { problem: "it hasn't been checked yet" };
-  const checked = JSON.parse(mark);
-  if (checked.text !== fingerprint(text)) return { problem: "it changed since it was checked" };
-  if (!checked.commit) return { problem: "its check has problems" };
-  return { commit: checked.commit };
 }

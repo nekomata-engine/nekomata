@@ -781,8 +781,9 @@ synth.NOTCH = 3
 ---a sample part); the voice rides the pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
----keep the id for held notes, sirens, charge-ups. Up to 32 voices play at once
----(shared across both buses); a 33rd steals the quietest. A voice plays one
+---keep the id for held notes, sirens, charge-ups. Up to 128 voices play at
+---once (shared across both buses); one more steals the quietest. A device that
+---can't mix them all plays fewer, never under 16. A voice plays one
 ---instrument: up to two parts listed under `parts`, each placed by
 ---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
 ---cancels a part still waiting out its delay.

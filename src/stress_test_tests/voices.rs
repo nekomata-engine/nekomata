@@ -42,6 +42,22 @@ fn the_voices_scene_holds_a_voice_per_unit_and_silences_them_when_it_ends() {
     assert_eq!(engine().sounding_for_test(), 0);
 }
 
+/// The engine drops voices on a device that can't mix them all. The frame
+/// time says nothing about it, since the sound has a thread of its own.
+#[test]
+fn a_load_the_engine_drops_voices_of_is_past_the_limit() {
+    let mut test = StressTest::start(&["Voices"]);
+    test.run_to_end(
+        |_| ON_TIME,
+        |_| {
+            engine().render_for_test(1);
+            engine().drop_voices_past(20);
+            engine().render_for_test(SAMPLE_RATE as usize / 60);
+        },
+    );
+    assert_just_below(limit_of("Voices", "voices", &test.results()), 20);
+}
+
 #[test]
 fn the_voices_scene_keeps_its_voices_sounding_for_longer_than_a_step() {
     let mut test = StressTest::start(&["Voices"]);

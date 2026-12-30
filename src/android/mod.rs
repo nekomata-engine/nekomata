@@ -2,7 +2,8 @@
 //! a NativeActivity; `entry` holds its C `main` and the Android-only
 //! FFI (asset manager, data path, logcat), with the crash report and
 //! immersive mode beside it. `perf_hint` asks the system for a core
-//! fast enough for the audio thread.
+//! fast enough for the audio thread, and `fast_cores` keeps it off the slow
+//! ones.
 //!
 //! The desktop build compiles this module too, for [`apk_layout`]: the
 //! APK and template paths that `nekomata export --target android` writes
@@ -17,6 +18,10 @@ pub mod background;
 mod crash_report;
 #[cfg(android)]
 mod entry;
+// Which cores are slow is read from text, so the host's `cargo test` runs
+// its tests too.
+#[cfg(any(android, test))]
+pub mod fast_cores;
 #[cfg(android)]
 mod immersive;
 // Its session bookkeeping is plain Rust over a stand-in for the NDK

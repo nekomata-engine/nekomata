@@ -2276,10 +2276,15 @@ of which bus it plays on):
 - `synth.space(name)` switches the reverb and the delay to another
   [space](#spaces); `synth.space()` goes back to the default.
 
-Up to 32 voices play at once across both buses; a 33rd note-on steals the
-quietest, always a whole instrument. 16 voices of any instruments play without
-dropouts on every target, phones included; keep the voices past 16 for light
-sounds, such as samples and short hits. The synth is paused and resumed alongside music by the pause menu, and
+Up to 128 voices play at once across both buses; one more note-on steals the
+quietest, always a whole instrument. A device that can't mix them all in time
+plays fewer: when the mixer is about to fall behind, the quietest voices fade
+out, and new notes take the place of the quietest until it has time to spare
+again. It never goes under 16 voices, which every target plays whatever their
+instruments. So count on 16, and keep the voices past them for sounds that a
+slow phone can do without. Light voices, of one part without reverb or delay,
+cost a fraction of heavy ones. `synth.is_playing(id)` tells whether a voice is
+still there. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
 
 #### Instruments

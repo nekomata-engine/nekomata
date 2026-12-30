@@ -322,6 +322,17 @@ bench-plaits:
 bench-voices:
     cargo test --release --lib bench_voice_budget -- --ignored --nocapture --test-threads=1
 
+[arg("where", pattern="desktop|web|android")]
+[doc("""
+Count how many voices stay within the voice budget's limits on time, past the
+voice limit: light ones (one part, no sends) and the heaviest (two parts,
+filters, modulators, both sends). `where` is `desktop`, `web` (wasm, run under
+node) or `android` (the one device adb sees, then its slowest cores alone).
+Passes or fails nothing. No window. Release build.
+""")]
+bench-headroom where="desktop":
+    {{ if where == "desktop" { "cargo run --release --features voice-headroom --bin nekomata-synth-bench -- --headroom" } else { "scripts/bench_" + where + ".sh --headroom" } }}
+
 # The Plaits benchmark and the voice budget check in the web build: wasm, release, run under node. No browser, no window. Needs emsdk (DEVELOPING.md "Measuring the synth on web and Android").
 bench-web:
     scripts/bench_web.sh

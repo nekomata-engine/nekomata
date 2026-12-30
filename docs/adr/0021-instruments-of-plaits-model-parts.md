@@ -170,8 +170,10 @@ Each part needs about 27 KB of state and work buffer.
   scheduler moves it to a core that keeps up (#432). The calls are looked
   up at runtime: below API 33 the game plays as before.
 - **Considered and rejected.** A smaller `MAX_VOICES` on Android: a game
-  that plays clean on desktop would steal voices on a phone. Pinning the
+  that plays clean on desktop would steal voices on a phone (ADR 0046 later
+  chose that over crackling, for the voices past the budget). Pinning the
   audio thread to the fast cores with `sched_setaffinity`: it fights the
-  scheduler and some vendors' cpusets refuse it. A larger AAudio buffer
+  scheduler and some vendors' cpusets refuse it (ADR 0046 later chose
+  that too). A larger AAudio buffer
   helps a late burst, not a mix that needs more than real time, and adds
   latency to every game.

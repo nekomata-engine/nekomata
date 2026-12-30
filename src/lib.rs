@@ -631,7 +631,10 @@ pub fn main() -> ExitCode {
 ///   budget and never fails the run;
 /// - `--voices-only`: skip the Plaits benchmark;
 /// - `--model NAME`: the voice budget runs only the busiest scenario of
-///   the model `NAME` (`synth.NAME`), for profiling one model (#379).
+///   the model `NAME` (`synth.NAME`), for profiling one model (#379);
+/// - `--headroom`: only measure how many voices stay within the budget the
+///   other arguments pick, past the voice limit, and never fail the run.
+///   Needs the `voice-headroom` feature.
 #[cfg(feature = "synth-bench")]
 pub fn synth_bench() -> std::process::ExitCode {
     use audio_engine::voice_budget;
@@ -643,6 +646,14 @@ pub fn synth_bench() -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.headroom {
+        if !cfg!(feature = "voice-headroom") {
+            eprintln!("--headroom needs a build with --features voice-headroom");
+            return ExitCode::from(2);
+        }
+        voice_budget::headroom::report(args.frames, args.gate, args.only);
+        return ExitCode::SUCCESS;
+    }
     if args.plaits_bench {
         plaits::bench::report();
         println!();
@@ -660,6 +671,7 @@ struct SynthBenchArgs {
     frames: usize,
     gate: audio_engine::voice_budget::Gate,
     plaits_bench: bool,
+    headroom: bool,
     only: Option<plaits::Model>,
 }
 
@@ -671,11 +683,12 @@ fn parse_synth_bench_args(
 ) -> std::result::Result<SynthBenchArgs, String> {
     use audio_engine::voice_budget::{self, Gate};
     const USAGE: &str = "usage: nekomata-synth-bench [--frames N] [--slow-core | --report-only] \
-                         [--voices-only] [--model NAME]";
+                         [--voices-only] [--headroom] [--model NAME]";
     let mut parsed = SynthBenchArgs {
         frames: voice_budget::BUFFER_FRAMES,
         gate: Gate::Budget,
         plaits_bench: true,
+        headroom: false,
         only: None,
     };
     let set_gate = |gate: &mut Gate, to: Gate| {
@@ -696,6 +709,7 @@ fn parse_synth_bench_args(
             "--slow-core" => set_gate(&mut parsed.gate, Gate::SlowCore)?,
             "--report-only" => set_gate(&mut parsed.gate, Gate::ReportSlowCore)?,
             "--voices-only" => parsed.plaits_bench = false,
+            "--headroom" => parsed.headroom = true,
             "--model" => match args
                 .next()
                 .and_then(|n| plaits::Model::ALL.iter().find(|m| m.lua_name() == n))
@@ -872,6 +886,16 @@ mod tests {
         assert!(
             synth_bench_args(&["--report-only", "--frames", "192"])
                 .is_ok_and(|a| a.gate == Gate::ReportSlowCore && a.frames == 192)
+        );
+    }
+
+    #[test]
+    fn synth_bench_measures_the_headroom_only_when_asked() {
+        use audio_engine::voice_budget::Gate;
+        assert!(synth_bench_args(&[]).is_ok_and(|a| !a.headroom));
+        assert!(
+            synth_bench_args(&["--headroom", "--slow-core"])
+                .is_ok_and(|a| a.headroom && a.gate == Gate::SlowCore)
         );
     }
 

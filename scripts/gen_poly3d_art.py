@@ -3,7 +3,7 @@
 
 Requires Pillow (`pip install pillow`). Reads the track's points from
 site/community/libraries/poly3d/scenes/track.lua, so the road is drawn where
-the game drives, and the two-tailed cat from assets/icon.png. Writes, in the same library's folder:
+the game drives. The cats come from cat_design.py. Writes, in the same library's folder:
 
 - palette.png         Pico-8's 16 colors, then 16 more for the race and 16 for the room
 - sprites.png         32x32 cells, 8 in a row: 4 karts seen from 9 sides each
@@ -14,7 +14,8 @@ the game drives, and the two-tailed cat from assets/icon.png. Writes, in the sam
 - images/hills.png    the horizon, which repeats sideways
 - images/palm.png
 - images/wall.png, wall_moss.png, wall_cat.png, slabs.png, pillar.png,
-  gate.png, cat.png   the room, 8 pixels per unit
+  gate.png            the room, 8 pixels per unit
+- models/cat.lua      the golden statue, a mesh
 
 Run from anywhere. Running it again changes nothing.
 """
@@ -25,6 +26,8 @@ import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+
+import cat_design
 
 ROOT = Path(__file__).resolve().parent.parent
 LIBRARY = ROOT / "site/community/libraries/poly3d"
@@ -341,9 +344,12 @@ def block():
     draw.line((1, 1, 30, 1), fill=rgba("stone_light"))
     draw.rectangle((5, 5, 26, 26), outline=rgba("gold_dark"))
     draw.rectangle((7, 7, 24, 24), outline=rgba("stone_dark"))
-    cell.paste(rgba("gold"), (8, 8), icon_cat(1))
-    for x in (10, 12):
-        draw.point((x, 12), fill=rgba("gap"))
+    inlay = cat_design.Coat("gap", "gold", "gold_dark", "gold_light", "gold_dark", "blue", "white")
+    rows = cat_design.BRIGHT_SPRITE
+    for y, row in enumerate(rows):
+        for x, letter in enumerate(row):
+            if letter != ".":
+                draw.point((8 + x, 8 + y), fill=rgba(getattr(inlay, cat_design.SPRITE_LETTERS[letter])))
     return cell
 
 
@@ -388,26 +394,6 @@ def speckle(draw, box, color, count):
     for _ in range(count if box[3] >= box[1] else 0):
         x, y = random.randint(box[0], box[2]), random.randint(box[1], box[3])
         draw.point((x, y), fill=rgba(color))
-
-
-def icon_cat(scale):
-    """The engine's own cat, from its icon: a mask of its body, `scale` times as large, with smooth slopes."""
-    icon = Image.open(ROOT / "assets/icon.png").convert("RGBA")
-    body = {(x, y) for x in range(16) for y in range(16) if icon.getpixel((x, y)) not in ((0, 0, 0, 0), rgba("navy"))}
-    body |= {(2, 4), (4, 4)}  # the eyes
-    body |= {(4, y) for y in range(12, 15)}  # between the legs
-    mask = Image.new("1", (16 * scale, 16 * scale))
-    for x in range(16):
-        for y in range(16):
-            up, down, left, right = ((x + dx, y + dy) in body for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)))
-            for i in range(scale):
-                for j in range(scale):
-                    # Where two sides meet, their corner takes after them.
-                    across, along = (left if i == 0 else right), (up if j == 0 else down)
-                    is_corner = i in (0, scale - 1) and j in (0, scale - 1)
-                    bends = is_corner and across == along and left != right and up != down
-                    mask.putpixel((x * scale + i, y * scale + j), across if bends else (x, y) in body)
-    return mask
 
 
 def stone(image, box, face="stone", light="stone_light", dark="stone_dark"):
@@ -465,13 +451,25 @@ def wall_cat():
     draw.rectangle((13, 10, 50, 51), fill=rgba("gap"))
     draw.rectangle((14, 11, 49, 50), fill=rgba("stone_dark"), outline=rgba("stone_light"))
     draw.line((15, 49, 48, 49), fill=rgba("stone"))
-    cat = icon_cat(2)
-    for shift, color in ((1, "gap"), (0, "stone_light")):
-        image.paste(rgba(color), (16 + shift, 15 + shift), cat)
-    for x in (20, 24):
-        draw.rectangle((x, 23, x + 1, 24), fill=rgba("gap"))
-    draw.point((22, 26), fill=rgba("gap"))
-    draw.line((24, 39, 24, 44), fill=rgba("stone"))
+    # The cat in stone: only the shapes that still read from across the room.
+    def carve(points, color, shift=0):
+        draw.polygon([(15.9 + x * 1.95 + shift, 16.4 + y * 1.95 + shift) for x, y, *_ in points], fill=rgba(color))
+
+    tails = [cat_design.ribbon(tail, cat_design.TAIL_WIDTHS) for tail in cat_design.TAILS]
+    flames = [cat_design.flame(*cat_design.flame_place(tail)) for tail in cat_design.TAILS]
+    for shape, color in [(tail, "stone_light") for tail in tails] + [(flame, "slab_light") for flame in flames] + [
+        (cat_design.BODY, "stone_light"), (cat_design.HEAD, "stone_light")
+    ]:
+        carve(shape, "gap", 1)
+        carve(shape, color)
+    for ear in cat_design.EARS:
+        carve(ear, "stone_dark")
+    for x in (26, 34):
+        draw.rectangle((x, 27, x + 3, 30), fill=rgba("gap"))
+        draw.point((x + 1, 28), fill=rgba("slab_light"))
+    draw.line((31, 32, 32, 32), fill=rgba("gap"))
+    draw.line((30, 34, 33, 34), fill=rgba("gap"))
+    draw.line((31, 41, 31, 46), fill=rgba("stone_dark"))
     return image
 
 
@@ -517,33 +515,49 @@ def gate():
     return image
 
 
-def cat():
-    """The golden statue of the engine's cat."""
-    image = Image.new("RGBA", (50, 50), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    mask = icon_cat(3)
-    image.paste(rgba("gold_dark"), (1, 1), mask)
-    # Lit from the left: what has gold on its right stays gold.
-    lit = Image.new("1", mask.size)
-    for x in range(mask.width - 1):
-        for y in range(mask.height - 1):
-            lit.putpixel((x, y), mask.getpixel((x, y)) and mask.getpixel((x + 1, y)) and mask.getpixel((x, y + 1)))
-    image.paste(rgba("gold"), (1, 1), lit)
-    for x in (4, 16):  # the ears
-        draw.polygon(((x, 9), (x + 2, 9), (x + (0 if x == 4 else 2), 5)), fill=rgba("red"))
-    for x in (7, 13):  # half-closed eyes
-        draw.rectangle((x, 13, x + 2, 15), fill=rgba("black"))
-        draw.line((x, 13, x + 2, 13), fill=rgba("gold_dark"))
-    draw.rectangle((10, 17, 12, 18), fill=rgba("red"))
-    draw.line((5, 11, 5, 21), fill=rgba("gold_light"))
-    draw.line((8, 26, 8, 33), fill=rgba("gold_light"))
-    draw.line((13, 37, 13, 45), fill=rgba("gold_dark"))
-    return outlined(image)
+def statue():
+    """The golden cat as a mesh for Poly3D.draw, 16 units high, with its feet at y = 0."""
+    gold = cat_design.Coat("night", "gold", "gold_dark", "gold_light", "gold_dark", "blue", "white")
+    slots = {name: i + 1 for i, name in enumerate(COLORS)}
+    points, faces = {}, []
+    for *corners, color in cat_design.mesh(gold):
+        # There y goes down and z towards the viewer. Here it's up and away.
+        corners = [(round(x - 8, 2) + 0, round(15.8 - y, 2) + 0, round(-z, 2) + 0) for x, y, z in corners]
+        if len(set(corners)) < 3:
+            continue
+        if color == "gold":
+            a, b, c = corners
+            normal = cat_design.unit(cat_design.cross(cat_design.sub(b, a), cat_design.sub(c, a)))
+            light = cat_design.dot(normal, cat_design.unit((-0.5, 0.7, -0.5)))
+            color = "gold_light" if light > 0.93 else "gold" if light > 0.25 else "orange" if light > -0.25 else "gold_dark"
+        numbers = [points.setdefault(corner, len(points) + 1) for corner in corners]
+        faces.append("{ %d, %d, %d, color = %d }" % (*numbers, slots[color]))
+
+    def rows(items, count):
+        return "\n".join("    " + ", ".join(items[i:i + count]) + "," for i in range(0, len(items), count))
+
+    path = LIBRARY / "models/cat.lua"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"""\
+-- The golden cat, {len(faces)} triangles. Made by scripts/gen_poly3d_art.py from the
+-- engine's own cat, so change it there. The colors are places in palette.png.
+---@type Poly3D.Mesh
+return {{
+  points = {{
+{rows(["{ %g, %g, %g }" % point for point in points], 5)}
+  }},
+  faces = {{
+{rows(faces, 3)}
+  }},
+}}
+""")
+    print("models/cat.lua", path.stat().st_size, "bytes")
 
 
 def room():
-    for make in (wall, wall_moss, wall_cat, slabs, pillar, gate, cat):
+    for make in (wall, wall_moss, wall_cat, slabs, pillar, gate):
         save(make(), f"images/{make.__name__}.png")
+    statue()
 
 
 # --------------------------------------------------------------------- pictures

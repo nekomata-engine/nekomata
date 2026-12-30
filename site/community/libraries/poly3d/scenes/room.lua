@@ -6,6 +6,7 @@
 
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
+local STATUE = require("models.cat") -- a mesh in a file of its own
 
 local Room = {}
 
@@ -135,7 +136,7 @@ local CRYSTAL = {
 for _, pillar in ipairs(THINGS.o) do pillar.y, pillar.light = CELL / 2, light_at(pillar.x, pillar.z) end
 for i, crate in ipairs(THINGS.x) do crate.y, crate.yaw, crate.light = 1.5, i * 0.05, light_at(crate.x, crate.z) end
 local CAT = THINGS.C[1]
-local ALTAR_PLACE, STATUE_PLACE = { x = CAT.x, y = 1, z = CAT.z }, { x = CAT.x, y = 2, z = CAT.z }
+local ALTAR_PLACE, STATUE_PLACE = { x = CAT.x, y = 1, z = CAT.z }, { x = CAT.x, y = 2, z = CAT.z, scale = 0.27 }
 
 ------------------------------------------------------------------------ game
 
@@ -238,7 +239,7 @@ local function draw_scene()
   for _, pillar in ipairs(THINGS.o) do Poly3D.draw(PILLAR, pillar, pillar.light) end
   for _, crate in ipairs(THINGS.x) do Poly3D.draw(CRATE_BOX, crate, crate.light) end
   Poly3D.draw(ALTAR, ALTAR_PLACE)
-  Poly3D.billboard("cat", STATUE_PLACE, 4.2)
+  Poly3D.draw(STATUE, STATUE_PLACE)
   Poly3D.draw(GATE, State.gate)
   for i, fire in ipairs(THINGS.f) do
     Poly3D.billboard(FIRE + math.floor(neko.elapsed * 9 + i) % 3, fire, 4)

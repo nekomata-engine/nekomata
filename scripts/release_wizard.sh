@@ -602,9 +602,10 @@ pause "Android build OK on the phone? Press Enter"
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Manual screenshots"
-say "Step 8: the README and the manual show eight pictures from docs/images."
+say "Step 8: the README and the manual show nine pictures from docs/images."
 say "Each must match the current build. Local copies, with their last commit:"
-for shot in "demo.gif|just example demoscene, the rotating cube" \
+for shot in "demo.gif|python3 scripts/record_demo_gif.py, one loop of examples/demoscene.lua" \
+            "3d.gif|python3 scripts/record_3d_gif.py, the poly3d demo's three scenes" \
             "menu.png|any example's pause menu (Esc)" \
             "tools.png|nekomata tools examples/band, the Song tab on chorus" \
             "songs-phrase.png|nekomata tools examples/band, the Song tab on chorus, Enter twice to open the bass phrase" \
@@ -617,11 +618,11 @@ for shot in "demo.gif|just example demoscene, the rotating cube" \
 done
 note "Open them from the local docs/images/, not GitHub: a picture re-recorded"
 note "on local main isn't on origin until stage 10 pushes the release branch."
-if ! confirm "Are all eight images current?"; then
+if ! confirm "Are all nine images current?"; then
   warn "Re-record the stale ones as listed above, commit them on main,"
   warn "and re-run the wizard. Or carry on and fix them after the release."
   confirm_or_stop "Carry on without new screenshots?" "the screenshots need re-recording first"
-  SKIPPED+=("re-record docs/images/demo.gif, menu.png, tools.png, songs-phrase.png, sheet.png, instruments.png, anim.png and palette-tab.png")
+  SKIPPED+=("re-record docs/images/demo.gif, 3d.gif, menu.png, tools.png, songs-phrase.png, sheet.png, instruments.png, anim.png and palette-tab.png")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────

@@ -15,6 +15,7 @@ mod shader;
 mod shapes;
 mod sprites;
 mod text;
+mod triangles;
 mod voices;
 
 use std::cell::RefCell;

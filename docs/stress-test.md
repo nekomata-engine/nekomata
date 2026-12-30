@@ -120,5 +120,5 @@ cloud container, a virtual machine or an emulator.
 - **Scenes**: the limit alone, as "under N" or "N (cap)" where the results say
   so, and "–" for a scene that wasn't run or was skipped.
 
-| Date | Engine version | Platform | Lua VM | Machine | Screen | Sprites | Shapes | Text | Lua work | Memory churn | Voices | Shader | Mixed |
-| ---- | -------------- | -------- | ------ | ------- | ------ | ------- | ------ | ---- | -------- | ------------ | ------ | ------ | ----- |
+| Date | Engine version | Platform | Lua VM | Machine | Screen | Sprites | Shapes | Triangles | Text | Lua work | Memory churn | Voices | Shader | Mixed |
+| ---- | -------------- | -------- | ------ | ------- | ------ | ------- | ------ | --------- | ---- | -------- | ------------ | ------ | ------ | ----- |

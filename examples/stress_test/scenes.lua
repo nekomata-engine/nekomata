@@ -23,6 +23,7 @@
 return {
   require("scenes.sprites"),
   require("scenes.shapes"),
+  require("scenes.triangles"),
   require("scenes.text"),
   require("scenes.lua_work"),
   require("scenes.memory_churn"),

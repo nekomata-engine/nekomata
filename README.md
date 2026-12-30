@@ -16,6 +16,14 @@ play in the browser, the manual, and snippets, sounds and art to reuse.
 
 ![Rotating cube demo](docs/images/demo.gif)
 
+Nekomata is a 2D engine, but it can also draw simple 3D scenes with
+[`gfx.tri_batch`](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch). The three
+scenes below use poly3d, a Lua library in one file. It will join the
+[website's libraries](https://nekomata-engine.github.io/community/#libraries)
+after the next release.
+
+![Three 3D scenes in pixel art: a spaceship flies through a yellow ring and between two towers, a red kart passes a blue one in a curve, and a walk through a stone temple with fires and an iron gate](docs/images/3d.gif)
+
 ## Install
 
 **Linux, macOS:**
@@ -74,6 +82,9 @@ end
   [More](NEKOMATA_MANUAL.md#synth)
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
   [More](NEKOMATA_MANUAL.md#effects-hitstop-screen-shake-flash-slow-mo)
+- **Simple 3D.** Draw flat-colored or textured triangles with a depth buffer
+  and fog, in the same frame as your sprites and text.
+  [More](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch)
 - **Dev tools.** Synth instrument and song editors, an animation editor, a
   sprite sheet editor, save inspector and colour palette.
   [More](NEKOMATA_MANUAL.md#tools)

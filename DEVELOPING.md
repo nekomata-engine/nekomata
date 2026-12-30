@@ -559,10 +559,13 @@ The steps:
    touch controls, sound, the pause menu, and that a save survives closing
    the app. Note the phone model and Android version in the release notes.
    (The release workflow only smoke-tests the x86_64 emulator.)
-8. Check that the eight pictures in `docs/images/` that the README and the
+8. Check that the nine pictures in `docs/images/` that the README and the
    manual show match the current build, and re-record and commit any stale
    one on `main`:
    - `demo.gif`: `just example demoscene`, the rotating cube
+   - `3d.gif`: `python3 scripts/record_3d_gif.py`, which plays the three scenes
+     of the poly3d demo (`site/community/libraries/poly3d`) and records them.
+     It needs Linux, and its first lines say what to install
    - `menu.png`: any example's pause menu (Esc)
    - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
    - `songs-phrase.png`: `nekomata tools examples/band`, the Song tab on

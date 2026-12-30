@@ -1,7 +1,7 @@
 //! The voice budget check (`just bench-voices`): whether the mixer renders
 //! its budget, [`VOICE_BUDGET`] voices of two parts (ADR 0021), faster than
 //! real time with a safe margin. The budget is what every target promises
-//! dropout-free; the voice limit, `MAX_VOICES` (ADR 0033), is higher, and
+//! dropout-free; the voice limit, `MAX_VOICES` (ADR 0046), is higher, and
 //! the voices past the budget aren't promised for the dearest model on a
 //! slow core. It renders the engine as the audio callback does, one buffer
 //! at a time, and times each buffer against the buffer's duration.
@@ -31,6 +31,8 @@
 //! binary too, which runs under node for the web build and on Android
 //! (DEVELOPING.md -> "Measuring the synth on web and Android").
 
+pub(crate) mod headroom;
+
 use std::time::Instant;
 
 use super::{AudioEngine, Bus, Event, Instrument, InstrumentOpts};
@@ -43,7 +45,7 @@ use crate::synth::SAMPLE_RATE;
 /// The voice budget (ADR 0021): how many voices of two parts, of any
 /// model, every target plays without dropouts, slow phone cores included.
 /// Fewer than the voice limit, `MAX_VOICES`.
-pub(crate) const VOICE_BUDGET: usize = 16;
+pub(crate) use super::allowance::VOICE_BUDGET;
 
 /// The sampled scenario's sample: its name, its rate (not the mixer's, so
 /// the voices resample it) and its length, a second.
@@ -94,7 +96,7 @@ const DECAYING: [Model; 6] = [
 
 /// A fresh engine with its part renderers, boxed: it is large.
 fn engine() -> Box<AudioEngine> {
-    let e = Box::new(AudioEngine::new());
+    let e = AudioEngine::boxed();
     // SAFETY: nothing renders this engine yet.
     unsafe { e.install_part_renderers() };
     e
@@ -185,6 +187,19 @@ fn sampled(id: u32) -> Instrument {
             note_hz(id),
             part(""),
             part(", transpose = 7, detune = 8"),
+        ),
+    )
+}
+
+/// The light instrument: one part of the default model with a held level
+/// envelope and nothing else set, feeding no send: what a voice costs at
+/// least, and what the stress test's voices play.
+fn light(id: u32) -> Instrument {
+    instrument(
+        id,
+        &format!(
+            "return {{ freq = {}, volume = 0.1, shape = synth.ADSR }}",
+            note_hz(id)
         ),
     )
 }
@@ -297,10 +312,16 @@ fn render_buffer(e: &AudioEngine, buf: &mut [f32]) -> f64 {
     start.elapsed().as_secs_f64()
 }
 
+/// How many voices of `e` sound.
+fn active_voices(e: &AudioEngine) -> usize {
+    // SAFETY: read between renders on the rendering thread.
+    let voices = unsafe { &*e.voices.get() };
+    voices.iter().filter(|v| v.active).count()
+}
+
 /// Whether any voice of `e` still sounds.
 fn any_voice_active(e: &AudioEngine) -> bool {
-    // SAFETY: read between renders on the rendering thread.
-    unsafe { &*e.voices.get() }.iter().any(|v| v.active)
+    active_voices(e) > 0
 }
 
 /// A held scenario: what each voice plays, by voice id.
@@ -310,6 +331,8 @@ enum Held {
     Busiest(Model),
     /// The sampled scenario.
     Sampled,
+    /// The light instrument, for the headroom measurement.
+    Light,
 }
 
 impl Held {
@@ -318,6 +341,7 @@ impl Held {
         match self {
             Self::Busiest(model) => busiest(id, model),
             Self::Sampled => sampled(id),
+            Self::Light => light(id),
         }
     }
 
@@ -330,10 +354,15 @@ impl Held {
         e
     }
 
-    /// Starts it on `e`: [`VOICE_BUDGET`] voices.
-    fn start(self, e: &AudioEngine) {
-        for id in 1..=VOICE_BUDGET as u32 {
+    /// Starts it on `e`: `voices` voices, with ids from 1.
+    fn start(self, e: &AudioEngine, voices: usize) {
+        for id in 1..=voices as u32 {
             e.post(Event::NoteOn(self.instrument(id)));
+            // A buffer of no frames applies the events and sounds nothing,
+            // so the ring never fills.
+            if id % 64 == 0 {
+                render_buffer(e, &mut []);
+            }
         }
     }
 }
@@ -372,25 +401,33 @@ fn start_decaying(e: &AudioEngine) {
 /// `frames` frames.
 fn held_cost(held: Held, frames: usize) -> Cost {
     let mut times = Vec::new();
-    run_held(held, frames, |_, t| times.push(t));
+    run_held(held, VOICE_BUDGET, BUSY_SECONDS, frames, |_, t| {
+        times.push(t)
+    });
     Cost::of(&times, frames)
 }
 
-/// Runs `held` for [`BUSY_SECONDS`] in buffers of `frames` frames, handing
-/// `each` the engine and the render time of every buffer. Every
-/// [`RETRIGGER_FRAMES`] a new note takes the place of the oldest voice,
-/// killed first, so [`VOICE_BUDGET`] voices sound throughout: the voice
-/// limit is higher, so a note on its own would add a voice, not steal one.
-fn run_held(held: Held, frames: usize, mut each: impl FnMut(&AudioEngine, f64)) {
+/// Runs `voices` voices of `held` for `seconds` in buffers of `frames`
+/// frames, handing `each` the engine and the render time of every buffer.
+/// Every [`RETRIGGER_FRAMES`] a new note takes the place of the oldest
+/// voice, killed first, so `voices` voices sound throughout: below the
+/// voice limit a note on its own would add a voice, not steal one.
+fn run_held(
+    held: Held,
+    voices: usize,
+    seconds: usize,
+    frames: usize,
+    mut each: impl FnMut(&AudioEngine, f64),
+) {
     let e = held.engine();
     let mut buf = vec![0.0f32; frames * 2];
     // Built before timing: reading Lua isn't the mixer's work.
     let notes: Vec<Instrument> = (1..=64)
-        .map(|n| held.instrument(VOICE_BUDGET as u32 + n))
+        .map(|n| held.instrument(voices as u32 + n))
         .collect();
-    held.start(&e);
-    let mut sounding: std::collections::VecDeque<u32> = (1..=VOICE_BUDGET as u32).collect();
-    let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / frames;
+    held.start(&e, voices);
+    let mut sounding: std::collections::VecDeque<u32> = (1..=voices as u32).collect();
+    let buffers = seconds * SAMPLE_RATE as usize / frames;
     let retrigger = (RETRIGGER_FRAMES / frames).max(1);
     for b in 0..buffers {
         if b > 0 && b % retrigger == 0 {
@@ -411,11 +448,16 @@ fn run_held(held: Held, frames: usize, mut each: impl FnMut(&AudioEngine, f64)) 
 fn the_busiest_scenario_keeps_its_voice_budget_sounding_as_new_notes_come() {
     let mut most = 0;
     let mut last = 0;
-    run_held(Held::Busiest(Model::Fm2), BUFFER_FRAMES, |e, _| {
-        let voices = unsafe { &*e.voices.get() };
-        last = voices.iter().filter(|v| v.active).count();
-        most = most.max(last);
-    });
+    run_held(
+        Held::Busiest(Model::Fm2),
+        VOICE_BUDGET,
+        BUSY_SECONDS,
+        BUFFER_FRAMES,
+        |e, _| {
+            last = active_voices(e);
+            most = most.max(last);
+        },
+    );
     assert_eq!(most, VOICE_BUDGET, "never more than the budget");
     assert_eq!(last, VOICE_BUDGET, "still the budget at the end");
 }
@@ -455,18 +497,13 @@ fn the_busiest_scenario_sounds_every_voice_of_two_parts_of_its_model() {
 fn the_sampled_scenario_loops_a_stereo_sample_in_every_voice_of_two_parts() {
     assert_sounds_every_voice_of_two_parts(Held::Sampled);
     let e = Held::Sampled.engine();
-    Held::Sampled.start(&e);
+    Held::Sampled.start(&e, VOICE_BUDGET);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     // Past the sample's second: the loop keeps it sounding.
     for _ in 0..2 * SAMPLE_RATE as usize / BUFFER_FRAMES {
         render_buffer(&e, &mut buf);
     }
-    let voices = unsafe { &*e.voices.get() };
-    assert_eq!(
-        voices.iter().filter(|v| v.active).count(),
-        VOICE_BUDGET,
-        "every voice still loops"
-    );
+    assert_eq!(active_voices(&e), VOICE_BUDGET, "every voice still loops");
     assert!(
         buf.chunks(2).any(|f| (f[0] - f[1]).abs() > 1e-3),
         "in stereo"
@@ -478,7 +515,7 @@ fn the_sampled_scenario_loops_a_stereo_sample_in_every_voice_of_two_parts() {
 #[cfg(test)]
 fn assert_sounds_every_voice_of_two_parts(held: Held) {
     let e = held.engine();
-    held.start(&e);
+    held.start(&e, VOICE_BUDGET);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     render_buffer(&e, &mut buf);
     let held = e.held_parts();
@@ -509,8 +546,7 @@ fn the_decaying_scenario_strikes_every_voice_that_fade_to_silence() {
     start_decaying(&e);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     render_buffer(&e, &mut buf);
-    let voices = unsafe { &*e.voices.get() };
-    assert_eq!(voices.iter().filter(|v| v.active).count(), VOICE_BUDGET);
+    assert_eq!(active_voices(&e), VOICE_BUDGET);
     assert!(buf.iter().any(|s| *s != 0.0), "the voices sound");
     let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
     for _ in 0..max_buffers {
@@ -595,6 +631,22 @@ pub(crate) enum Gate {
 }
 
 impl Gate {
+    /// The budget it holds a line to, as the report prints it.
+    fn budget_text(self) -> String {
+        match self {
+            Gate::Budget => format!("{:.0}% mean", BUDGET * 100.0),
+            Gate::SlowCore | Gate::ReportSlowCore => slow_core_budget_text(),
+        }
+    }
+
+    /// Whether `cost` is within that budget.
+    fn allows(self, cost: &Cost) -> bool {
+        match self {
+            Gate::Budget => cost.mean < BUDGET,
+            Gate::SlowCore | Gate::ReportSlowCore => !cost.over_slow_core_budget(),
+        }
+    }
+
     /// Whether lines over the slow-core budget are marked.
     fn marks_slow_core(self) -> bool {
         matches!(self, Gate::SlowCore | Gate::ReportSlowCore)
@@ -639,11 +691,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
                 model.lua_name()
             ))
         );
-        return match gate {
-            Gate::Budget => cost.mean < BUDGET,
-            Gate::SlowCore => within_slow_core_budget([&cost].into_iter(), true),
-            Gate::ReportSlowCore => true,
-        };
+        return gate == Gate::ReportSlowCore || gate.allows(&cost);
     }
     // Every model: which is dearest in the mixer differs from one part
     // alone (modulated controls cost some models more) and by platform.
@@ -654,7 +702,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     let sample = held_cost(Held::Sampled, frames);
     let (decay, tail, silent) = decaying_cost(frames);
     let budget = match gate {
-        Gate::Budget => format!("budget {:.0}% mean", BUDGET * 100.0),
+        Gate::Budget => format!("budget {}", gate.budget_text()),
         Gate::SlowCore => format!(
             "slow-core budget {}, lines over it marked OVER",
             slow_core_budget_text()

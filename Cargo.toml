@@ -67,6 +67,10 @@ android-crash-test = []
 # voice budget check, headless, for the web build (under node) and Android
 # (`just bench-web`, `just bench-android`). Never in a game's runtime.
 synth-bench = []
+# `synth-bench` with a voice pool far past the voice limit, so
+# `nekomata-synth-bench --headroom` can count how many voices a machine
+# plays (`just bench-headroom`). Never in a game's runtime.
+voice-headroom = ["synth-bench"]
 
 [dependencies]
 # Views a Plaits part's float work buffer as the 16-bit samples of the
@@ -189,7 +193,7 @@ zeroize = "1"
 # The language server (`nekomata lsp`): the protocol's transport and its
 # types. `gen-lsp-types`' `url` feature stays off, because it adds about 27
 # crates; `src/lsp/uri.rs` turns file URIs into paths with
-# `percent-encoding`.
+# `percent-encoding`, which `src/share.rs` uses too.
 gen-lsp-types = "0.11"
 lsp-server = "0.10"
 percent-encoding = "2"

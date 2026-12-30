@@ -1,0 +1,89 @@
+name: game release
+
+# Reusable: releases a game in its own repository when the version written in
+# its code has no tag yet. Games call it at @main (NEKOMATA_MANUAL.md,
+# "Releasing a game on GitHub"), so its inputs have to keep working. ci.yml
+# tries it here.
+#
+# `nekomata init --github` reads the version the same way, to warn before the
+# first push (src/init/github.rs): change both together.
+#
+# It sets no `permissions`: a called workflow that asks for more than its caller
+# gives doesn't start, and only a caller that releases gives `contents: write`.
+
+on:
+  workflow_call:
+    inputs:
+      version_file:
+        description: The file with a line such as VERSION = "1.2.3"
+        type: string
+        default: main.lua
+      notes:
+        description: The folder of the release notes, a file such as 1.2.3.md for each version
+        type: string
+        default: docs/releases
+      name:
+        description: The game's name in the release's title, if it isn't the repository's
+        type: string
+        default: ""
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Two merges in a row must not release the same version at once.
+    concurrency: game-release-${{ github.ref }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_FILE: ${{ inputs.version_file }}
+          NOTES: ${{ inputs.notes }}
+          NAME: ${{ inputs.name || github.event.repository.name }}
+          # Anywhere else, a pull request included, it only says what it would do.
+          ON_MAIN: ${{ github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch }}
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+
+          version=$(sed -nE "s/^(.*[^A-Za-z_])?version[[:space:]]*=[[:space:]]*[\"']([0-9][^\"']*)[\"'].*/\2/Ip" "$VERSION_FILE" | sed -n 1p)
+          if [ -z "$version" ]; then
+            echo "::error::No line such as VERSION = \"1.2.3\" in $VERSION_FILE"
+            exit 1
+          elif [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+            say "$version isn't a finished version: nothing to release."
+            exit 0
+          elif [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version in $VERSION_FILE is $version, not three numbers such as 1.2.3"
+            exit 1
+          fi
+          tag="v$version"
+
+          # 2 is its answer for no such tag. Anything else is a failure to ask.
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || status=$?
+          if [ "$status" = 0 ]; then
+            say "$tag is already tagged: nothing to release."
+            exit 0
+          elif [ "$status" != 2 ]; then
+            exit "$status"
+          fi
+
+          notes="$NOTES/$version.md"
+          if [ -f "$notes" ]; then
+            from="the notes in $notes"
+            options=(--notes-file "$notes")
+          else
+            from="GitHub's list of merged pull requests, because there is no $notes"
+            options=(--generate-notes)
+          fi
+          if [ "$ON_MAIN" != true ]; then
+            say "On the main branch, this would release $tag with $from."
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$NAME $version" "${options[@]}"
+          say "Released $tag with $from."

@@ -4,7 +4,8 @@
 -- scenes or the drawing.
 --
 -- 1. A step holds one load for 3 seconds. The first second is ignored. The
---    step passes when the frames of the other two average at most 16.75 ms.
+--    step passes when the frames of the other two average at most 16.75 ms,
+--    unless the engine dropped part of the load at any time in it.
 -- 2. The load grows by half after each step that passes.
 -- 3. A step that fails is tried once more. If it passes then, the search
 --    goes on.
@@ -37,6 +38,7 @@ local function start_step(search, load)
   search.seconds = 0
   search.measured_seconds = 0
   search.measured_frames = 0
+  search.dropped = false
 end
 
 local function grow_to(search, load)
@@ -88,9 +90,11 @@ function Limit.new(start_load, cap)
   return search
 end
 
--- Counts a frame that took `dt` seconds at the search's load.
-function Limit.frame(search, dt)
+-- Counts a frame that took `dt` seconds at the search's load. `dropped` says
+-- that the engine doesn't hold the whole load.
+function Limit.frame(search, dt, dropped)
   if search.outcome then return end
+  if dropped then search.dropped = true end
   if search.seconds >= IGNORED_SECONDS then
     search.measured_seconds = search.measured_seconds + dt
     search.measured_frames = search.measured_frames + 1
@@ -98,7 +102,7 @@ function Limit.frame(search, dt)
   search.seconds = search.seconds + dt
   if search.seconds < STEP_SECONDS then return end
   local ms = search.measured_seconds * 1000 / search.measured_frames
-  if ms <= MAX_MS then
+  if ms <= MAX_MS and not search.dropped then
     pass(search, ms)
   else
     fail(search, ms)

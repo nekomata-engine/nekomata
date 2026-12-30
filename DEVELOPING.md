@@ -117,7 +117,8 @@ published release, so a change here shows up there once it ships.
 
 After cloning, run `just setup` once. It points git at `.githooks/`, so
 `just ok` runs automatically before every push (skip with `--no-verify` in a
-pinch).
+pinch), and a `git pull` moves the community games you have in `site/` to the
+versions `main` names.
 
 `just ok` runs the changelog drift check, fmt, clippy, and tests. Run before
 any commit. The drift check needs `cargo install git-cliff` and a full clone
@@ -378,7 +379,8 @@ and no audio device:
   every 60 ms), then 16 voices of two parts looping a stereo sample
   (filtered, LFOs on the loop's length and start), then 16 voices of
   string, modal and drums struck once and fading to silence. The voice
-  limit, 32, is higher; the voices past the budget aren't measured.
+  limit, 128, is higher; the voices past the budget aren't measured here
+  (`just bench-headroom`, below, does).
   Every voice sends half its sound to the reverb and half to the delay: the
   busy voices play in the default space, the decaying ones in the space with
   the longest tails (the reverb's longest decay, the delay's longest time
@@ -426,6 +428,19 @@ don't build there), which exits non-zero over budget:
   emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot
   -no-boot-anim -gpu swiftshader_indirect`.
 
+`just bench-headroom` answers another question: how many voices a machine
+could play, past the voice limit. It builds the same program with the
+`voice-headroom` feature, whose voice pool holds 1,024, and climbs until the
+mixer leaves its budget, for a light voice (one part of `VA`, no sends) and
+for the heaviest: two parts of `VA`, `STRING` or `FM2`, or two looping
+samples, set as in the voice budget check. `just bench-headroom web` runs it
+under node, and `just bench-headroom android` on the phone: first in
+480-frame buffers against half of real time, then in 192-frame buffers on the
+slowest cores against the slow-core budget. It prints every count it tried
+and then the most voices of each sound, to about 3%, and never fails.
+`--model NAME` counts one model's heavy voices. Close other programs first:
+the count reads the machine as busy as it is.
+
 ### Measuring how much a game can do
 
 The stress test, `examples/stress_test/`, finds how many sprites, shapes,
@@ -447,7 +462,8 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   now (the first parent of GitHub's merge commit), so commits merged into
   `main` after the PR opened don't count as its changes.
   `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
-  so changing them runs everything. So does changing the completion snippets
+  so changing them runs everything. So does changing the "Share a game" form
+  (`nekomata share` fills in its fields), and the completion snippets
   (`editors/snippets/`) or a plug-in's copy: the engine's tests run them.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
   runs.
@@ -482,6 +498,10 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `game-check`: `game-check.yml`, the workflow that games in other repositories
   call to test themselves, on one example. Runs on a change to that file. Games
   call it at `@main`, so a merge changes their CI at once.
+- `game-release`: `game-release.yml`, the workflow that games in other
+  repositories call to release themselves, on the engine's own version. Runs on a
+  PR that changes that file or `ci.yml`, and releases nothing there. Games call it
+  at `@main` too.
 - `zed` (check name `zed plug-in`): `just check-zed`, on a change to
   `editors/zed/**`, the justfile or `ci.yml`.
 - `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to

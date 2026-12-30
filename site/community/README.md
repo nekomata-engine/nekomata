@@ -70,12 +70,32 @@ Then add `site/community/games/your-game/item.json`:
 - Set `game_id` in the game's `_config`, so its saves don't mix with another
   game's.
 - `controls` gives the game a cover on its page: see [Covers](#covers).
+- `follow_releases` puts your later versions on the site too: see
+  [New versions](#new-versions).
 - The bundled game can be up to 20 MB. It can't have symbolic links.
 
-To publish a new version, open a pull request that moves the submodule to its
-commit, and changes `engine` if the game needs it. You can also ask for it with
-[the games form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml),
-which adds new games too.
+You can also use
+[the games form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
+`nekomata share`, run in your game's folder, prints a link to it with the first
+answers filled in.
+
+### New versions
+
+With `"follow_releases": true` in `item.json`, or "Later versions" ticked in the
+form, all you do is publish a release in your game's repository on GitHub. Within
+about an hour an issue here asks for it and mentions you. By turning it on, you let
+the site host those versions as well.
+
+- The version goes on the site once I accept it, as for a new game.
+- The game stays on the Nekomata version it has on the site. To change it, put a
+  line like this in the release's notes, before you publish it:
+  `Nekomata version: 4.3.0`.
+- Pre-releases and drafts are left out.
+- The title, controls and the rest of `item.json` stay as they are. Open a pull
+  request to change them.
+
+Without it, send the games form again for each version, with only what changed, or
+open a pull request that moves the submodule to the version's commit.
 
 ### Covers
 
@@ -105,7 +125,9 @@ one. Without it, both show a screenshot.
 The form asks for the keyboard's controls only. For the rest, open a pull
 request.
 
-After you send the form, a comment tells you if something has to be fixed. Edit
+### After you send it
+
+A comment tells you if something has to be fixed. Edit
 the issue to fix it, and it's checked again. Then I read the game's code and
 play it before I add it. The issue closes when the game is on the site.
 

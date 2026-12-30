@@ -294,9 +294,13 @@ pub fn engine_button(action: u32, family: GamepadFamily) -> Option<GamepadButton
     }
 }
 
+/// The actions the pause menu can't do without: it confirms with the first
+/// and goes back with the second.
+pub const MENU_ACTIONS: [u32; 2] = [ACTION_BTN1, ACTION_BTN2];
+
 /// Names for `ACTION_*`, indexed by `action - 1`: the Lua constant
-/// names (`input.BTN1`, ...), registered from this table, and the labels
-/// in the pause menu's Input views.
+/// names (`input.BTN1`, ...), registered from this table, and what the
+/// pause menu's Input views call an action the game doesn't name.
 pub const ACTION_NAMES: [&str; ACTION_COUNT] = [
     "LEFT", "RIGHT", "UP", "DOWN", "BTN1", "BTN2", "BTN3", "BTN4", "L1", "L2", "R1", "R2", "SELECT",
 ];
@@ -486,12 +490,12 @@ fn axis_label(axis: GamepadAxis, sign: i8) -> &'static str {
     }
 }
 
-/// Per-action binding split into keyboard and gamepad strings for the
+/// Each action's binding as a keyboard and a gamepad string, for the
 /// pause menu's Input Test table.
 pub fn binding_columns(
     bindings: &Bindings,
     family: GamepadFamily,
-) -> [(&'static str, String, String); ACTION_COUNT] {
+) -> [(String, String); ACTION_COUNT] {
     std::array::from_fn(|i| {
         let action = (i + 1) as u32;
         let button = bindings.button(action, family);
@@ -510,7 +514,7 @@ pub fn binding_columns(
             }
         }
         let key = bindings.key(action).map_or("", key_label);
-        (ACTION_NAMES[i], key.to_string(), gamepad.join(", "))
+        (key.to_string(), gamepad.join(", "))
     })
 }
 
@@ -1338,8 +1342,8 @@ mod tests {
         let pad_map = PadMap::default();
         let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         assert_eq!(cols.len(), BINDINGS.len());
-        for (i, (name, kb, gp)) in cols.iter().enumerate() {
-            assert_eq!(*name, ACTION_NAMES[i]);
+        for (i, (kb, gp)) in cols.iter().enumerate() {
+            let name = ACTION_NAMES[i];
             assert!(
                 !kb.is_empty(),
                 "action {name} (#{n}) keyboard column was empty",
@@ -1367,7 +1371,7 @@ mod tests {
         keymap.overrides[ACTION_LEFT as usize - 1] = Some(KeyboardKey::KEY_W);
         let pad_map = PadMap::default();
         let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
-        let (_, kb, gp) = &cols[ACTION_LEFT as usize - 1];
+        let (kb, gp) = &cols[ACTION_LEFT as usize - 1];
         assert_eq!(kb, "W");
         assert!(!gp.contains('W'));
         assert!(
@@ -1615,8 +1619,8 @@ mod tests {
         pad_map.overrides[ACTION_BTN1 as usize - 1] =
             Some(GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
         let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
-        let (_, _, btn1_gp) = &cols[ACTION_BTN1 as usize - 1];
-        let (_, _, btn2_gp) = &cols[ACTION_BTN2 as usize - 1];
+        let (_, btn1_gp) = &cols[ACTION_BTN1 as usize - 1];
+        let (_, btn2_gp) = &cols[ACTION_BTN2 as usize - 1];
         assert_eq!(btn1_gp, "B", "BTN1 column shows its single override");
         assert_eq!(
             btn2_gp, "",
@@ -1676,7 +1680,7 @@ mod tests {
         let pad_map = PadMap::default();
         let cols = binding_columns(&Bindings::remapped(&keymap, &pad_map), GamepadFamily::Xbox);
         for action in [ACTION_LEFT, ACTION_RIGHT, ACTION_UP, ACTION_DOWN] {
-            let (_, _, gp) = &cols[action as usize - 1];
+            let (_, gp) = &cols[action as usize - 1];
             let tokens: Vec<&str> = gp.split(", ").collect();
             let dedup: std::collections::BTreeSet<_> = tokens.iter().copied().collect();
             assert_eq!(
@@ -1697,14 +1701,14 @@ mod tests {
         );
         // BTN1's gamepad column starts with the Nintendo-A label.
         assert!(
-            cols[ACTION_BTN1 as usize - 1].2.starts_with("A"),
+            cols[ACTION_BTN1 as usize - 1].1.starts_with("A"),
             "BTN1 should lead with Nintendo's A: {:?}",
-            cols[ACTION_BTN1 as usize - 1].2,
+            cols[ACTION_BTN1 as usize - 1].1,
         );
         assert!(
-            cols[ACTION_BTN2 as usize - 1].2.starts_with("B"),
+            cols[ACTION_BTN2 as usize - 1].1.starts_with("B"),
             "BTN2 should lead with Nintendo's B: {:?}",
-            cols[ACTION_BTN2 as usize - 1].2,
+            cols[ACTION_BTN2 as usize - 1].1,
         );
     }
 

@@ -102,6 +102,7 @@ mod script_error;
 mod sends;
 mod session;
 mod shader;
+mod shown_actions;
 mod song;
 mod song_player;
 mod song_registry;
@@ -177,6 +178,8 @@ mod lsp;
 mod macos_app;
 #[cfg(desktop)]
 mod refresh;
+#[cfg(desktop)]
+mod share;
 #[cfg(all(test, desktop))]
 mod snippet_tests;
 #[cfg(all(test, desktop))]
@@ -264,6 +267,13 @@ enum Command {
         /// `.zed/tasks.json`, nekomata's commands as Zed tasks.
         #[arg(long, value_enum)]
         editor: Option<init::CodeEditor>,
+        /// Also write `.github/workflows/check.yml`, which checks the game on
+        /// GitHub and releases its new versions, and `.nekomata-version`, the
+        /// version of nekomata it is checked on (not from a development
+        /// build). Writes neither in a subfolder of a repository, where
+        /// GitHub doesn't look for workflows.
+        #[arg(long)]
+        github: bool,
     },
     /// Open the Nekomata tools window (instrument, song, sheet and other
     /// editors). Defaults to the current directory.
@@ -335,13 +345,21 @@ enum Command {
         #[arg(long, value_name = "FILE.p12")]
         android_keystore: Option<String>,
     },
+    /// Print a link to the form that puts a game on nekomata's website, with
+    /// the game's name, repository, folder, tag and nekomata version filled
+    /// in. Sends nothing. Defaults to the current directory.
+    Share {
+        /// Path to a directory with main.lua. Defaults to ".".
+        path: Option<String>,
+    },
     /// Update the nekomata binary in place to the latest GitHub release.
     Update,
     /// Re-sync engine-managed files (NEKOMATA_MANUAL.md, meta/nekomata.lua,
     /// .luarc.json, NEKOMATA_AGENTS.md) from the running engine version, and
     /// create AGENTS.md / CLAUDE.md when missing. Interactive by default;
     /// never overwrites AGENTS.md or CLAUDE.md, never touches main.lua or
-    /// .gitignore.
+    /// .gitignore. Also prints what to add to guidance no agent is led to, and
+    /// to a workflow that checks the game on GitHub when none releases it.
     Refresh {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
@@ -525,9 +543,11 @@ pub fn main() -> ExitCode {
                 frames,
                 report,
             }) => check::run(path.as_deref().unwrap_or("."), frames, report.as_deref()),
-            Some(Command::Init { path, editor }) => {
-                init::run(path.as_deref().unwrap_or("."), editor)
-            }
+            Some(Command::Init {
+                path,
+                editor,
+                github,
+            }) => init::run(path.as_deref().unwrap_or("."), editor, github),
             Some(Command::Tools { path }) => tools::run(path.as_deref().unwrap_or(".")),
             Some(Command::Lsp) => lsp::run(),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
@@ -555,6 +575,7 @@ pub fn main() -> ExitCode {
                         password: std::env::var(export::KEYSTORE_PASSWORD_ENV).ok(),
                     }),
             ),
+            Some(Command::Share { path }) => share::run(path.as_deref().unwrap_or(".")),
             Some(Command::Update) => update::run(),
             Some(Command::Refresh { path, yes, dry_run }) => {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
@@ -620,7 +641,10 @@ pub fn main() -> ExitCode {
 ///   budget and never fails the run;
 /// - `--voices-only`: skip the Plaits benchmark;
 /// - `--model NAME`: the voice budget runs only the busiest scenario of
-///   the model `NAME` (`synth.NAME`), for profiling one model (#379).
+///   the model `NAME` (`synth.NAME`), for profiling one model (#379);
+/// - `--headroom`: only measure how many voices stay within the budget the
+///   other arguments pick, past the voice limit, and never fail the run.
+///   Needs the `voice-headroom` feature.
 #[cfg(feature = "synth-bench")]
 pub fn synth_bench() -> std::process::ExitCode {
     use audio_engine::voice_budget;
@@ -632,6 +656,14 @@ pub fn synth_bench() -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.headroom {
+        if !cfg!(feature = "voice-headroom") {
+            eprintln!("--headroom needs a build with --features voice-headroom");
+            return ExitCode::from(2);
+        }
+        voice_budget::headroom::report(args.frames, args.gate, args.only);
+        return ExitCode::SUCCESS;
+    }
     if args.plaits_bench {
         plaits::bench::report();
         println!();
@@ -649,6 +681,7 @@ struct SynthBenchArgs {
     frames: usize,
     gate: audio_engine::voice_budget::Gate,
     plaits_bench: bool,
+    headroom: bool,
     only: Option<plaits::Model>,
 }
 
@@ -660,11 +693,12 @@ fn parse_synth_bench_args(
 ) -> std::result::Result<SynthBenchArgs, String> {
     use audio_engine::voice_budget::{self, Gate};
     const USAGE: &str = "usage: nekomata-synth-bench [--frames N] [--slow-core | --report-only] \
-                         [--voices-only] [--model NAME]";
+                         [--voices-only] [--headroom] [--model NAME]";
     let mut parsed = SynthBenchArgs {
         frames: voice_budget::BUFFER_FRAMES,
         gate: Gate::Budget,
         plaits_bench: true,
+        headroom: false,
         only: None,
     };
     let set_gate = |gate: &mut Gate, to: Gate| {
@@ -685,6 +719,7 @@ fn parse_synth_bench_args(
             "--slow-core" => set_gate(&mut parsed.gate, Gate::SlowCore)?,
             "--report-only" => set_gate(&mut parsed.gate, Gate::ReportSlowCore)?,
             "--voices-only" => parsed.plaits_bench = false,
+            "--headroom" => parsed.headroom = true,
             "--model" => match args
                 .next()
                 .and_then(|n| plaits::Model::ALL.iter().find(|m| m.lua_name() == n))
@@ -865,6 +900,16 @@ mod tests {
     }
 
     #[test]
+    fn synth_bench_measures_the_headroom_only_when_asked() {
+        use audio_engine::voice_budget::Gate;
+        assert!(synth_bench_args(&[]).is_ok_and(|a| !a.headroom));
+        assert!(
+            synth_bench_args(&["--headroom", "--slow-core"])
+                .is_ok_and(|a| a.headroom && a.gate == Gate::SlowCore)
+        );
+    }
+
+    #[test]
     fn synth_bench_refuses_slow_core_with_report_only() {
         for args in [
             ["--slow-core", "--report-only"],
@@ -931,21 +976,24 @@ mod tests {
     }
 
     #[test]
-    fn init_takes_a_code_editor_it_knows() {
+    fn init_takes_a_code_editor_it_knows_and_github() {
         let cli = Cli::try_parse_from(["nekomata", "init"]).unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Init {
                 path: None,
-                editor: None
+                editor: None,
+                github: false,
             })
         ));
-        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed"]).unwrap();
+        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed", "--github"])
+            .unwrap();
         assert!(matches!(
             cli.command,
             Some(Command::Init {
                 path: Some(p),
-                editor: Some(init::CodeEditor::Zed)
+                editor: Some(init::CodeEditor::Zed),
+                github: true,
             }) if p == "game"
         ));
         assert!(Cli::try_parse_from(["nekomata", "init", "--editor", "nano"]).is_err());

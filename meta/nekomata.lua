@@ -781,8 +781,9 @@ synth.NOTCH = 3
 ---a sample part); the voice rides the pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
----keep the id for held notes, sirens, charge-ups. Up to 32 voices play at once
----(shared across both buses); a 33rd steals the quietest. A voice plays one
+---keep the id for held notes, sirens, charge-ups. Up to 128 voices play at
+---once (shared across both buses); one more steals the quietest. A device that
+---can't mix them all plays fewer, never under 16. A voice plays one
 ---instrument: up to two parts listed under `parts`, each placed by
 ---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
 ---cancels a part still waiting out its delay.
@@ -1630,6 +1631,21 @@ function neko.debug.get(key) end
 ---@field R2? Nekomata.PadButton
 ---@field SELECT? Nekomata.PadButton
 
+---@class Nekomata.ActionNames
+---@field LEFT? string
+---@field RIGHT? string
+---@field UP? string
+---@field DOWN? string
+---@field BTN1? string
+---@field BTN2? string
+---@field BTN3? string
+---@field BTN4? string
+---@field L1? string
+---@field L2? string
+---@field R1? string
+---@field R2? string
+---@field SELECT? string
+
 ---Config table returned by `_config()`. All fields optional except
 ---`game_id`, which is only required if you call `neko.save` /
 ---`neko.load`. Missing fields fall back to engine defaults.
@@ -1648,6 +1664,7 @@ function neko.debug.get(key) end
 ---@field max_fps? integer  the frame cap: the most frames per second the game runs, a positive whole number (default 60). No uncapped value. `dt` stays the real frame time, so game speed doesn't depend on it. Applied on every platform. On web, frames run on a subset of the display's refreshes, so where the refresh rate isn't a multiple of the cap (144 Hz at 60) frames show for an uneven number of refreshes, a slight judder; a display slower than the cap runs at its own rate
 ---@field default_keys? Nekomata.DefaultKeys  the keys players start with, e.g. `{ BTN1 = "K", BTN2 = "L" }`: an action's name to a key's. An action left out keeps the engine's key, unless another action takes it here. The player's own remaps win, and resetting them returns to these. A mistake is reported and skipped (default: the engine's keys)
 ---@field default_pad? Nekomata.DefaultPad  the gamepad buttons players start with, e.g. `{ L2 = "R2", R2 = "L2" }`, as `default_keys` for keys. Buttons are named by their place on the pad, so an action listed here fires from the same place on every pad, with no Nintendo swap (default: the engine's buttons)
+---@field action_names? Nekomata.ActionNames  what the game calls its actions, e.g. `{ L1 = "Left arm", BTN1 = "Start" }`: Configure Keys, Configure Gamepad and the Input Tester show these names, and only the actions listed here. BTN1 and BTN2 always show, because the pause menu uses them. Everywhere else an action keeps its own name. A mistake is reported and skipped (default: all 13 actions, under their own names)
 ---@field touch_buttons? integer[]  input actions (`input.LEFT` … `input.SELECT`) to show as on-screen touch buttons: a d-pad bottom-left, the BTN1–4 face diamond bottom-right (BTN1 south, BTN2 east, BTN3 north, BTN4 west), L1/R1 in the top corners with L2/R2 just inside them, and SELECT left of the pause button, appearing on the first touch and pressing actions like a gamepad. A finger that lands on a button is absent from `input.touch` and the mouse. An image named `touch_<ACTION>` (e.g. `touch_BTN1`) replaces that button's default look, stretched to fit. With the pause menu on, a pause button sits top-centre and opens it like Esc (skin: `touch_PAUSE`); the overlay d-pad and BTN1/BTN2 navigate the menu. Missing or empty = no overlay
 ---@field touch_stick? boolean  false (default); true = the touch stick on the touch overlay feeds `input.stick(2)`, whatever the input source. A finger landing in the right half of the screen, off every button, becomes the stick's centre, and its drag reads through the pad's radial deadzone, full tilt about an eighth of the short side away. One finger at a time; it's absent from `input.touch` and the mouse and presses no button. It rests, and doesn't start, while the pause menu is open. Skins: `touch_STICK` (base) and `touch_KNOB`. With it, the overlay and its pause button appear even without `touch_buttons`
 ---@field android_version_code? integer  Android only: the APK's version code, a whole number from 1 to 2100000000 that must go up with every release so Android installs it as an update (default 1)

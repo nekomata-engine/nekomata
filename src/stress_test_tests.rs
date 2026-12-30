@@ -508,6 +508,7 @@ fn the_results_of_every_scene_and_both_warnings_fit_above_the_button() {
            for _, scene in ipairs(require('scenes')) do
              scene.start_load = scene.cap or 1000000
              scene.enter, scene.set_load, scene.update, scene.exit = nil, function() end, function() end, nil
+             scene.holds_load = nil
            end
          end)()",
     );

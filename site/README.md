@@ -61,7 +61,10 @@ Rooftops, on the latest release.
 ## Accepting a community game
 
 A game comes in as an issue from the "Share a game" form, or as a pull request
-that its author opened.
+that its author opened. A new version of a game with `follow_releases` in its
+`item.json` comes in by itself: every hour,
+`.github/workflows/community-game-releases.yml` looks for new releases, and opens
+the issue that its author would have sent. "Run workflow" on it looks right away.
 
 1. **The check.** `.github/workflows/community-game.yml` checks a new or edited
    issue, and comments with what to fix, or with links to the source and to what
@@ -70,18 +73,28 @@ that its author opened.
    site exports the game, and exporting runs its Lua with full access to the
    computer. The check only reads the files, so it can't tell you if the code is
    safe.
-3. **Accept it**: add the `accept-game` label to the issue. That opens a pull
+3. **Play it** from start to end: `just try-game 123` builds the game of issue
+   123 in a temporary folder, at the commit that was checked, and opens it. It
+   takes a pull request's number too.
+4. **Accept it**: add the `accept-game` label to the issue. That opens a pull
    request with the submodule and its `item.json`, at the commit that was
    checked. If the author edited the issue since then, nothing is opened and a
    comment says why. `just add-game 123` does it for issue 123 from your
    computer. It takes the commit that the form's tag is at now, and shows you
    that commit and the `item.json` before it opens anything.
-4. **Run the checks**: press "Approve and run workflows" on the pull request.
-   GitHub asks for it because a workflow opened it, or because it's the
-   author's first one. A pull request from `just add-game` doesn't need it.
-5. **Play it** from start to end: `just try-game 456` builds pull request 456
-   in a temporary folder and opens the game.
-6. **Merge it.** That publishes the game and closes the issue.
+5. **Merge the pull request** when its checks have passed. That publishes the
+   game and closes the issue. A version whose issue came from a release merges by
+   itself, so the label is the last step. It takes someone with write access to add
+   it: after anyone else's label, you merge.
+
+Without [the GitHub App](#the-github-app), you merge those too, and the checks don't
+start until you press "Approve and run workflows" on the
+pull request. GitHub also asks for that on an author's first pull request. One from
+`just add-game` starts its checks by itself, and you merge it.
+
+A release that shouldn't go on the site: close its issue, and it isn't asked for
+again. When a newer release comes out, an issue that still waits for the label is
+closed for you.
 
 Only these pull requests move a game to another commit. `ci ok` fails on any
 other branch of this repository that adds a game or changes its `source`
@@ -96,7 +109,26 @@ GitHub Actions to create and approve pull requests" in the organization's
 Actions settings, then in the repository's: the repository's box stays greyed
 out until the organization's is ticked. `submission.mjs` is what it and `just add-game` run, and
 `lib/submission.mjs` reads the form: a field renamed in the form has to be
-renamed there too.
+renamed there too. `nekomata share` (`src/share.rs`) and other links fill the form
+in by its fields' ids.
+
+### The GitHub App
+
+GitHub starts no workflow for what a workflow does with its own token. So the pull
+request of an accepted game is opened by a GitHub App of the organization, and its
+checks start. The App also merges the versions that come from releases. To set it up, once:
+
+1. [Create the App](https://github.com/organizations/nekomata-engine/settings/apps/new)
+   with any name and homepage, the webhook off, and the repository permissions
+   "Contents", "Issues" and "Pull requests" at "Read and write".
+2. Generate a private key on its page, and install it on this repository only.
+3. In this repository's Actions settings, add its client ID as the variable
+   `GAMES_APP_CLIENT_ID`, and the key file's text as the secret
+   `GAMES_APP_PRIVATE_KEY`.
+4. Turn on "Allow auto-merge" in the repository's settings.
+
+Only the job that opens the pull request gets the App's token, and it never runs a
+game. To go back to merging by hand, delete the variable.
 
 ## How a game runs on a page
 

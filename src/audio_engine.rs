@@ -35,6 +35,9 @@
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
+
+use allowance::Allowance;
 
 use crate::degrade::Hold;
 use crate::fraction::Fraction;
@@ -64,11 +67,15 @@ pub enum Bus {
 }
 
 /// The voice limit: the most synth voices that sound at once. Beyond it
-/// the mixer steals the quietest voice. 32 leaves room for sound effects
-/// from samples beside a song (ADR 0033); only the voice budget, 16 of
-/// them (ADR 0021, `voice_budget::VOICE_BUDGET`), is promised dropout-free
-/// whatever they play.
-pub const MAX_VOICES: usize = 32;
+/// the mixer steals the quietest voice. A device that can't mix them all in
+/// time plays fewer (the voice allowance, ADR 0046); only the voice budget,
+/// 16 of them (ADR 0021), is promised whatever they play. The `voice-headroom` feature raises it for the
+/// benchmark that measures how many a machine could play, never for a game.
+pub const MAX_VOICES: usize = if cfg!(feature = "voice-headroom") {
+    1024
+} else {
+    128
+};
 
 /// Songs the mixer can play at once, each in its own slot. Playing
 /// another fails rather than stopping one (ADR 0028).
@@ -1112,6 +1119,8 @@ struct Voice {
     pitch: PitchMover,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
     seq: u64,
+    /// Samples it has played since it started.
+    age: u32,
     /// The instrument's parts; slots it doesn't use stay inactive.
     parts: [PartVoice; MAX_PARTS],
 }
@@ -1721,6 +1730,7 @@ impl Voice {
             fresh: false,
             pitch: PitchMover::STILL,
             seq: 0,
+            age: 0,
             parts: [const { PartVoice::silent() }; MAX_PARTS],
         }
     }
@@ -1754,6 +1764,7 @@ impl Voice {
             fresh: true,
             pitch: PitchMover::STILL,
             seq,
+            age: 0,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
                     PartVoice::from_part(&part, p.freq_hz, p.tempo_bpm, samples)
@@ -2208,8 +2219,8 @@ pub struct AudioEngine {
     /// Which sample each sample name plays now: set by the game thread,
     /// read as a voice starts.
     samples: SampleSlots,
-    /// Voice claim order (audio-thread-only).
-    seq: UnsafeCell<u64>,
+    /// What a new voice needs to know of the others (audio-thread-only).
+    claims: UnsafeCell<Claims>,
     /// The playing songs (audio-thread-only).
     songs: UnsafeCell<[SongSlot; MAX_SONGS]>,
     /// Per slot, each track's position in the playing song, packed by
@@ -2256,7 +2267,7 @@ pub struct AudioEngine {
     paused: AtomicBool,
 }
 
-// SAFETY: the ring is a correct SPSC structure; `voices`, `seq` and
+// SAFETY: the ring is a correct SPSC structure; `voices`, `claims` and
 // `songs` are touched only by the audio thread. The song
 // pointers an event carries are owned by the game thread, which frees them only after
 // [`AudioEngine::has_applied`] says the mixer let go. See the module-level
@@ -2272,7 +2283,7 @@ impl AudioEngine {
             reverb: UnsafeCell::new(None),
             delay: UnsafeCell::new(None),
             samples: SampleSlots::new(),
-            seq: UnsafeCell::new(0),
+            claims: UnsafeCell::new(Claims::new()),
             songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
             song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
             song_rows: [const { AtomicU64::new(SILENT) }; MAX_SONGS],
@@ -2285,6 +2296,22 @@ impl AudioEngine {
             next_id: AtomicU32::new(1),
             attached: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+        }
+    }
+
+    /// A new engine on the heap, for one that isn't the global [`ENGINE`].
+    /// `Box::new(AudioEngine::new())` would build it on the stack first, and
+    /// it is too big for the 1 MB that Windows gives the main thread.
+    #[cfg(any(desktop, test))]
+    pub(crate) fn boxed() -> Box<Self> {
+        static NEW: AudioEngine = AudioEngine::new();
+        let mut engine = Box::<Self>::new_uninit();
+        // SAFETY: `NEW` is never used but here, so it stays what `new` made:
+        // it owns nothing yet, and a copy of its bytes is another new engine.
+        // The copy fills the whole box.
+        unsafe {
+            std::ptr::copy_nonoverlapping(&raw const NEW, engine.as_mut_ptr(), 1);
+            engine.assume_init()
         }
     }
 
@@ -2322,7 +2349,7 @@ impl AudioEngine {
     /// `sends` the engine has none, so it renders the dry mix alone.
     #[cfg(desktop)]
     pub(crate) fn offline(sends: Option<crate::sends::Sends>) -> Box<Self> {
-        let mut e = Box::new(AudioEngine::new());
+        let mut e = AudioEngine::boxed();
         *e.parts.get_mut() = Some(
             (0..MAX_VOICES * MAX_PARTS)
                 .map(|_| PartRenderer::new())
@@ -2373,6 +2400,8 @@ impl AudioEngine {
     /// Posts an event and returns its sequence number, for
     /// [`has_applied`](Self::has_applied); `None` if the ring was full.
     pub fn post_counted(&self, ev: Event) -> Option<usize> {
+        #[cfg(test)]
+        assert_engine_locked_for_test(self);
         // SAFETY: nekomata posts from a single thread (the game loop).
         unsafe { self.ring.push_counted(ev) }
     }
@@ -2467,11 +2496,11 @@ impl AudioEngine {
         let mut parts = unsafe { (*self.parts.get()).as_deref_mut() };
         let mut reverb = unsafe { (*self.reverb.get()).as_deref_mut() };
         let mut delay = unsafe { (*self.delay.get()).as_deref_mut() };
-        let seq = unsafe { &mut *self.seq.get() };
+        let claims = unsafe { &mut *self.claims.get() };
         let songs = unsafe { &mut *self.songs.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
             let sends = (reverb.as_deref_mut(), delay.as_deref_mut());
-            unsafe { self.apply(voices, seq, songs, sends, ev) };
+            unsafe { self.apply(voices, claims, songs, sends, ev) };
             self.publish_voice_ids(voices);
             // Published after the event is applied: whatever it let go of
             // is no longer touched, and the voices it started or stopped
@@ -2502,15 +2531,16 @@ impl AudioEngine {
                 // Steps that start on this sample sound on it. The chunk
                 // ends before the next sample a song acts on, so its steps
                 // do too; the ticks up to there sound nothing.
-                unsafe { self.tick_songs(voices, seq, songs) };
+                unsafe { self.tick_songs(voices, claims, songs) };
                 n = n.min(songs_quiet(songs).saturating_add(1).try_into().unwrap_or(n));
                 for _ in 1..n {
-                    unsafe { self.tick_songs(voices, seq, songs) };
+                    unsafe { self.tick_songs(voices, claims, songs) };
                 }
             }
             mix.clear(n);
             for (i, v) in voices.iter_mut().enumerate() {
                 if v.active {
+                    v.age = v.age.saturating_add(n as u32);
                     let bus_vol = match v.bus {
                         Bus::Sfx => sfx_vol,
                         Bus::Music => music_vol,
@@ -2549,6 +2579,27 @@ impl AudioEngine {
         self.publish_voice_ids(voices);
     }
 
+    /// Counts a buffer of `frames` frames that took `seconds` to
+    /// [`render`](Self::render), and drops the quietest voices when the
+    /// device can't keep up with them all (ADR 0046). Only the audio
+    /// callback calls it: rendering offline has no time to keep.
+    ///
+    /// # Safety
+    /// Must be called from the single consumer (audio) thread only.
+    unsafe fn keep_up(&self, seconds: f32, frames: usize) {
+        // Paused: nothing was mixed, so the time says nothing.
+        if self.paused.load(Ordering::Relaxed) {
+            return;
+        }
+        // SAFETY: consumer-thread-only access to the voices and claims.
+        let voices = unsafe { &mut *self.voices.get() };
+        let claims = unsafe { &mut *self.claims.get() };
+        let too_many = claims
+            .allowance
+            .count_buffer(seconds, frames, playing(voices));
+        drop_quietest(voices, too_many);
+    }
+
     /// Publishes which voice sounds in each slot. Audio-thread only.
     fn publish_voice_ids(&self, voices: &[Voice; MAX_VOICES]) {
         for (at, v) in self.voice_ids.iter().zip(voices) {
@@ -2578,7 +2629,7 @@ impl AudioEngine {
     unsafe fn tick_songs(
         &self,
         voices: &mut [Voice; MAX_VOICES],
-        seq: &mut u64,
+        claims: &mut Claims,
         slots: &mut [SongSlot; MAX_SONGS],
     ) {
         for (i, slot) in slots.iter_mut().enumerate() {
@@ -2589,13 +2640,18 @@ impl AudioEngine {
             let song = unsafe { &*slot.song };
             let id = player.id();
             let moved = player.tick(song, &mut || self.next_id(), &mut |action| {
-                apply_voice_event(voices, seq, &self.samples, action_event(action));
+                apply_voice_event(voices, claims, &self.samples, action_event(action));
             });
             if moved {
                 self.report_positions(i, player);
             }
             if player.is_finished() {
-                apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: id });
+                apply_voice_event(
+                    voices,
+                    claims,
+                    &self.samples,
+                    Event::StopOwner { owner: id },
+                );
                 *slot = SongSlot::FREE;
                 self.song_ended[i].store(id, Ordering::Release);
             }
@@ -2611,7 +2667,7 @@ impl AudioEngine {
     unsafe fn apply(
         &self,
         voices: &mut [Voice; MAX_VOICES],
-        seq: &mut u64,
+        claims: &mut Claims,
         songs: &mut [SongSlot; MAX_SONGS],
         (reverb, delay): (Option<&mut Reverb>, Option<&mut Delay>),
         ev: Event,
@@ -2631,7 +2687,12 @@ impl AudioEngine {
                     && unsafe { s.player.as_ref() }.is_some_and(|p| p.id() == id)
                 {
                     *s = SongSlot::FREE;
-                    apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: id });
+                    apply_voice_event(
+                        voices,
+                        claims,
+                        &self.samples,
+                        Event::StopOwner { owner: id },
+                    );
                 }
             }
             Event::SongJump { slot, id, row } => {
@@ -2660,7 +2721,7 @@ impl AudioEngine {
                     d.set_settings(sends.delay);
                 }
             }
-            ev => apply_voice_event(voices, seq, &self.samples, ev),
+            ev => apply_voice_event(voices, claims, &self.samples, ev),
         }
     }
 }
@@ -2721,15 +2782,21 @@ fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
 /// only.
 fn apply_voice_event(
     voices: &mut [Voice; MAX_VOICES],
-    seq: &mut u64,
+    claims: &mut Claims,
     samples: &SampleSlots,
     ev: Event,
 ) {
     match ev {
         Event::NoteOn(p) => {
-            *seq = seq.wrapping_add(1);
+            claims.seq = claims.seq.wrapping_add(1);
+            // At the allowance the quietest voice makes way for the new
+            // one. It fades while a free slot takes the new voice, and is
+            // replaced at once when there is none.
+            if playing(voices) >= claims.allowance.voices() && voices.iter().any(|v| !v.active) {
+                drop_quietest(voices, 1);
+            }
             let slot = pick_slot(voices);
-            voices[slot] = Voice::from_patch(&p, *seq, samples);
+            voices[slot] = Voice::from_patch(&p, claims.seq, samples);
         }
         Event::NoteOff { id } => {
             for v in voices.iter_mut() {
@@ -2816,32 +2883,77 @@ fn apply_voice_event(
                 }
                 v.note_off();
             }
-            apply_voice_event(voices, seq, samples, Event::NoteOn(note));
+            apply_voice_event(voices, claims, samples, Event::NoteOn(note));
         }
         // Song and send events are the engine's, handled in `apply`.
         _ => {}
     }
 }
 
-/// Picks a slot for a new note: first inactive slot, else the quietest active
-/// voice (lowest loudest-part level), tie-broken by oldest `seq`. A voice is
-/// a whole instrument, so stealing never splits one.
+/// The order voices start in, and how many may sound: what a new voice
+/// needs to know of the others. Audio-thread only.
+struct Claims {
+    /// Counts the voices started, so the oldest can be told.
+    seq: u64,
+    /// How many voices this device keeps up with.
+    allowance: Allowance,
+}
+
+impl Claims {
+    const fn new() -> Self {
+        Self {
+            seq: 0,
+            allowance: Allowance::new(),
+        }
+    }
+}
+
+/// How many voices play, without those fading out because they were killed
+/// or dropped.
+fn playing(voices: &[Voice]) -> usize {
+    voices.iter().filter(|v| v.active && !v.killed).count()
+}
+
+/// How long a voice counts as new: long enough for most attacks.
+const NEW_SAMPLES: u32 = SAMPLE_RATE / 20;
+
+/// Which of two sounding voices makes way for a new one first: one that is
+/// fading out already, then the quietest, then the oldest. A new voice goes
+/// last. Its attack starts from silence, so by its level alone the notes of
+/// a chord would take each other's place.
+fn makes_way_before(a: &Voice, b: &Voice) -> std::cmp::Ordering {
+    let is_new = |v: &Voice| v.age < NEW_SAMPLES;
+    b.killed
+        .cmp(&a.killed)
+        .then(is_new(a).cmp(&is_new(b)))
+        .then(a.steal_score().total_cmp(&b.steal_score()))
+        .then(a.seq.cmp(&b.seq))
+}
+
+/// Fades out the `count` quietest voices that play, in the order of
+/// [`makes_way_before`].
+fn drop_quietest(voices: &mut [Voice], count: usize) {
+    for _ in 0..count {
+        let quietest = voices
+            .iter_mut()
+            .filter(|v| v.active && !v.killed)
+            .min_by(|a, b| makes_way_before(a, b));
+        let Some(voice) = quietest else { return };
+        voice.kill();
+    }
+}
+
+/// Picks a slot for a new note: first inactive slot, else the one of the
+/// voice that [`makes_way_before`] the others. A voice is a whole instrument, so stealing never splits one.
 fn pick_slot(voices: &[Voice; MAX_VOICES]) -> usize {
     if let Some(i) = voices.iter().position(|v| !v.active) {
         return i;
     }
-    let mut best = 0;
-    let mut best_gain = f32::INFINITY;
-    let mut best_seq = u64::MAX;
-    for (i, v) in voices.iter().enumerate() {
-        let g = v.steal_score();
-        if g < best_gain || (g == best_gain && v.seq < best_seq) {
-            best = i;
-            best_gain = g;
-            best_seq = v.seq;
-        }
-    }
-    best
+    let quietest = voices
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| makes_way_before(a, b));
+    quietest.map_or(0, |(i, _)| i)
 }
 
 /// The process-wide engine instance backing the master processor.
@@ -2864,7 +2976,28 @@ static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// while holding the lock doesn't poison it for the rest.
 #[cfg(test)]
 pub(crate) fn lock_engine_for_test() -> std::sync::MutexGuard<'static, ()> {
-    ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ENGINE_TEST_THREAD.set(true);
+    guard
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread's test has taken [`ENGINE_TEST_LOCK`]. It stays
+    /// set, since each test has a thread of its own.
+    static ENGINE_TEST_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fails a test that posts to the global [`ENGINE`] without its lock. Two
+/// tests posting at once can lose each other's events, which fails
+/// whichever test needed them, and only now and then.
+#[cfg(test)]
+#[track_caller]
+fn assert_engine_locked_for_test(engine: &AudioEngine) {
+    assert!(
+        !std::ptr::eq(engine, &ENGINE) || ENGINE_TEST_THREAD.get(),
+        "this test posts to the global engine: it has to hold lock_engine_for_test()"
+    );
 }
 
 #[cfg(test)]
@@ -2896,7 +3029,7 @@ impl AudioEngine {
     /// Test-only: an engine of its own, its voices given their part
     /// renderers.
     pub(crate) fn new_for_test() -> Box<Self> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         e
     }
@@ -2934,12 +3067,12 @@ impl AudioEngine {
             if !player.is_finished() {
                 // SAFETY: the test thread is this engine's only user.
                 let voices = unsafe { &mut *self.voices.get() };
-                let seq = unsafe { &mut *self.seq.get() };
+                let claims = unsafe { &mut *self.claims.get() };
                 player.tick(pattern, &mut || self.next_id(), &mut |action| {
-                    apply_voice_event(voices, seq, &self.samples, action_event(action));
+                    apply_voice_event(voices, claims, &self.samples, action_event(action));
                 });
                 if player.is_finished() {
-                    apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: 1 });
+                    apply_voice_event(voices, claims, &self.samples, Event::StopOwner { owner: 1 });
                 }
             }
             unsafe { self.render(frame, 1) };
@@ -2950,7 +3083,7 @@ impl AudioEngine {
     /// Test-only: the first `frames` frames of `patch` played alone, held
     /// throughout, on an engine of its own: the left channel.
     pub(crate) fn render_alone_for_test(patch: Instrument, frames: usize) -> Vec<f32> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         e.post(Event::NoteOn(patch));
         e.render_for_test(frames).into_iter().step_by(2).collect()
@@ -2975,7 +3108,7 @@ impl AudioEngine {
         held: usize,
         frames: usize,
     ) -> Vec<f32> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         e.install_part_renderers_for_test();
         for &(name, id) in samples {
             e.set_sample(name, Some(id));
@@ -2986,6 +3119,16 @@ impl AudioEngine {
         e.post(Event::NoteOff { id });
         out.extend(e.render_for_test(frames.saturating_sub(held)));
         out.into_iter().step_by(2).collect()
+    }
+
+    /// Drops the quietest voices past `most`, as a mixer that keeps up
+    /// with no more does.
+    pub(crate) fn drop_voices_past(&self, most: usize) {
+        // SAFETY: no audio device runs in tests, so this thread is the
+        // engine's only consumer.
+        let voices = unsafe { &mut *self.voices.get() };
+        let too_many = playing(voices).saturating_sub(most);
+        drop_quietest(voices, too_many);
     }
 
     /// Test-only: how many voices are sounding, without rendering.
@@ -3030,26 +3173,36 @@ impl AudioEngine {
 
 /// The master mixed processor. raylib invokes this on the audio thread with
 /// the interleaved f32 stereo buffer (`frames * 2` samples); we add in place.
+/// Each buffer is timed, so the mixer plays only the voices it keeps up with.
 /// On Android each burst is timed for the audio thread's performance hint
-/// (`android::perf_hint`).
+/// (`android::perf_hint`), and the thread keeps off the slow cores
+/// (`android::fast_cores`).
 ///
 /// # Safety
 /// Invoked by raylib on the audio thread only; `buffer` is valid for
 /// `frames * 2` f32 samples for the duration of the call.
 pub unsafe extern "C" fn mix(buffer: *mut std::ffi::c_void, frames: u32) {
     let buf = unsafe { std::slice::from_raw_parts_mut(buffer as *mut f32, frames as usize * 2) };
+    // SAFETY: raylib calls this on the single audio thread.
+    #[cfg(android)]
+    unsafe {
+        crate::android::fast_cores::ask(frames)
+    };
+    let start = Instant::now();
     // SAFETY: raylib calls this on the single audio thread (sole consumer).
     #[cfg(not(android))]
     unsafe {
         ENGINE.render(buf, frames as usize)
     };
     // On Android the burst is timed for the audio thread's performance
-    // hint (ADR 0021).
+    // hint too (ADR 0021).
     // SAFETY: as above: the single audio thread.
     #[cfg(android)]
     unsafe {
         crate::android::perf_hint::time_burst(frames, || ENGINE.render(buf, frames as usize))
     };
+    // SAFETY: as above: the single audio thread.
+    unsafe { ENGINE.keep_up(start.elapsed().as_secs_f32(), frames as usize) };
 }
 
 /// Attaches [`mix`] to the master mix, once. Idempotent.
@@ -3061,11 +3214,15 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
         // SAFETY: the mixer isn't attached yet, so it can't be running.
         unsafe { ENGINE.install_part_renderers() };
         #[cfg(android)]
-        crate::android::perf_hint::prepare();
+        {
+            crate::android::perf_hint::prepare();
+            crate::android::fast_cores::prepare();
+        }
         unsafe { audio.attach_audio_mixed_processor(mix) };
     }
 }
 
+mod allowance;
 #[cfg(any(test, feature = "synth-bench"))]
 pub(crate) mod voice_budget;
 
@@ -3174,7 +3331,7 @@ mod tests {
 
     // Build a fresh engine (not the global) so tests don't share state.
     fn fresh() -> Box<AudioEngine> {
-        let e = Box::new(AudioEngine::new());
+        let e = AudioEngine::boxed();
         // SAFETY: nothing renders this engine yet.
         unsafe { e.install_part_renderers() };
         e
@@ -4604,9 +4761,9 @@ mod tests {
     }
 
     #[test]
-    fn thirty_two_voices_sound_at_once_and_a_thirty_third_steals_the_quietest() {
+    fn voices_sound_up_to_the_limit_and_one_more_steals_the_quietest() {
         let e = fresh();
-        // Voice 7 is the quietest of 32 held notes: its envelope sustains
+        // Voice 7 is the quietest of the held notes: its envelope sustains
         // lowest (stealing reads the envelope, not the volume).
         let held = |id: u32, sustain: f32| {
             one_part(
@@ -4628,7 +4785,7 @@ mod tests {
                 },
             )
         };
-        for id in 1..=32u32 {
+        for id in 1..=MAX_VOICES as u32 {
             let sustain = if id == 7 { 0.2 } else { 0.8 };
             e.post(Event::NoteOn(held(id, sustain)));
         }
@@ -4637,14 +4794,101 @@ mod tests {
             let voices = unsafe { &*e.voices.get() };
             voices.iter().filter(|v| v.active).map(|v| v.id).collect()
         };
-        assert_eq!(active(&e).len(), 32, "all 32 notes sound");
+        assert_eq!(active(&e).len(), MAX_VOICES, "every note sounds");
 
-        e.post(Event::NoteOn(held(99, 0.8)));
+        e.post(Event::NoteOn(held(999, 0.8)));
         render_ms(&e, 1);
         let ids = active(&e);
-        assert_eq!(ids.len(), 32, "{ids:?}");
-        assert!(ids.contains(&99), "the new note plays: {ids:?}");
+        assert_eq!(ids.len(), MAX_VOICES, "{ids:?}");
+        assert!(ids.contains(&999), "the new note plays: {ids:?}");
         assert!(!ids.contains(&7), "the quietest made way: {ids:?}");
+    }
+
+    /// Holds `count` voices for 60 ms, the one with id 7 the quietest.
+    fn hold(e: &AudioEngine, count: usize) {
+        for id in 1..=count as u32 {
+            let sustain = if id == 7 { 0.2 } else { 0.8 };
+            e.post(Event::NoteOn(instrument(
+                id,
+                &format!(
+                    "return {{ freq = 220, volume = 0.01, shape = 1, attack = 1, decay = 1, sustain = {sustain} }}"
+                ),
+            )));
+        }
+        // Past the time a voice counts as new.
+        render_ms(e, 60);
+    }
+
+    /// The ids of the voices that play.
+    fn playing_ids(e: &AudioEngine) -> Vec<u32> {
+        let voices = unsafe { &*e.voices.get() };
+        let playing = voices.iter().filter(|v| v.active && !v.killed);
+        playing.map(|v| v.id).collect()
+    }
+
+    /// Tells `e` that its buffers take `share` of real time, for 200 ms.
+    fn take(e: &AudioEngine, share: f32) {
+        for _ in 0..20 {
+            // SAFETY: this thread is the engine's only renderer.
+            unsafe { e.keep_up(share * 0.01, 480) };
+        }
+    }
+
+    #[test]
+    fn a_mixer_that_falls_behind_fades_out_the_quietest_voices() {
+        let e = fresh();
+        hold(&e, 64);
+        take(&e, 0.3);
+        assert_eq!(playing_ids(&e).len(), 64, "it keeps up");
+
+        // SAFETY: this thread is the engine's only renderer.
+        while playing_ids(&e).len() == 64 {
+            unsafe { e.keep_up(0.012, 480) };
+        }
+        let left = playing_ids(&e);
+        assert!(!left.contains(&7), "the quietest went: {left:?}");
+        assert!(left.contains(&64), "the newest stayed: {left:?}");
+        render_ms(&e, 20);
+        assert!(!e.is_sounding(7), "it faded out");
+    }
+
+    #[test]
+    fn a_new_note_past_the_allowance_takes_the_place_of_the_quietest() {
+        let e = fresh();
+        hold(&e, 64);
+        take(&e, 5.0);
+        assert_eq!(playing_ids(&e).len(), allowance::VOICE_BUDGET);
+        let oldest = *playing_ids(&e).iter().min().unwrap();
+        e.post(Event::NoteOn(patch(999, 1.0)));
+        render_ms(&e, 1);
+        let ids = playing_ids(&e);
+        assert_eq!(ids.len(), allowance::VOICE_BUDGET, "{ids:?}");
+        assert!(ids.contains(&999) && !ids.contains(&oldest), "{ids:?}");
+    }
+
+    #[test]
+    fn the_notes_of_a_chord_do_not_take_each_others_place() {
+        let e = fresh();
+        hold(&e, 64);
+        take(&e, 5.0);
+        // None of them has sounded when the next one starts.
+        let chord = 900..904u32;
+        for id in chord.clone() {
+            e.post(Event::NoteOn(patch(id, 1.0)));
+        }
+        render_ms(&e, 1);
+        let ids = playing_ids(&e);
+        assert_eq!(ids.len(), allowance::VOICE_BUDGET, "{ids:?}");
+        assert!(chord.clone().all(|id| ids.contains(&id)), "{ids:?}");
+    }
+
+    #[test]
+    fn a_paused_mixer_drops_no_voice() {
+        let e = fresh();
+        hold(&e, 64);
+        e.paused.store(true, Ordering::Relaxed);
+        take(&e, 5.0);
+        assert_eq!(playing_ids(&e).len(), 64);
     }
 
     #[test]

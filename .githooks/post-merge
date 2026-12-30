@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# After a pull or a merge, moves the community games that it left on an older
+# version. Not `submodule.recurse`: with it, `git reset --hard` fails in a
+# worktree that has no games.
+set -euo pipefail
+
+# Git's own variables would point the games' commands at this repository.
+unset $(git rev-parse --local-env-vars)
+scripts/games_behind.sh | while read -r game; do
+  git submodule update -- "$game" </dev/null
+done

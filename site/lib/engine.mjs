@@ -58,21 +58,36 @@ export function isRelease(version) {
   }
 }
 
+/**
+ * Moves the finished folder `partial` to `dest`. Test files run at the same
+ * time and may need the same one: the first to finish it wins.
+ */
+export function moveInto(partial, dest) {
+  mkdirSync(dirname(dest), { recursive: true });
+  try {
+    renameSync(partial, dest);
+  } catch (e) {
+    // Windows says EPERM for a folder that is there.
+    if (!["ENOTEMPTY", "EEXIST", "EPERM"].includes(e.code) || !existsSync(dest)) throw e;
+    rmSync(partial, { recursive: true });
+  }
+}
+
 /** Downloads a release archive, checks its SHA-256 and unpacks it into `dest`. */
 function unpackRelease(version, archive, dest) {
   if (existsSync(dest)) return;
   mkdirSync(CACHE, { recursive: true });
   const base = `${REPO}/releases/download/v${version}`;
-  const file = join(CACHE, archive);
+  const download = mkdtempSync(join(CACHE, "download-"));
+  const file = join(download, archive);
   curl("-o", file, `${base}/${archive}`);
   const expected = curl(`${base}/${archive}.sha256`).trim().split(/\s+/)[0].toLowerCase();
   const actual = createHash("sha256").update(readFileSync(file)).digest("hex");
   if (actual !== expected) throw new Error(`${archive}: SHA-256 is ${actual}, expected ${expected}`);
   const partial = mkdtempSync(join(CACHE, "unpack-"));
   execFileSync("tar", ["-xf", file, "-C", partial]);
-  rmSync(file);
-  mkdirSync(dirname(dest), { recursive: true });
-  renameSync(partial, dest);
+  rmSync(download, { recursive: true });
+  moveInto(partial, dest);
 }
 
 const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
@@ -100,8 +115,7 @@ function unpackCommit(commit, dest) {
   const partial = mkdtempSync(join(CACHE, "source-"));
   const tar = git("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
-  mkdirSync(dirname(dest), { recursive: true });
-  renameSync(partial, dest);
+  moveInto(partial, dest);
 }
 
 const HOSTS = {
@@ -128,7 +142,10 @@ function addLuaJit(version, binary) {
   if (existsSync(beside)) return;
   const dir = join(CACHE, version, "luajit");
   unpackRelease(version, `nekomata-${version}-${host}`, dir);
-  cpSync(join(dir, name), beside);
+  // Test files run at the same time: none may see half a copy.
+  const partial = `${beside}.${process.pid}`;
+  cpSync(join(dir, name), partial);
+  renameSync(partial, beside);
 }
 
 const checkoutBinary = () => join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
@@ -150,23 +167,34 @@ function loadCheckout() {
   return new Engine(version, checkoutBinary(), web, join(dir, "source"));
 }
 
+const pickedVersion = () => process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+
+/**
+ * The binary of the engine that `loadEngine` picks, and nothing else of it.
+ * For `ENGINE=checkout` it writes nothing, so test files that run at the same
+ * time can call it.
+ */
+export function loadBinary() {
+  if (process.env.ENGINE === "checkout") return checkoutBinary();
+  const version = pickedVersion();
+  const [binary] = unpackRuntimes(version);
+  addLuaJit(version, binary);
+  return binary;
+}
+
 /**
  * Fetches everything the build needs from the release. `ENGINE_VERSION`
  * picks another release than the latest, `ENGINE=checkout` this checkout.
  */
 export function loadEngine() {
   if (process.env.ENGINE === "checkout") return loadCheckout();
-  const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+  const version = pickedVersion();
   const source = join(CACHE, version, "source");
   unpackSource(version, source);
   const [binary, web] = unpackRuntimes(version);
   addLuaJit(version, binary);
   return new Engine(version, binary, web, source);
 }
-
-/** The engine's binary alone. Unlike `loadEngine`, it writes nothing for
-    `ENGINE=checkout`, so test files that run side by side can call it. */
-export const loadBinary = () => (process.env.ENGINE === "checkout" ? checkoutBinary() : loadEngine().binary);
 
 /** A release's engine alone, for the community games that stay on it. */
 export function loadPinnedEngine(version) {

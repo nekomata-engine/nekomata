@@ -77,7 +77,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     fn mixer() -> &'static AudioEngine {
-        Box::leak(Box::new(AudioEngine::new()))
+        Box::leak(AudioEngine::boxed())
     }
 
     fn write(dir: &Path, stem: &str, channels: u16, values: &[i16]) {

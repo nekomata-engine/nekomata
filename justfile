@@ -1,7 +1,7 @@
-# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo.
+# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo, and the post-merge hook, which moves the community games' submodules after a pull.
 setup:
     git config core.hooksPath .githooks
-    @echo "[nekomata] git hooks installed (pre-push runs 'just ok')"
+    @echo "[nekomata] git hooks installed (pre-push runs 'just ok', post-merge updates the community games)"
 
 # Last upstream usagi commit (#314). CHANGELOG.md is generated from FORK_POINT..HEAD only, so upstream history stays out of it.
 FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"
@@ -44,9 +44,9 @@ site:
 add-game issue:
     cd site && npm ci --silent && node submission.mjs add {{ issue }}
 
-# Play the community game of a pull request before merging it. Builds the site in a temporary checkout; read the game's code first.
-try-game pr:
-    cd site && npm ci --silent && node try-game.mjs {{ pr }}
+# Play a community game before accepting its issue or merging its pull request. Builds the site in a temporary checkout; read the game's code first.
+try-game number:
+    cd site && npm ci --silent && node try-game.mjs {{ number }}
 
 # Regenerate every picture of the nekomata cat (icon, card logos, vector and 3D files, example sprite tiles) from scripts/cat_design.py. Requires Pillow; output is deterministic.
 cat-art:
@@ -322,6 +322,17 @@ bench-plaits:
 # Headless voice budget check: whether the mixer renders the voice budget, 16 voices of two parts of the most expensive model, 16 of two looping stereo samples, and 16 decaying voices fading to silence, every voice feeding both sends, under half of real time per audio buffer. Fails over budget. No window. Release build.
 bench-voices:
     cargo test --release --lib bench_voice_budget -- --ignored --nocapture --test-threads=1
+
+[arg("where", pattern="desktop|web|android")]
+[doc("""
+Count how many voices stay within the voice budget's limits on time, past the
+voice limit: light ones (one part, no sends) and the heaviest (two parts,
+filters, modulators, both sends). `where` is `desktop`, `web` (wasm, run under
+node) or `android` (the one device adb sees, then its slowest cores alone).
+Passes or fails nothing. No window. Release build.
+""")]
+bench-headroom where="desktop":
+    {{ if where == "desktop" { "cargo run --release --features voice-headroom --bin nekomata-synth-bench -- --headroom" } else { "scripts/bench_" + where + ".sh --headroom" } }}
 
 # The Plaits benchmark and the voice budget check in the web build: wasm, release, run under node. No browser, no window. Needs emsdk (DEVELOPING.md "Measuring the synth on web and Android").
 bench-web:

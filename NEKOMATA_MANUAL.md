@@ -98,6 +98,12 @@ stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md
 missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
 See [Working with Coding Agents](#working-with-coding-agents) for those files.
 
+When a workflow of your project [checks it on GitHub](#checking-a-game-on-github)
+and none releases it, `refresh` also prints the job that
+[releases its new versions](#releasing-a-game-on-github), for you to add. It
+changes no workflow. A workflow of your own that runs `gh release create` counts
+as releasing the game, so it turns the hint off.
+
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
 (`nekomata.exe.v2.0.0.bak` on Windows). Only the most recent backup is kept. To
@@ -147,6 +153,10 @@ my_game/
   .gitignore         -- written by init
   .zed/
     tasks.json       -- written by init --editor zed, then yours: nekomata's commands as Zed tasks
+  .github/
+    workflows/
+      check.yml      -- written by init --github, then yours: checks and releases the game on GitHub
+  .nekomata-version  -- written by init --github, then yours: the version GitHub checks the game on
   meta/
     nekomata.lua     -- written by init, updated by refresh: API type stubs
   NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
@@ -197,7 +207,9 @@ Run with:
   `music/`, `data/`, `images/` folders.
   Run it again in an existing project to add the files it lacks; it never
   overwrites one. `--editor zed` also adds nekomata's commands to the Zed code
-  editor (see [Zed tasks](#zed-tasks)).
+  editor (see [Zed tasks](#zed-tasks)), and `--github` adds the workflow that
+  checks and releases your game on GitHub (see
+  [Checking a game on GitHub](#checking-a-game-on-github)).
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
   images and sfx reload on save; [Reset](#reset) re-runs `_init`).
 - `nekomata run path/to/my_game` to run without live-reload.
@@ -251,6 +263,8 @@ Run with:
 - `nekomata export path/to/my_game` packages a game for distribution: a zip
   for each desktop platform and the web, an Android APK, and a portable `.neko`
   bundle. See [Export](#export).
+- `nekomata share path/to/my_game` prints a link to the form that puts a game on
+  nekomata's website. See [Nekomata's website](#nekomatas-website).
 
 Running the binary with no arguments at all (double-clicking it, or launching a
 `.desktop` file) opens a small drop window. Drop a project folder or a `.lua`
@@ -262,7 +276,27 @@ directory, like `nekomata dev` or `nekomata export`.
 ### Checking a game on GitHub
 
 If your game is in a GitHub repository, GitHub can check it on every pull
-request. Add `.github/workflows/check.yml`:
+request, and release its new versions. Run this in the project's folder, whether
+the project is new or not:
+
+```sh
+nekomata init --github
+```
+
+It writes `.github/workflows/check.yml`, with the job below and the one of
+[Releasing a game on GitHub](#releasing-a-game-on-github), and
+`.nekomata-version`, with the version of Nekomata you run (not from a development
+build). Both are yours to edit: nothing overwrites them, and a file that is
+already there is skipped. A game that another workflow of yours checks gets no
+second one, and a game that releases itself with `gh release create` gets the
+check job alone. If the version in `main.lua` is missing, isn't three numbers, or
+is a finished one that the first push would release, it says so.
+
+GitHub only reads workflows at the root of a repository. In a subfolder of one,
+`init --github` writes neither file: add the workflow at the root by hand, with
+the `folder` setting below.
+
+To write it by hand, add `.github/workflows/check.yml`:
 
 ```yaml
 name: check
@@ -280,6 +314,7 @@ jobs:
 It installs Nekomata, runs `./run_tests.sh` if your repository has one, then
 `nekomata check` on the game. The version it installs is the one in a file named
 `.nekomata-version`, such as `4.2.0`, or the latest release without that file.
+Change that version when you update Nekomata.
 
 Two settings go under `with:`, below `uses:`, when you need them:
 
@@ -294,6 +329,44 @@ Two settings go under `with:`, below `uses:`, when you need them:
 - `folder` is where `main.lua`, `run_tests.sh` and `.nekomata-version` are, if
   they aren't at the root of the repository.
 - `more` is more commands to run, one per line, from that folder.
+
+### Releasing a game on GitHub
+
+GitHub can also release your game: when you merge a new version number, it tags
+that commit and publishes a release. Write the version in your code, on a line
+such as `VERSION = "1.2.3"`. A new project starts with `0.1.0-dev` in `main.lua`,
+which isn't released: drop `-dev` when the version is finished.
+
+`nekomata init --github` writes the job that does it. If you have a
+`.github/workflows/check.yml` without it, add it there. `needs` is the name of
+the job that checks the game:
+
+```yaml
+  release:
+    needs: check
+    permissions:
+      contents: write
+    uses: nekomata-engine/nekomata/.github/workflows/game-release.yml@main
+    with:
+      version_file: main.lua
+```
+
+It runs after the `check` job, so a version that fails its checks isn't released.
+On a pull request it releases nothing and says in its summary what a merge would
+release. On the main branch it releases the version if `v1.2.3` isn't a tag yet,
+so the first merge after you add the job releases the version you have now, unless
+you have tagged it.
+
+- `version_file` is the file with the version. The first `version = "1.2.3"` in it
+  counts, in capitals or not. Without this setting, it is `main.lua`.
+  A version such as `1.3.0-dev` is never released.
+- `name` goes before the version in the release's title. Without it, that is the
+  repository's name.
+- `notes` is the folder of your release notes, `docs/releases` unless you set it.
+  For version 1.2.3 it reads `1.2.3.md` there. Without that file, the notes are
+  GitHub's list of the pull requests merged since the last release.
+
+The release has your code but no builds: `nekomata export` makes those.
 
 ### Zed tasks
 
@@ -1005,6 +1078,9 @@ Supported fields:
 - `default_keys` and `default_pad` (default none): the keys and gamepad buttons
   your players start with, before they remap anything. See
   [Default bindings](#default-bindings). Optional.
+- `action_names` (default none): what your game calls its actions in the pause
+  menu's input screens, which then show only the ones you name. See
+  [Action names](#action-names). Optional.
 - `touch_buttons` (default none): a list of input actions, e.g.
   `{ input.LEFT, input.RIGHT, input.BTN1 }`, to show as on-screen buttons for
   touch players. Any of the 13 input actions: the d-pad sits bottom-left, the
@@ -1085,6 +1161,7 @@ function _config()
     -- max_fps = 30,       -- optional; default 60
     -- default_keys = { BTN1 = "K", BTN2 = "L", BTN3 = "J" },    -- optional
     -- default_pad = { L2 = "R2", R2 = "L2" },                  -- optional
+    -- action_names = { BTN1 = "Jump", BTN2 = "Dash" },          -- optional
     -- touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }, -- optional
     -- android_version_code = 2,       -- optional; default 1
     -- android_version_name = "1.1",   -- optional; default "1.0"
@@ -1930,6 +2007,46 @@ actions, where the first action in the table above keeps it. A layout that leave
 confirms and goes back with them. [`nekomata check`](#nekomata-check) fails on
 all of these.
 
+#### Action names
+
+Configure Keys, Configure Gamepad and Test Input in the pause menu call the
+actions `LEFT`, `BTN1` or `L1`, and list all 13. Tell players what the actions do
+in your game with `action_names` in `_config()`, a table from an action's name to
+yours:
+
+```lua
+function _config()
+  return {
+    default_keys = { L1 = "D", L2 = "F", R2 = "J", R1 = "K", BTN1 = "Space", BTN2 = "X" },
+    action_names = {
+      L1 = "Left arm",
+      L2 = "Left leg",
+      R1 = "Right arm",
+      R2 = "Right leg",
+      BTN1 = "Start",
+    },
+  }
+end
+```
+
+Configure Keys now asks "Press key for: Left arm", and is done after the actions
+you named.
+
+- **An action you leave out is hidden** from the three screens. To keep one under
+  its own name, list it: `SELECT = "SELECT"`. `BTN1` and `BTN2` always show,
+  because the pause menu confirms and goes back with them.
+- **Only the screens change.** A hidden action still works, and your code still
+  reads `input.L1`. The player's remaps are saved under the actions' own names, so
+  you can rename or hide an action in a new version without losing them. A hidden
+  action's remap gives up its key or button when the player binds it to an action
+  they can see.
+- **Keep names short.** At the default 320x180, names of up to about 12 characters
+  fit when all 13 actions show. A name too long for the screen ends in "…".
+
+A mistake is reported and skipped: an action that doesn't exist, or a name that
+isn't a line of text, in which case the action shows under its own name.
+[`nekomata check`](#nekomata-check) fails on both.
+
 #### Control glyphs (source-aware)
 
 For UI prompts that adapt to the device the player is using:
@@ -2201,10 +2318,15 @@ of which bus it plays on):
 - `synth.space(name)` switches the reverb and the delay to another
   [space](#spaces); `synth.space()` goes back to the default.
 
-Up to 32 voices play at once across both buses; a 33rd note-on steals the
-quietest, always a whole instrument. 16 voices of any instruments play without
-dropouts on every target, phones included; keep the voices past 16 for light
-sounds, such as samples and short hits. The synth is paused and resumed alongside music by the pause menu, and
+Up to 128 voices play at once across both buses; one more note-on steals the
+quietest, always a whole instrument. A device that can't mix them all in time
+plays fewer: when the mixer is about to fall behind, the quietest voices fade
+out, and new notes take the place of the quietest until it has time to spare
+again. It never goes under 16 voices, which every target plays whatever their
+instruments. So count on 16, and keep the voices past them for sounds that a
+slow phone can do without. Light voices, of one part without reverb or delay,
+cost a fraction of heavy ones. `synth.is_playing(id)` tells whether a voice is
+still there. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
 
 #### Instruments
@@ -5927,6 +6049,16 @@ $ nekomata export examples/snake --target bundle
 If a platform's template can't be fetched (offline on first use, or a
 development build whose version isn't published), the default export warns,
 skips that platform and still writes the others.
+
+### Nekomata's Website
+
+People can play games on [nekomata's website](https://nekomata-engine.github.io/).
+To offer yours, put it in a public repository, tag the version, and run
+`nekomata share` in the game's folder. It prints a link to the form that asks for
+the game, with its name, repository, folder, tag and nekomata version filled in. It
+sends nothing itself.
+[What a game needs](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games)
+also says how later versions get there.
 
 ### Leaving Files Out
 

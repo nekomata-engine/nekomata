@@ -142,14 +142,16 @@ function Run.update(run, dt)
 
   local scene = run.scene
   local load = run.search.load
-  Limit.frame(run.search, dt)
+  local dropped = scene and scene.holds_load and not scene.holds_load(run.data)
+  Limit.frame(run.search, dt, dropped)
   if run.search.outcome and scene then
     report(run, describe_result(scene, run.search))
     leave_scene(run)
     next_scene(run)
   elseif run.search.outcome then
     finish_display_check(run)
-  elseif scene and run.search.load ~= load then
+  elseif scene and (run.search.load ~= load or dropped and run.search.seconds == 0) then
+    -- A second try at a load that was dropped starts with all of it again.
     scene.set_load(run.data, run.search.load)
   end
 

@@ -139,6 +139,8 @@ function readGame(item, repos, problem) {
   const repo = repos.get(item.id);
   if (!repo) problem(`needs the game's repository: git submodule add <address> site/community/${item.id}/source`);
   else if (!/^https:\/\//.test(repo)) problem("the submodule's address must start with https://");
+  if (item.follow_releases !== undefined && typeof item.follow_releases !== "boolean") problem(`"follow_releases" is true or false`);
+  else if (item.follow_releases && !/^https:\/\/github\.com\//i.test(repo)) problem(`"follow_releases" only works for a repository on github.com`);
   if (!canPin(item.engine)) {
     problem(`"engine" is the release the game runs on, "${FIRST_ENGINE}.0.0" or later`);
   }

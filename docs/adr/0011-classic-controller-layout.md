@@ -138,3 +138,25 @@ player through the pause menu.
   can change them.
 - **The keys and buttons a player can't bind stay out of reach** for the
   game too: Start still belongs to the engine.
+
+## Amendment, 2026-12-30 (action names, #644)
+
+The remapping screens asked every player for all 13 actions by the
+engine's names, which say nothing about the game.
+
+- **A game names its actions in `_config()`**: `action_names`, from action
+  names to its own. It changes only the pause menu's input screens;
+  `input.*`, the default bindings and the saved remaps keep the engine's
+  names, so a renamed action keeps its remap.
+- **An action it leaves out is hidden** there, with no second field for
+  hiding: a game that names some and wants the rest shown lists them under
+  their own names. `BTN1` and `BTN2` always show, because the pause menu
+  is worked with them.
+- **A hidden action's remap never refuses a key.** It gives the key up when
+  a capture that took it is finished.
+- **A name too long for the screen is cut** with an ellipsis rather than
+  refused: what fits depends on the game's resolution. The key or button
+  beside it always shows whole.
+- **The capture still goes through every shown action.** Picking one from
+  the list to change it alone would help every game, but changes how the
+  screens work, so it is left for a ticket of its own.

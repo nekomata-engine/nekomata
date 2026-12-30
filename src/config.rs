@@ -27,6 +27,7 @@ use mlua::prelude::*;
 use crate::bindings::DefaultBindings;
 use crate::game::PhaseWatch;
 use crate::lua_vm::LuaVm;
+use crate::shown_actions::ShownActions;
 
 /// Game render dimensions in pixels. Travels as a unit through every
 /// pipeline step (window sizing, RT creation, view transform, capture,
@@ -128,6 +129,9 @@ pub struct Config {
     /// remaps and over the engine's. Set via `_config().default_keys` and
     /// `default_pad` ([`crate::default_bindings`]).
     pub default_bindings: DefaultBindings,
+    /// The actions the pause menu's input screens show, and their names
+    /// there. Set via `_config().action_names`.
+    pub shown_actions: ShownActions,
     /// The **frame cap**: the most frames per second the session runs.
     /// Defaults to [`DEFAULT_MAX_FPS`]. Set via `_config().max_fps`, a
     /// positive whole number; there is no uncapped value. Desktop and
@@ -207,6 +211,7 @@ impl Default for Config {
             touch_buttons: 0,
             touch_stick: false,
             default_bindings: DefaultBindings::default(),
+            shown_actions: ShownActions::default(),
             max_fps: DEFAULT_MAX_FPS,
             android_version_code: 1,
             android_version_name: "1.0".into(),
@@ -298,12 +303,14 @@ impl Config {
         if let Some(b) = strict_bool(&tbl, "touch_stick", error_sink.as_deref_mut()) {
             config.touch_stick = b;
         }
-        config.default_bindings = crate::default_bindings::read(&tbl, &mut |msg| {
+        let mut report = |msg: String| {
             crate::msg::err!("{}", msg);
             if let Some(sink) = error_sink.as_deref_mut() {
                 *sink = Some(msg);
             }
-        });
+        };
+        config.default_bindings = crate::default_bindings::read(&tbl, &mut report);
+        config.shown_actions = ShownActions::read(&tbl, &mut report);
         if let Some(fps) = max_fps(&tbl, error_sink.as_deref_mut()) {
             config.max_fps = fps;
         }

@@ -1,5 +1,5 @@
 //! Pad Config capture flow. Mirror of `key_config.rs` for gamepad
-//! buttons, covering every action. Sequential, Pico-8 style: one
+//! buttons, covering every action the game shows. Sequential, Pico-8 style: one
 //! action highlighted at a time, the next bindable gamepad button
 //! press is captured (see `pad_map::BINDABLE_BUTTONS`; Start, Guide and
 //! the stick clicks are reserved). The left stick keeps firing the
@@ -17,9 +17,10 @@
 use super::PauseAction;
 use super::PauseMenu;
 use super::View;
+use super::capture;
 use super::grid::{CaptureScreen, draw_capture_screen};
 use super::inputs::{MenuInputs, PadConfigInputs};
-use crate::input::{ACTION_COUNT, ACTION_NAMES, GamepadFamily, button_label};
+use crate::input::{GamepadFamily, button_label};
 use crate::pad_map::PadMap;
 use crate::palette;
 use crate::palette::Pal;
@@ -39,39 +40,28 @@ impl PauseMenu {
             return Some(PauseAction::SetGamepadMap(PadMap::default()));
         }
         // Undo (BKSP or a stick click): clear the last capture. No-op at
-        // action 0.
+        // the first action.
         if pc.undo {
-            if let Some(state) = self.pad_config.as_mut()
-                && state.action_index > 0
-            {
-                state.action_index -= 1;
-                state.staging.overrides[state.action_index] = None;
+            if let Some(state) = self.pad_config.as_mut() {
+                capture::undo(
+                    &mut state.staging.overrides,
+                    &mut state.action_index,
+                    &self.actions,
+                );
             }
             return None;
         }
         let btn = pc.captured_button?;
         let state = self.pad_config.as_mut()?;
-        if state.action_index >= ACTION_COUNT {
-            return None;
-        }
-        // Exclusive bindings: reject if this button is already in
-        // another slot. Player stays on the current action until they
-        // pick a free button (or undo to revisit the conflicting
-        // slot).
-        let already_used = state
-            .staging
-            .overrides
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| i != state.action_index && *slot == Some(btn));
-        if already_used {
-            return None;
-        }
-        state.staging.overrides[state.action_index] = Some(btn);
-        state.action_index += 1;
-        if state.action_index >= ACTION_COUNT {
-            // Done. Drop the player on the Tester so they can verify
-            // their new bindings live, same as Key Config.
+        let complete = capture::bind(
+            &mut state.staging.overrides,
+            &mut state.action_index,
+            btn,
+            &self.actions,
+        );
+        if complete {
+            // Drop the player on the Tester so they can verify their new
+            // bindings live.
             let staged = state.staging.clone();
             self.view = View::InputTester;
             self.pad_config = None;
@@ -100,20 +90,13 @@ impl PauseMenu {
             return;
         };
 
-        let prompt = if state.action_index < ACTION_COUNT {
-            format!("Press button for: {}", ACTION_NAMES[state.action_index])
-        } else {
-            "Capture complete".to_string()
-        };
-        let rows: Vec<String> = ACTION_NAMES
+        let rows: Vec<(&str, &str)> = self
+            .actions
             .iter()
-            .enumerate()
             .map(|(i, name)| {
-                let label = match state.staging.overrides.get(i).copied().flatten() {
-                    Some(b) => button_label(b, family),
-                    None => "--",
-                };
-                format!("{name}: {label}")
+                let bound =
+                    state.staging.overrides[i].map_or("--", |button| button_label(button, family));
+                (name, bound)
             })
             .collect();
         // Guide is silently refused by the capture; the footer
@@ -121,9 +104,10 @@ impl PauseMenu {
         // A stick click (L3 or R3) undoes like BKSP, and Start on the
         // gamepad resets (parallels keyboard DEL).
         let screen = CaptureScreen {
-            prompt: &prompt,
+            ask: "Press button for",
+            short_ask: "Button",
             rows: &rows,
-            focus: state.action_index,
+            focus: self.actions.position(state.action_index),
             footer: "ESC CANCEL  -  BKSP/L3 UNDO  -  DEL/START RESET",
             stacked: &["ESC CANCEL", "BKSP/L3 UNDO", "DEL/START RESET"],
         };

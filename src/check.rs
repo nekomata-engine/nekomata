@@ -466,6 +466,13 @@ mod tests {
     }
 
     #[test]
+    fn a_mistake_in_the_action_names_fails_the_check() {
+        let vfs = project("function _config() return { action_names = { L1 = 5 } } end\n");
+        let err = script_error(check(&vfs, 1));
+        assert!(err.starts_with("_config: action_names.L1"), "{err}");
+    }
+
+    #[test]
     fn update_reads_pixels_from_an_empty_screen() {
         let vfs = project(
             "function _update()\n\

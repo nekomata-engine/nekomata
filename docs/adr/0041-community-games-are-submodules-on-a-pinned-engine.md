@@ -24,7 +24,9 @@ it. The site bundles it and plays it on its own page.
 release's web runtime for it.
 
 **The commit moves by pull request or issue**, so each version is looked at
-before it is published.
+before it is published. A game with `follow_releases` gets that issue from a
+workflow here when it publishes a release, so its repository needs no secret of
+ours. A person still accepts it, at the commit that was checked.
 
 **A repository that can't be fetched drops its game, not the site.** The
 build warns and publishes the rest. A pull request that adds or moves a game
@@ -48,6 +50,11 @@ agrees to the site hosting a playable copy.
 
 ## Consequences
 
+- An accepted version that came from a release is merged by a GitHub App once its
+  checks pass. One from the form isn't, because its author can edit the issue
+  between the reading and the label. The App's key
+  is a secret of this repository, and only the job that opens the pull request
+  uses it.
 - A clone of this repository has empty game folders until `npm run build` in
   `site/` fetches them.
 - The site's page around a game (`player.html`) has to keep working with every

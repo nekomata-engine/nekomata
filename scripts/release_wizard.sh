@@ -456,6 +456,13 @@ RESUME_AT_COMMIT=""
 # Set once stage 2's 'just ok' passes on this run; a run that skips stages 2-8
 # never sets it, so its push keeps the pre-push hook.
 GATE_PASSED=""
+mapfile -t behind < <(scripts/games_behind.sh)
+if ((${#behind[@]})); then
+  warn "these community games are on an older version than main's:"
+  printf '    %s\n' "${behind[@]}"
+  note "A pull moves them too once 'just setup' has been run in this clone."
+  if confirm "Update them?"; then run git submodule update -- "${behind[@]}"; fi
+fi
 if leftover_release_edits; then
   warn "a previous run stopped in stage 9 before the release commit; its edits are here:"
   git status --short

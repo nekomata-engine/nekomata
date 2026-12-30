@@ -50,14 +50,14 @@ impl PauseMenu {
                     self.view = View::KeyConfig;
                     self.key_config = Some(KeyConfigState {
                         staging: keymap.clone(),
-                        action_index: 0,
+                        action_index: self.actions.first(),
                     });
                 }
                 INPUT_ITEM_CONFIGURE_PAD => {
                     self.view = View::PadConfig;
                     self.pad_config = Some(PadConfigState {
                         staging: pad_map.clone(),
-                        action_index: 0,
+                        action_index: self.actions.first(),
                     });
                 }
                 _ => {}

@@ -41,6 +41,7 @@ end
 tests["an error names the field of a place or a 3D camera that isn't a number"] = function()
   expect_error("the 3D camera's yaw isn't a number", function() Poly3D.begin({ yaw = "left" }) end)
   expect_error("the 3D camera's zoom isn't a number", function() Poly3D.begin({ zoom = {} }) end)
+  expect_error("the 3D camera's horizon isn't a number", function() Poly3D.begin({ horizon = "high" }) end)
   expect_error("the 3D camera's x isn't a number", function() Poly3D.to_screen({ x = true }, 0, 0, 5) end)
   expect_error("to_screen needs a point", function() Poly3D.to_screen({}, 0, 0) end)
   Poly3D.begin({})
@@ -70,6 +71,12 @@ tests["a color that isn't a number is an error"] = function()
   Poly3D.begin({})
   expect_error("draw's color isn't a number", function() Poly3D.draw(BOX, {}, "red") end)
   expect_error("billboard's color isn't a number", function() Poly3D.billboard("tree", {}, 2, "red") end)
+end
+
+tests["an alpha that isn't a number is an error"] = function()
+  Poly3D.begin({})
+  expect_error("draw's alpha isn't a number", function() Poly3D.draw(BOX, {}, nil, "half") end)
+  expect_error("billboard's alpha isn't a number", function() Poly3D.billboard("tree", {}, 2, nil, false, {}) end)
 end
 
 tests["an error names what a mesh is missing"] = function()

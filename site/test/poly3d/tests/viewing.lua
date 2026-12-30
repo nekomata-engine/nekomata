@@ -42,6 +42,26 @@ tests["zoom is the pixels of one unit at a distance of 1"] = function()
   expect_at({ zoom = 300 }, { 1, 0, 10 }, 190, 90, 10)
 end
 
+tests["a horizon of its own moves the whole picture up, and keeps upright walls upright"] = function()
+  expect_at({ horizon = 72 }, { 0, 0, 10 }, 160, 72, 10)
+  expect_at({ horizon = 72 }, { 2, 1, 10 }, 192, 56, 10)
+  local camera = { y = 3, yaw = 0.4, zoom = 200, horizon = 72 }
+  local wall = Fixture.drawn(Poly3D.wall(4, 6, 9), { x = 3, z = 12 }, camera)[1]
+  Expect.near(wall[2].x, wall[3].x, "the foot of the wall's right side")
+  local x, y = Poly3D.to_screen(camera, 5, 0, 12)
+  Expect.near(wall[3].x, x, "x")
+  Expect.near(wall[3].y, y, "y")
+end
+
+tests["a face cut at the viewer and a billboard follow the horizon"] = function()
+  local floor, place = Poly3D.floor(4, 40, 9), { y = -2 }
+  local _, in_the_middle = Fixture.range(Fixture.drawn(floor, place), "y")
+  local _, raised = Fixture.range(Fixture.drawn(floor, place, { horizon = 72 }), "y")
+  Expect.near(raised, in_the_middle - 18, "the floor's near edge")
+  local tree = Fixture.scene({ horizon = 72 }, function() Poly3D.billboard("tree", { z = 10 }, 2) end)[1]
+  Expect.near(select(2, Fixture.range(tree, "y")), 72, "the billboard's foot")
+end
+
 tests["what is behind the viewer, or nearer than 1, is nowhere on screen"] = function()
   Expect.equal(Poly3D.to_screen({}, 0, 0, -10), nil, "behind")
   Expect.equal(Poly3D.to_screen({}, 0, 0, 0), nil, "at the viewer")

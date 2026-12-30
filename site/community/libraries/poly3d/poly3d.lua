@@ -100,9 +100,21 @@
 --   scene farther than that.
 -- - Positive `pitch` lifts the nose, `yaw` turns it to the right, and `roll`
 --   drops the right wing. Roll comes first, then pitch, then yaw.
+-- - The last argument of `draw` and `billboard` is an alpha, from 0 to 1, for
+--   water, glass or a ghost: `Poly3D.draw(LAKE, LAKE_PLACE, nil, 0.5)`. What is in
+--   front of it hides it, but it hides nothing. So everything see-through is drawn
+--   after the rest, in the order you ask for it: start with the farthest.
+-- - The horizon is in the middle of the screen while the 3D camera looks straight
+--   ahead. Its `horizon` puts it elsewhere, in pixels from the top. Pitch moves it
+--   too, but makes walls lean. With `horizon` they stay upright.
 -- - A mesh is checked when it's first drawn, and not again. You can move its
---   points and change its colors later, but a mistake you make then is an error
---   inside this file. To repeat a sprite that showed once, make a new mesh.
+--   points and change its colors or `uv` later, but a mistake you make then is an
+--   error inside this file. To repeat a sprite that showed once, make a new mesh.
+-- - `draw` copies what it needs, so one mesh can change between two draws of a
+--   frame. To shade faces by the way they point, set their colors before each draw.
+-- - To make a floor or a wall of repeated tiles scroll, move its place by less than
+--   one tile, such as `z = -(distance % 4)` with tiles of 4. The jump back doesn't
+--   show.
 -- - Drawing makes no new tables, so keep your places and your fog in tables too,
 --   as above, instead of writing them out in `_draw`.
 -- - A billboard's place is the middle of its picture's bottom. It isn't turned:
@@ -149,6 +161,7 @@ local NEAR = 1
 ---@field yaw? number
 ---@field roll? number
 ---@field zoom? number how many pixels wide one unit is at a distance of 1. Half the screen's width when left out
+---@field horizon? number how many pixels from the top of the screen the point straight ahead is. Half the screen's height when left out
 
 ---@class Poly3D.Mesh
 ---@field points number[][] each `{ x, y, z }`
@@ -185,7 +198,7 @@ local function is_number_or_nil(value)
 end
 
 local PLACE_FIELDS = { "x", "y", "z", "pitch", "yaw", "roll", "scale" }
-local CAMERA_FIELDS = { "x", "y", "z", "pitch", "yaw", "roll", "zoom" }
+local CAMERA_FIELDS = { "x", "y", "z", "pitch", "yaw", "roll", "zoom", "horizon" }
 
 -- Looks at the fields of a place or a 3D camera. `draw` and `billboard` run for
 -- each object, so they only do this once their maths has failed.
@@ -321,14 +334,21 @@ local cut_x, cut_y, cut_d, cut_u, cut_v = {}, {}, {}, {}, {}
 -- a u and a v of 1 are.
 local batches = {}
 local FLAT, SHEET = {}, {} -- the keys of those two
--- The batches that this frame uses, in the order they came up.
+-- The see-through batches that were ever drawn: a list for each picture. Unlike
+-- the others, a picture can need several in a frame, because they are drawn in the
+-- order the game asks for.
+local see_through_batches = {}
+-- The batches that this frame uses, in the order they came up. The see-through
+-- ones are apart, because they are drawn last.
 local frame_batches, batch_count = {}, 0
+local frame_see_through, see_through_count = {}, 0
 local frame = 0
 local is_drawing = false
 
 -- The batch being filled, and what it's for. The rest is its own fields, kept
 -- here while it's filled, because that is faster.
 local batch, chosen
+local chosen_alpha = 1
 local triangles, used, u_size, v_size = {}, 0, 0, 0
 
 -- A copy of the scene's fog, or nil. The engine refuses a table with more fields.
@@ -434,7 +454,7 @@ local function view_from(camera, into)
     m[1], m[5], m[9], -(m[1] * x + m[5] * y + m[9] * z),
     m[2], m[6], m[10], -(m[2] * x + m[6] * y + m[10] * z),
     m[3], m[7], m[11], -(m[3] * x + m[7] * y + m[11] * z))
-  Poly3D.perspective(zoom_of(camera), neko.GAME_W / 2, neko.GAME_H / 2, lens)
+  Poly3D.perspective(zoom_of(camera), neko.GAME_W / 2, camera.horizon or neko.GAME_H / 2, lens)
   return Poly3D.combine(m, lens, into)
 end
 
@@ -462,8 +482,8 @@ function Poly3D.begin(camera, scene_fog)
   -- A billboard leans with the scene, and hangs upside down if the scene does.
   local roll, way_up = camera.roll or 0, math.cos(camera.pitch or 0) < 0 and -1 or 1
   zoom, right_x, right_y = zoom_of(camera), math.cos(roll) * way_up, -math.sin(roll) * way_up
-  frame, batch_count = frame + 1, 0
-  batch, chosen = nil, nil
+  frame, batch_count, see_through_count = frame + 1, 0, 0
+  batch, chosen, chosen_alpha = nil, nil, 1
   is_drawing = true
 end
 
@@ -495,18 +515,51 @@ local function new_batch(picture)
   return { triangles = {}, options = options }
 end
 
--- Makes `add` put its triangles into the batch of this picture.
+local function solid_batch(picture)
+  local found = batches[picture]
+  if not found then
+    found = new_batch(picture)
+    batches[picture] = found
+  end
+  return found
+end
+
+-- A see-through batch of this picture that the frame doesn't use yet.
+local function unused_see_through_batch(picture)
+  local list = see_through_batches[picture]
+  if not list then
+    list = {}
+    see_through_batches[picture] = list
+  end
+  for i = 1, #list do
+    if list[i].frame ~= frame then return list[i] end
+  end
+  list[#list + 1] = new_batch(picture)
+  return list[#list]
+end
+
+-- Makes what is drawn next this see-through. 1 is solid.
+local function choose_alpha(alpha)
+  if alpha == chosen_alpha then return end
+  if batch then batch.used = used end
+  batch, chosen, chosen_alpha = nil, nil, alpha
+end
+
+-- Makes `add` put its triangles into a batch of this picture.
 local function choose(picture)
   if batch then batch.used = used end
-  batch, chosen = batches[picture], picture
-  if not batch then
-    batch = new_batch(picture)
-    batches[picture] = batch
-  end
+  local is_solid = chosen_alpha >= 1
+  batch, chosen = is_solid and solid_batch(picture) or unused_see_through_batch(picture), picture
   if batch.frame ~= frame then
     batch.frame, batch.used, batch.options.fog = frame, 0, fog
-    batch_count = batch_count + 1
-    frame_batches[batch_count] = batch
+    if is_solid then
+      batch_count = batch_count + 1
+      frame_batches[batch_count] = batch
+    else
+      batch.options.alpha = chosen_alpha
+      see_through_count = see_through_count + 1
+      frame_see_through[see_through_count] = batch
+    end
     -- Asked again in each frame, because live reload can bring another image,
     -- and the game another number of columns.
     batch.u_size, batch.v_size = size_of(picture)
@@ -609,14 +662,16 @@ end
 
 -- Draws `mesh` at a place: a table with `x, y, z` and so on, or a matrix.
 -- `color` replaces the colors of all its faces, for a flash or a shadow. On a
--- picture it's the tint.
+-- picture it's the tint. With an `alpha` below 1 it's see-through.
 ---@param mesh Poly3D.Mesh
 ---@param place Poly3D.Place|Poly3D.Matrix
 ---@param color? integer a gfx.COLOR_* constant
-function Poly3D.draw(mesh, place, color)
+---@param alpha? number 0 to 1. 1 when left out
+function Poly3D.draw(mesh, place, color, alpha)
   check(is_drawing, "call begin before draw")
   check(type(place) == "table", "draw needs a place, a table with x, y and z")
   if color then check(type(color) == "number", "draw's color isn't a number") end
+  if alpha then check(type(alpha) == "number", "draw's alpha isn't a number") end
   local one_sprite = checked[mesh]
   if not one_sprite then
     local problem = problem_with(mesh)
@@ -653,7 +708,8 @@ function Poly3D.draw(mesh, place, color)
       xs[i], ys[i] = m1 * x + m2 * y + m3 * z + m4, m5 * x + m6 * y + m7 * z + m8
     end
   end
-  if not is_in_front then return end
+  if not is_in_front or alpha and alpha <= 0 then return end
+  choose_alpha(alpha or 1)
 
   local left, top, right, bottom = left, top, right, bottom
   local faces, both_sides = mesh.faces, mesh.both_sides
@@ -693,24 +749,27 @@ end
 -- Stands a picture at a place, always facing the viewer: a sprite's number, or
 -- an image's name. The middle of its bottom is at the place's `x, y, z`. It is
 -- `height` high, times the place's `scale`, and as wide as the picture asks for.
--- `color` is its tint, and `is_mirrored` swaps its left and right.
+-- `color` is its tint, `is_mirrored` swaps its left and right, and with an `alpha`
+-- below 1 it's see-through.
 ---@param picture Poly3D.Picture
 ---@param place Poly3D.Place it isn't turned: a billboard has no pitch, yaw or roll
 ---@param height number
 ---@param color? integer a gfx.COLOR_* constant
 ---@param is_mirrored? boolean
-function Poly3D.billboard(picture, place, height, color, is_mirrored)
+---@param alpha? number 0 to 1. 1 when left out
+function Poly3D.billboard(picture, place, height, color, is_mirrored, alpha)
   check(is_drawing, "call begin before billboard")
   local problem = problem_with_picture(picture)
   check(not problem, problem)
   check(type(place) == "table" and not place[1], "billboard needs a place, a table with x, y and z")
   check(type(height) == "number", "billboard needs a height")
   if color then check(type(color) == "number", "billboard's color isn't a number") end
+  if alpha then check(type(alpha) == "number", "billboard's alpha isn't a number") end
 
   local scale = place.scale or 1
   local passed, foot_x, foot_y, d = pcall(Poly3D.apply, view, place.x or 0, place.y or 0, place.z or 0)
   if not passed or type(scale) ~= "number" then check_fields(place, "place", PLACE_FIELDS) end
-  if d < NEAR then return end
+  if d < NEAR or alpha and alpha <= 0 then return end
   foot_x, foot_y = foot_x / d, foot_y / d
   local u, v, width_px, height_px = 0, 0, size_of(picture)
   local high = height * scale * zoom / d
@@ -718,6 +777,7 @@ function Poly3D.billboard(picture, place, height, color, is_mirrored)
   local reach = high + wide
   if foot_x + reach < left or foot_x - reach > right or foot_y + reach < top or foot_y - reach > bottom then return end
 
+  choose_alpha(alpha or 1)
   -- The sprites of one sheet share a batch, each with its own part of the sheet.
   if type(picture) == "number" then
     u, v = cell_of(picture)
@@ -737,15 +797,12 @@ function Poly3D.billboard(picture, place, height, color, is_mirrored)
   add(ax, ay, d, left_u, v, cx, cy, d, right_u, low_v, ex, ey, d, left_u, low_v, color or NO_TINT)
 end
 
--- Draws everything since `begin`, and returns the number of triangles.
----@return integer
-function Poly3D.finish()
-  check(is_drawing, "call begin before finish")
-  is_drawing = false
-  if batch then batch.used = used end
+-- Hands the first `length` batches of a list to the engine. Returns how many
+-- triangles they have.
+local function hand_over(list, length)
   local count = 0
-  for i = 1, batch_count do
-    local done = frame_batches[i]
+  for i = 1, length do
+    local done = list[i]
     local values = done.triangles
     -- The engine draws the whole table, so what an earlier frame left has to go.
     for n = #values, done.used + 1, -1 do values[n] = nil end
@@ -754,6 +811,17 @@ function Poly3D.finish()
     count = count + done.used / 16
   end
   return math.floor(count)
+end
+
+-- Draws everything since `begin`, and returns the number of triangles.
+---@return integer
+function Poly3D.finish()
+  check(is_drawing, "call begin before finish")
+  is_drawing = false
+  if batch then batch.used = used end
+  -- A see-through batch only shows what was drawn before it.
+  local solid = hand_over(frame_batches, batch_count)
+  return solid + hand_over(frame_see_through, see_through_count)
 end
 
 -- Where the point x, y, z of the scene is on screen, and its distance. Returns

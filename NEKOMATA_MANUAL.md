@@ -147,6 +147,10 @@ my_game/
   .gitignore         -- written by init
   .zed/
     tasks.json       -- written by init --editor zed, then yours: nekomata's commands as Zed tasks
+  .github/
+    workflows/
+      check.yml      -- written by init --github, then yours: checks and releases the game on GitHub
+  .nekomata-version  -- written by init --github, then yours: the version GitHub checks the game on
   meta/
     nekomata.lua     -- written by init, updated by refresh: API type stubs
   NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
@@ -197,7 +201,9 @@ Run with:
   `music/`, `data/`, `images/` folders.
   Run it again in an existing project to add the files it lacks; it never
   overwrites one. `--editor zed` also adds nekomata's commands to the Zed code
-  editor (see [Zed tasks](#zed-tasks)).
+  editor (see [Zed tasks](#zed-tasks)), and `--github` adds the workflow that
+  checks and releases your game on GitHub (see
+  [Checking a game on GitHub](#checking-a-game-on-github)).
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
   images and sfx reload on save; [Reset](#reset) re-runs `_init`).
 - `nekomata run path/to/my_game` to run without live-reload.
@@ -264,7 +270,27 @@ directory, like `nekomata dev` or `nekomata export`.
 ### Checking a game on GitHub
 
 If your game is in a GitHub repository, GitHub can check it on every pull
-request. Add `.github/workflows/check.yml`:
+request, and release its new versions. Run this in the project's folder, whether
+the project is new or not:
+
+```sh
+nekomata init --github
+```
+
+It writes `.github/workflows/check.yml`, with the job below and the one of
+[Releasing a game on GitHub](#releasing-a-game-on-github), and
+`.nekomata-version`, with the version of Nekomata you run (not from a development
+build). Both are yours to edit: nothing overwrites them, and a file that is
+already there is skipped. A game that another workflow of yours checks gets no
+second one, and a game that releases itself with `gh release create` gets the
+check job alone. If the version in `main.lua` is missing, isn't three numbers, or
+is a finished one that the first push would release, it says so.
+
+GitHub only reads workflows at the root of a repository. In a subfolder of one,
+`init --github` writes neither file: add the workflow at the root by hand, with
+the `folder` setting below.
+
+To write it by hand, add `.github/workflows/check.yml`:
 
 ```yaml
 name: check
@@ -282,6 +308,7 @@ jobs:
 It installs Nekomata, runs `./run_tests.sh` if your repository has one, then
 `nekomata check` on the game. The version it installs is the one in a file named
 `.nekomata-version`, such as `4.2.0`, or the latest release without that file.
+Change that version when you update Nekomata.
 
 Two settings go under `with:`, below `uses:`, when you need them:
 
@@ -301,7 +328,12 @@ Two settings go under `with:`, below `uses:`, when you need them:
 
 GitHub can also release your game: when you merge a new version number, it tags
 that commit and publishes a release. Write the version in your code, on a line
-such as `VERSION = "1.2.3"`, and add a job to `.github/workflows/check.yml`:
+such as `VERSION = "1.2.3"`. A new project starts with `0.1.0-dev` in `main.lua`,
+which isn't released: drop `-dev` when the version is finished.
+
+`nekomata init --github` writes the job that does it. If you have a
+`.github/workflows/check.yml` without it, add it there. `needs` is the name of
+the job that checks the game:
 
 ```yaml
   release:
@@ -311,7 +343,6 @@ such as `VERSION = "1.2.3"`, and add a job to `.github/workflows/check.yml`:
     uses: nekomata-engine/nekomata/.github/workflows/game-release.yml@main
     with:
       version_file: main.lua
-      name: My Game
 ```
 
 It runs after the `check` job, so a version that fails its checks isn't released.

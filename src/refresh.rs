@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn dry_run_writes_nothing_on_clean_project() {
         let dir = tempdir().unwrap();
-        crate::init::run(dir.path().to_str().unwrap(), None).unwrap();
+        crate::init::run(dir.path().to_str().unwrap(), None, false).unwrap();
         let before: Vec<_> = init::template_files()
             .into_iter()
             .filter(|t| t.ownership == Ownership::Engine)
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn yes_overwrites_diverged_engine_files_but_leaves_user_files() {
         let dir = tempdir().unwrap();
-        crate::init::run(dir.path().to_str().unwrap(), None).unwrap();
+        crate::init::run(dir.path().to_str().unwrap(), None, false).unwrap();
         // Diverge an engine-managed file and a user file.
         let nekomata_md = dir.path().join("NEKOMATA_MANUAL.md");
         let main_lua = dir.path().join("main.lua");

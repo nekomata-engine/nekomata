@@ -13,6 +13,10 @@
 -- * Functions stored in `State` keep their old code. Store a key (such as
 --   a scene name) and look the function up by it.
 
+-- The game's version. On GitHub, `nekomata init --github` adds a workflow
+-- that releases each new one, but never one that ends in `-dev`.
+local VERSION = "0.1.0-dev"
+
 function _config()
   ---@type Nekomata.Config
   return { name = "Game", game_id = "com.nekomata.YOURGAMENAME" }

@@ -146,13 +146,14 @@ button { cursor: pointer; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 28px 24px; margin-block: 24px 28px; }
 .cards.small { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; margin: 16px 0 0; }
+.cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .card { display: block; color: inherit; text-decoration: none; line-height: 1.4; }
 .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; image-rendering: pixelated; }
 .card b { display: block; margin-top: 10px; font-size: 18px; }
 .card span:last-child { color: var(--soft); }
 .field .card span:last-child { color: inherit; }
-.card:hover b { color: var(--link); text-decoration: underline; }
-.card:hover img, .card:hover .tilebox, .card:hover .poster, .card:hover .blank { box-shadow: 0 0 0 4px var(--pink); }
+a.card:hover b { color: var(--link); text-decoration: underline; }
+a.card:hover img, .card:hover .tilebox, .card:hover .poster, .card:hover .blank { box-shadow: 0 0 0 4px var(--pink); }
 .small .card span { display: none; }
 .blank { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--night); color: var(--peach); font: 32px/1 Monogram, monospace; text-align: center; padding: 8px; }
 .tilebox { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--night); padding: 8px; overflow: hidden; }
@@ -340,7 +341,7 @@ td code { overflow-wrap: normal; }
 .crumb { margin-bottom: 12px; }
 .item { align-items: start; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin-top: 24px; }
 .about h2 { font-size: 32px; margin-bottom: 12px; }
-.playground + .about { margin-top: 40px; max-width: 640px; }
+:is(.playground, .playground + .cards) + .about { margin-top: 40px; max-width: 640px; }
 /* As big as fits in the window with its buttons. */
 .theater { width: min(100%, max(320px, (100vh - var(--menu) - 140px) * 16 / 9)); margin-top: 28px; background: var(--deep); color: #e6e7f2; }
 .theater + .about { margin-top: 32px; max-width: 640px; }
@@ -376,7 +377,7 @@ td code { overflow-wrap: normal; }
   body { font-size: 16px; }
   .sounds.big { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 14px; }
-  .cards.items { grid-template-columns: minmax(0, 1fr); }
+  .cards.items, .cards.three { grid-template-columns: minmax(0, 1fr); }
   .sheet dl > div, .tree li { grid-template-columns: minmax(0, 1fr); }
   .sheet dd { grid-column: 1; }
   .targets ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }

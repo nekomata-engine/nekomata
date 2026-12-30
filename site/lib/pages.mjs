@@ -114,11 +114,18 @@ function playground(game, prefix) {
 const card = (game, prefix) => html`<li><a class="card" href="${prefix}${game.page}">
   <img src="${prefix}${game.shot}" alt="" loading="lazy" width="320" height="180"><b>${game.title}</b><span>${game.blurb}</span></a></li>`;
 
+/** A picture of each scene of an item's demo. `link` is the page they open, if any. */
+const sceneCards = (scenes, prefix, link) => html`<ul class="cards three">${scenes.map((s) => {
+  const inside = html`<img src="${prefix}${s.shot}" alt="${s.alt}" loading="lazy" width="320" height="180"><b>${s.title}</b><span>${s.text}</span>`;
+  return html`<li>${link ? html`<a class="card" href="${prefix}${link}">${inside}</a>` : html`<div class="card">${inside}</div>`}</li>`;
+})}</ul>`;
+
 const install = (id, name, command, on) => html`<div class="install"${!on && raw(" hidden")} id="install-${id}" data-name="${name}">${codeBlock(command, "sh")}</div>`;
 
 export function homePage({ hero, demo, sounds, examples, items, version }) {
   // One of each kind that has a picture and can be used in a game.
   const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound && i.kind.id !== "games").slice(0, 5);
+  const poly3d = items.find((i) => i.id === "libraries/poly3d");
   // Rooftops already plays at the top of the page.
   const games = items.filter((i) => i.kind.id === "games" && i.id !== "games/rooftops").slice(0, 4);
   return page({
@@ -150,6 +157,13 @@ ${games.length > 0 && html`<section class="wrap" id="games">
   <p class="lead">These are full games. You can play them in the browser and read their source.</p>
   <ul class="cards">${games.map((i) => itemCard(i, ""))}</ul>
   <p><a href="community/index.html#games">See all the games</a></p>
+</section>`}
+
+${poly3d && html`<section class="wrap" id="scenes-3d">
+  <h2>Simple 3D</h2>
+  <p class="lead">Nekomata is a 2D engine, but it can also draw simple 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo to go to the next scene.</p>
+  ${sceneCards(poly3d.demo.scenes, "", poly3d.page)}
+  <p><a href="manual/graphics.html#3d-with-a-triangle-batch">Read about 3D in the manual</a></p>
 </section>`}
 
 <section class="wrap">
@@ -452,7 +466,8 @@ export function itemPage({ item, version }) {
   <p class="crumb"><a href="../index.html">Community</a> / ${kind.title}</p>
   <h1>${item.title}</h1>
   <p class="lead">${item.description}</p>
-  ${wide ? html`${show}${side}` : html`<div class="split item"><div>${show}${swatches}</div>${side}</div>`}
+  ${wide && item.demo && html`<p>${item.demo.text}</p>`}
+  ${wide ? html`${show}${item.demo && sceneCards(item.demo.scenes, "../../")}${side}` : html`<div class="split item"><div>${show}${swatches}</div>${side}</div>`}
 </div>`,
   });
 }

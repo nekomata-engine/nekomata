@@ -100,6 +100,11 @@ test("an item's mistakes are named", () => {
   assert.match(problemsAfter(setMeta({ license: "toString" })), /"license" must be one of/);
   assert.match(problemsAfter(setMeta({ url: "javascript:alert(1)" })), /"url" must start with https/);
   assert.match(problemsAfter(setMeta({ title: undefined })), /needs "title"/);
+  const scene = { id: "race", title: "Race", text: "t", alt: "a" };
+  assert.equal(problemsAfter(setMeta({ demo: { text: "Press K.", scenes: [scene] } })), "");
+  for (const demo of [{ scenes: [scene] }, { text: "t" }, { text: "t", scenes: [{ ...scene, alt: "" }] }, { text: "t", scenes: [{ ...scene, id: "../race" }] }, { text: "t", scenes: [null] }]) {
+    assert.match(problemsAfter(setMeta({ demo })), /"demo" needs a "text" and "scenes"/);
+  }
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "run.exe"), "")), /run\.exe: only/);
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "two.wav"), "")), /needs one instrument/);
   assert.match(problemsAfter((dir) => rmSync(join(dir, "item.json"))), /item\.json is missing/);

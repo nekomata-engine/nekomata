@@ -136,6 +136,7 @@ function describe(item) {
     case "snippets":
     case "libraries":
       item.game = makeGame({ ...shared, path: item.dir });
+      for (const scene of item.demo?.scenes ?? []) scene.shot = shotOf(`${shared.id}-${scene.id}`);
       break;
     case "palettes":
       item.colors = pngColors(file("palette.png"));

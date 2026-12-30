@@ -32,7 +32,7 @@ function _draw() gfx.clear(1) end`;
 const desktop = { viewport: { width: 1280, height: 800 } };
 const phone = { viewport: { width: 390, height: 844 } };
 
-for (const path of ["", "changelog.html", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html", "community/games/rooftops.html"]) {
+for (const path of ["", "changelog.html", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html", "community/libraries/poly3d.html", "community/games/rooftops.html"]) {
   test(`/${path} opens, and fits a phone`, () =>
     visit(path, phone, async (page) => {
       assert.ok(await page.locator("h1").first().isVisible());
@@ -106,6 +106,50 @@ test("the front page shows games besides the one at its top, and each opens its 
     await page.waitForURL("**/community/games/*.html");
     assert.equal(await page.locator("h1").textContent(), title);
   }));
+
+/** The scenes of poly3d's demo: their titles, once each picture has loaded. */
+async function scenesIn(list) {
+  const pictures = list.locator("img");
+  for (const picture of await pictures.all()) {
+    await picture.scrollIntoViewIfNeeded();
+    assert.ok(await picture.getAttribute("alt"));
+    assert.equal(await picture.evaluate((img) => img.decode().then(() => img.naturalWidth)), 320);
+  }
+  return list.locator("b").allTextContents();
+}
+const SCENES = ["Space flight", "Kart race", "Temple room"];
+
+test("the front page shows three 3D scenes under the games, and each opens the library", () =>
+  visit("", desktop, async (page) => {
+    const section = page.locator("#games + #scenes-3d");
+    assert.deepEqual(await scenesIn(section), SCENES);
+    for (const title of SCENES) {
+      await section.locator("a", { hasText: title }).click();
+      await page.waitForURL("**/community/libraries/poly3d.html");
+      await page.goBack();
+    }
+  }));
+
+test("the poly3d page shows its demo's scenes, and says how to switch", () =>
+  visit("community/libraries/poly3d.html", desktop, async (page) => {
+    assert.ok(await page.getByText("Press K to go to the next one.").isVisible());
+    assert.deepEqual(await scenesIn(page.locator(".playground + .cards")), SCENES);
+  }));
+
+for (const path of ["", "community/libraries/poly3d.html"]) {
+  test(`/${path} fits a phone 360 px wide with larger text`, () =>
+    visit(path, { viewport: { width: 360, height: 780 } }, async (page) => {
+      await page.evaluate(() => {
+        const sizes = [...document.querySelectorAll("main *")].map((el) => [el, parseFloat(getComputedStyle(el).fontSize)]);
+        for (const [el, size] of sizes) el.style.fontSize = `${size * 1.2}px`;
+      });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+      for (const text of await page.locator(".cards.three :is(b, span)").all()) {
+        const { x, width } = await text.boundingBox();
+        assert.ok(x >= 0 && x + width <= 360);
+      }
+    }));
+}
 
 test("a community game runs on the engine it names, until Stop", () =>
   visit("community/games/rooftops.html", desktop, async (page) => {

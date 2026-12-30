@@ -35,9 +35,10 @@ npm run test:games     # starts every game on the site
   that isn't listed lands under "More", and the build says so.
 - **Pictures of games** are in `shots/`, taken by `npm run shots` after a
   build. It needs Playwright (`npm i --no-save playwright`) and only takes the
-  missing ones; name a game to retake it. The workflow does this for new
-  community items, so contributors don't have to. Community games get a new
-  picture on every build and it isn't in git, so it always shows the version
+  missing ones; name a game to retake it. A library's demo with several scenes
+  gets a picture of each (`demo` in its `item.json`). The workflow does this
+  for new community items, so contributors don't have to. Community games get a
+  new picture on every build and it isn't in git, so it always shows the version
   that the page plays.
 - **Sounds** are bounced from the factory presets with `nekomata bounce`.
 - **Community items** are folders under `community/`: see

@@ -26,27 +26,35 @@ local RAINBOW = {
   { gfx.COLOR_PEACH,  gfx.COLOR_INDIGO },
 }
 
--- What every side of the cube shows. The rainbow runs through the dots.
+-- What every side of the cube shows: nekomata's own cat, with its two tails.
+-- The rainbow runs through the dots, a frame around it.
 local CAT = {
-  "..............",
-  "..o........o..",
-  ".o#o......o#o.",
-  ".o##o....o##o.",
-  ".o#^#oooo#^#o.",
-  ".o##########o.",
-  ".o##########o.",
-  ".o##o####o##o.",
-  ".o##o####o##o.",
-  ".o####^^####o.",
-  ".o##########o.",
-  "..o########o..",
-  "...oooooooo...",
-  "..............",
+  "....................",
+  "....................",
+  "..oooooooooooooooo..",
+  "..ooooooooo#oooo#o..",
+  "..o!ooo!ooo#oooo#o..",
+  "..o#####ooo#oooo#o..",
+  "..o#o#o#oooo#ooo#o..",
+  "..o##^##oooo##o#oo..",
+  "..o#####ooooo##ooo..",
+  "..o#####ooooo#oooo..",
+  "..oo###oooooo#oooo..",
+  "..oo####ooooo#oooo..",
+  "..oo#####ooo#ooooo..",
+  "..o#######o##ooooo..",
+  "..o###o#####oooooo..",
+  "..o###o####ooooooo..",
+  "..o###o####ooooooo..",
+  "..oooooooooooooooo..",
+  "....................",
+  "....................",
 }
 local CAT_COLORS = {
-  ["#"] = { gfx.COLOR_WHITE, gfx.COLOR_LIGHT_GRAY },
+  ["#"] = { gfx.COLOR_PEACH, gfx.COLOR_BROWN },
   o = { gfx.COLOR_DARK_BLUE, gfx.COLOR_BLACK },
-  ["^"] = { gfx.COLOR_PINK, gfx.COLOR_RED },
+  ["^"] = { gfx.COLOR_PINK, gfx.COLOR_DARK_PURPLE },
+  ["!"] = { gfx.COLOR_RED, gfx.COLOR_DARK_PURPLE },
 }
 
 local TITLE = {
@@ -175,7 +183,7 @@ for row = 1, #CAT do
   cube_tiles[row] = {}
 end
 
--- The cat stands still, and rings of the rainbow run outwards behind it.
+-- The cat stands still, and the rainbow runs outwards through its frame.
 local function add_cube()
   local middle = (#CAT + 1) / 2
   for row, line in ipairs(CAT) do

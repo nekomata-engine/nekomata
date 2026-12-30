@@ -320,6 +320,7 @@ you have tagged it.
 
 - `version_file` is the file with the version. The first `version = "1.2.3"` in it
   counts, in capitals or not. Without this setting, it is `main.lua`.
+  A version such as `1.3.0-dev` is never released.
 - `name` goes before the version in the release's title. Without it, that is the
   repository's name.
 - `notes` is the folder of your release notes, `docs/releases` unless you set it.

@@ -297,6 +297,40 @@ Two settings go under `with:`, below `uses:`, when you need them:
   they aren't at the root of the repository.
 - `more` is more commands to run, one per line, from that folder.
 
+### Releasing a game on GitHub
+
+GitHub can also release your game: when you merge a new version number, it tags
+that commit and publishes a release. Write the version in your code, on a line
+such as `VERSION = "1.2.3"`, and add a job to `.github/workflows/check.yml`:
+
+```yaml
+  release:
+    needs: check
+    permissions:
+      contents: write
+    uses: nekomata-engine/nekomata/.github/workflows/game-release.yml@main
+    with:
+      version_file: main.lua
+      name: My Game
+```
+
+It runs after the `check` job, so a version that fails its checks isn't released.
+On a pull request it releases nothing and says in its summary what a merge would
+release. On the main branch it releases the version if `v1.2.3` isn't a tag yet,
+so the first merge after you add the job releases the version you have now, unless
+you have tagged it.
+
+- `version_file` is the file with the version. The first `version = "1.2.3"` in it
+  counts, in capitals or not. Without this setting, it is `main.lua`.
+  A version such as `1.3.0-dev` is never released.
+- `name` goes before the version in the release's title. Without it, that is the
+  repository's name.
+- `notes` is the folder of your release notes, `docs/releases` unless you set it.
+  For version 1.2.3 it reads `1.2.3.md` there. Without that file, the notes are
+  GitHub's list of the pull requests merged since the last release.
+
+The release has your code but no builds: `nekomata export` makes those.
+
 ### Zed tasks
 
 `nekomata init --editor zed` also writes `.zed/tasks.json`, so you can start

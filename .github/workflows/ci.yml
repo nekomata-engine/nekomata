@@ -39,6 +39,7 @@ jobs:
       examples: ${{ steps.filter.outputs.examples }}
       site: ${{ steps.filter.outputs.site }}
       game_check: ${{ steps.filter.outputs.game_check }}
+      game_release: ${{ steps.filter.outputs.game_release }}
       zed: ${{ steps.filter.outputs.zed }}
       vscode: ${{ steps.filter.outputs.vscode }}
     steps:
@@ -69,13 +70,14 @@ jobs:
             echo "examples=true" >> "$GITHUB_OUTPUT"
             echo "site=true" >> "$GITHUB_OUTPUT"
             echo "game_check=true" >> "$GITHUB_OUTPUT"
+            echo "game_release=true" >> "$GITHUB_OUTPUT"
             echo "zed=true" >> "$GITHUB_OUTPUT"
             echo "vscode=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
-          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^\.out-of-scope/|^\.claude/|^examples/|^site/|^editors/|^\.github/(workflows/(site(-build)?|community-game(-releases)?|game-check)\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
+          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^\.out-of-scope/|^\.claude/|^examples/|^site/|^editors/|^\.github/(workflows/(site(-build)?|community-game(-releases)?|game-check|game-release)\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
                     printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md|\.github/ISSUE_TEMPLATE/community_game\.yml|editors/([^/]+/)?snippets/.+'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
@@ -93,6 +95,11 @@ jobs:
             echo "game_check=true" >> "$GITHUB_OUTPUT"
           else
             echo "game_check=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^\.github/workflows/(game-release|ci)\.yml$'; then
+            echo "game_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "game_release=false" >> "$GITHUB_OUTPUT"
           fi
           # `just check-zed` is in the justfile, so a change there runs it too.
           if printf '%s\n' "$changed" | grep -qE '^editors/zed/|^justfile$|^\.github/workflows/ci\.yml$'; then
@@ -473,6 +480,18 @@ jobs:
       folder: examples/notetris
       more: nekomata check ../hello_nekomata.lua
 
+  game-release:
+    # Tries the workflow that games in other repositories call, on the engine's
+    # own version. Only on a PR, where it says what it would release: on `main`
+    # it would try to release the engine.
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.game_release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/game-release.yml
+    with:
+      version_file: Cargo.toml
+
   zed:
     # The Zed plug-in is a crate of its own that no other job builds.
     name: zed plug-in
@@ -535,7 +554,7 @@ jobs:
     # when every job it needs either succeeded or was skipped.
     name: ci ok
     if: always()
-    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android, site, game-moves, game-check, zed, vscode]
+    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android, site, game-moves, game-check, game-release, zed, vscode]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:

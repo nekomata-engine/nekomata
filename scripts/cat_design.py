@@ -11,7 +11,7 @@ at x = 8. A point is (x, y), or (x, y, SHARP) for a corner that stays a corner.
 - `svg(coat)` curves through the points, `svg(coat, "polygons")` joins them
   with straight lines, and `svg(coat, "silhouette")` fills them with one color.
 - `mesh(coat)` is a 3D model. The face, the markings and the tails are the same
-  points, laid on a body with the same proportions.
+  points, painted on a body with the same proportions.
 - `SPRITES` are drawn by hand: at 16 pixels every pixel is a decision.
 
 Only the standard library is used here.
@@ -314,46 +314,69 @@ def cut_to_triangles(points):
     return [*out, left]
 
 
-def cut_to_fit(shape, triangle):
-    """The part of a flat outline that lies in a flat triangle."""
-    if area(triangle) < 0:
-        triangle = triangle[::-1]
-    for a, b in zip(triangle, triangle[1:] + triangle[:1]):
-        kept = []
-        for p, q in zip(shape, shape[1:] + shape[:1]):
-            here, there = area([a, b, p]), area([a, b, q])
-            if here >= 0:
-                kept.append(p)
-            if (here > 0 > there) or (here < 0 < there):
-                t = here / (here - there)
-                kept.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
-        shape = kept
-        if len(shape) < 3:
-            return []
-    return shape
+def split(shape, a, b):
+    """Cuts a flat shape along the line through a and b: (the left part, the right part)."""
+    left, right = [], []
+    for p, q in zip(shape, shape[1:] + shape[:1]):
+        here, there = area([a, b, p]), area([a, b, q])
+        if here >= 0:
+            left.append(p)
+        if here <= 0:
+            right.append(p)
+        if (here > 0 > there) or (here < 0 < there):
+            t = here / (here - there)
+            middle = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+            left.append(middle)
+            right.append(middle)
+    return [part if len(part) > 2 and abs(area(part)) > 1e-6 else [] for part in (left, right)]
 
 
-def laid_on(points, surface, colour, lift):
-    """A flat shape laid on the front of a surface, `lift` above it."""
+def is_convex(points):
+    turns = [area([a, b, c]) for a, b, c in zip(points, points[1:] + points[:1], points[2:] + points[:2])]
+    return all(t >= 0 for t in turns)
+
+
+def painted(surface, paint):
+    """A surface with flat shapes painted on its front: `paint` is (colour, points), the last on top.
+
+    The shapes are cut out of the surface's own triangles, so they lie exactly
+    in it: from the side, nothing stands off, and nothing can flicker.
+    """
+    stamps = []
+    for colour, points in paint:
+        flat = [(x, y) for x, y, *_ in points]
+        if area(flat) < 0:
+            flat.reverse()
+        stamps += [(colour, piece) for piece in ([flat] if is_convex(flat) else cut_to_triangles(flat))]
+
     out = []
-    for a, b, c, _ in surface:
+    for a, b, c, base in surface:
         normal = cross(sub(b, a), sub(c, a))
         if normal[2] < 1e-6:  # it faces away, or is seen from its side
+            out.append((a, b, c, base))
             continue
-        height = lambda x, y: a[2] - (normal[0] * (x - a[0]) + normal[1] * (y - a[1])) / normal[2] + lift
-        for piece in cut_to_triangles(points):
-            fitted = cut_to_fit(piece, [a[:2], b[:2], c[:2]])
-            corners = [(x, y, height(x, y)) for x, y in fitted]
+        pieces = [(base, [a[:2], b[:2], c[:2]])]
+        for colour, stamp in stamps:
+            following = []
+            for old, piece in pieces:
+                rest, outside = piece, []
+                for p, q in zip(stamp, stamp[1:] + stamp[:1]):
+                    rest, cut_off = split(rest, p, q)
+                    if cut_off:
+                        outside.append((old, cut_off))
+                    if not rest:
+                        break
+                following += [*outside, (colour, rest)] if rest else [(old, piece)]
+            pieces = following
+        if len(pieces) == 1 and pieces[0][0] == base:
+            out.append((a, b, c, base))
+            continue
+        for colour, piece in pieces:
+            corners = [(x, y, a[2] - (normal[0] * (x - a[0]) + normal[1] * (y - a[1])) / normal[2]) for x, y in piece]
             for k in range(1, len(corners) - 1):
-                p, q, r = corners[0], corners[k], corners[k + 1]
-                if abs(area([p[:2], q[:2], r[:2]])) > 1e-4:
-                    out.append((p, q, r, colour) if faces_viewer(p, q, r) else (p, r, q, colour))
+                if area([corners[0][:2], corners[k][:2], corners[k + 1][:2]]) > 1e-6:
+                    out.append((corners[0], corners[k], corners[k + 1], colour))
     return out
-
-
-def faces_viewer(a, b, c):
-    """Whether a triangle faces +z. `skin` winds its triangles so that this holds in front."""
-    return cross(sub(b, a), sub(c, a))[2] > 0
 
 
 def mesh(coat):
@@ -368,11 +391,11 @@ def mesh(coat):
         out += tube(tail, TAIL_WIDTHS, plain(coat.coat))
         x, y, z = tail[-1]
         fire = skin([ring_around_y(x, y + dy, z, r, r, 5) for dy, r in FLAME_RINGS], plain(coat.flame))
-        out += fire + laid_on(flame_core(x, y), fire, coat.core, 0.1)
+        out += painted(fire, [(coat.core, flame_core(x, y))])
 
     round_y = lambda rings: [ring_around_y(MIDDLE, y, z, w * 1.06, d * 1.06) for y, w, d, z in rings]
     body = skin(round_y(BODY_RINGS), plain(coat.coat))
-    out += body + laid_on(CHEST, body, coat.light, 0.12)
+    out += painted(body, [(coat.light, CHEST)])
     for leg in LEGS:
         out += tube(leg, LEG_WIDTHS, lambda i: coat.light if i == 1 else coat.coat)
 
@@ -381,21 +404,9 @@ def mesh(coat):
         [[(MIDDLE + w * math.cos(a), MUZZLE_Y + h * math.sin(a), z) for a in angles(SIDES)] for z, w, h in MUZZLE_RINGS],
         plain(coat.light),
     )
-    out += head + muzzle
-    for shape in [*CHEEKS, *STRIPES]:
-        out += laid_on(shape, head, coat.mark, 0.1)
-    # Each colour of the eyes is a little further out, so that none flickers.
-    for lift, colour, shapes in [
-        (0.1, coat.line, EYE_RIMS),
-        (0.16, coat.flame, EYES),
-        (0.22, coat.line, PUPILS),
-        (0.28, coat.core, GLINTS),
-    ]:
-        for shape in shapes:
-            out += laid_on(shape, head, colour, lift)
-    out += laid_on(NOSE, muzzle, coat.nose, 0.1)
-    for shape in MOUTH:
-        out += laid_on(shape, muzzle, coat.line, 0.1)
+    eyes = [paint for paint in face_details(coat) if paint[1] is not NOSE and paint[1] not in MOUTH]
+    out += painted(head, [*[(coat.mark, shape) for shape in [*CHEEKS, *STRIPES]], *eyes])
+    out += painted(muzzle, [(coat.nose, NOSE), *[(coat.line, shape) for shape in MOUTH]])
     for side in (-1, 1):
         out += ear(side, coat)
     return out
@@ -410,10 +421,10 @@ def ear(side, coat):
         if dot(cross(sub(b, a), sub(c, a)), sub(a, middle)) < 0:
             b, c = c, b
         out.append((a, b, c, coat.coat))
-    a, b, c, _ = out[0]
-    centre = tuple(sum(p) / 3 for p in zip(a, b, c))
-    shrunk = [tuple(m + (v - m) * 0.62 + (0.12 if k == 2 else 0) for k, (v, m) in enumerate(zip(p, centre))) for p in (a, b, c)]
-    return [*out, (*shrunk, coat.mark)]
+    # The inside of the ear is its front, a size smaller.
+    x, y = (sum(corner[k] for corner in out[0][:3]) / 3 for k in (0, 1))
+    inside = [(x + (px - x) * 0.62, y + (py - y) * 0.62) for px, py, _ in out[0][:3]]
+    return painted(out, [(coat.mark, inside)])
 
 
 # --- the sprite ---------------------------------------------------------

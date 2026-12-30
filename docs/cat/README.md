@@ -48,12 +48,13 @@ example games wear them.
 
 [`scripts/cat_design.py`](../../scripts/cat_design.py) holds the points and
 colors. The vector drawing and the polygons come straight from the points. The
-3D model lays the same face, markings and tails on a body with the same
-proportions. Only the sprite is drawn by hand, in the same file.
+3D model has the same tails, on a body with the same proportions, and the same
+face and markings cut into its surface, so nothing stands off it from the side.
+Only the sprite is drawn by hand, in the same file.
 
 `just cat-art` writes every file again: the ones here, the engine's icon, the
 logos and the examples' cats. `cat-3d.png` is a screenshot, so take a new one if
 the model changes.
 
 A script that needs the model can import the module: `mesh(GINGER_PICO8)`
-returns its 839 triangles, with a color for each.
+returns its 1109 triangles, with a color for each.

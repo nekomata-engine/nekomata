@@ -5,6 +5,7 @@
 
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
+local Sound = require("scenes.sound")
 
 local Flight = {}
 
@@ -114,6 +115,12 @@ function Flight.start()
     safe = 0, reload = 0, -- seconds left
   }
   for z = 90, FAR, GAP do add_thing(z) end
+  Sound.start("flight")
+end
+
+-- How far left or right a sound at x comes from.
+local function pan_at(x)
+  return (x - State.eye.x) / 25
 end
 
 local function explode(at, speed)
@@ -129,7 +136,14 @@ end
 local function hit_ship()
   if State.safe > 0 then return end
   State.shield, State.safe = State.shield - 1, SAFE_TIME
-  if State.shield == 0 then explode(State.ship, 10) end
+  if State.shield == 0 then
+    explode(State.ship, 10)
+    Sound.set_music(nil)
+    Sound.play("fx_crash")
+    Sound.play("fx_game_over")
+  else
+    Sound.play("fx_hurt")
+  end
 end
 
 -- 1, 0 or -1 for two opposite buttons.
@@ -153,6 +167,7 @@ local function update_ship(dt)
   if input.held(input.BTN1) and State.reload <= 0 then
     State.reload = SHOT_TIME
     table.insert(State.shots, { x = ship.x, y = ship.y, z = 3, pitch = ship.pitch * 0.3, yaw = ship.yaw * 0.3 })
+    Sound.play("fx_shoot", 0.7, pan_at(ship.x))
   end
 end
 
@@ -178,6 +193,7 @@ local function update_shots(dt)
           thing.is_done = true
           State.score = State.score + 100
           explode(thing, -SPEED / 2)
+          Sound.play("fx_explosion", util.clamp(1.2 - thing.z / 120, 0.4, 1), pan_at(thing.x))
         end
       end
     end
@@ -202,8 +218,10 @@ local function update_things(dt)
       if thing.kind == "ring" then
         State.score = State.score + 50
         State.shield = math.min(State.shield + 1, 3)
+        Sound.play("fx_ring")
       else
         explode(thing, 0)
+        Sound.play("fx_explosion")
         hit_ship()
       end
     end

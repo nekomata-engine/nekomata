@@ -6,6 +6,7 @@ Poly3D = require("poly3d")
 Poly3D.set_sheet_columns(8) -- sprites.png is 256 pixels wide, and a sprite 32
 
 local Hud = require("scenes.hud")
+local Sound = require("scenes.sound")
 
 local SCENES = {
   flight = require("scenes.flight"),
@@ -25,8 +26,12 @@ end
 
 function _update(dt)
   Hud.watch_touch()
-  if input.pressed(input.BTN2) then SCENES[NEXT[State.scene]].start() end
+  if input.pressed(input.BTN2) then
+    SCENES[NEXT[State.scene]].start()
+    Sound.play("fx_next")
+  end
   SCENES[State.scene].update(dt)
+  Sound.update()
 end
 
 function _draw(_dt)

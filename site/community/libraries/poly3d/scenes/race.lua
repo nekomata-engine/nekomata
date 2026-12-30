@@ -5,6 +5,7 @@
 
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
+local Sound = require("scenes.sound")
 local TRACK = require("scenes.track")
 
 local Race = {}
@@ -88,7 +89,8 @@ function Race.start()
   State = {
     scene = "race",
     karts = {}, puffs = {},
-    time = -3, -- the race starts at 0
+    time = -3,             -- the race starts at 0
+    bumped = 1, grass = 0, -- seconds since the last bump, and to the next sound of the grass
     eye = { x = 0, y = EYE_UP, z = 0, pitch = -0.2, yaw = 0 }, -- the 3D camera
   }
   -- Two rows of two behind the line. The player is the first kart, in the last place.
@@ -104,6 +106,7 @@ function Race.start()
       views = (i - 1) * VIEWS -- its sprites come after this one
     }
   end
+  Sound.start(nil) -- the music starts with the race
 end
 
 local function lap_of(kart)
@@ -148,7 +151,9 @@ end
 
 local function drive_player(kart, dt)
   local steer = (input.held(input.RIGHT) and 1 or 0) - (input.held(input.LEFT) and 1 or 0)
+  local was_boosting = kart.is_boosting
   kart.is_boosting = input.held(input.BTN1) and kart.boost > 0
+  if kart.is_boosting and not was_boosting and kart.boost > 0.05 then Sound.play("fx_boost") end
   kart.boost = util.clamp(kart.boost + (kart.is_boosting and -0.6 or 0.12) * dt, 0, 1)
   drive(kart, steer, input.held(input.DOWN) and 0.3 or kart.is_boosting and 1.4 or 1, dt)
 end
@@ -169,13 +174,54 @@ local function push_out(kart, from, size)
   return true
 end
 
+-- Two karts can touch for many frames, which is one bump.
+local function play_bump(name)
+  if State.bumped < 0.25 then return end
+  State.bumped = 0
+  Sound.play(name)
+end
+
 local function bump(kart)
   for _, other in ipairs(State.karts) do
-    if other ~= kart and push_out(kart, other, 2.4) then kart.speed = kart.speed * 0.97 end
+    if other ~= kart and push_out(kart, other, 2.4) then
+      kart.speed = kart.speed * 0.97
+      if kart == State.karts[1] or other == State.karts[1] then play_bump("fx_bump") end
+    end
   end
   for _, tree in ipairs(TREES) do
-    if push_out(kart, tree, 1.8) then kart.speed = math.min(kart.speed, 8) end
+    if push_out(kart, tree, 1.8) then
+      if kart == State.karts[1] and kart.speed > 8 then play_bump("fx_hit") end
+      kart.speed = math.min(kart.speed, 8)
+    end
   end
+end
+
+-- What is heard all the time: the player's engine, which is higher the faster it
+-- goes, and the grass under the wheels.
+local function update_engine(kart, dt)
+  local speed = kart.speed / TOP_SPEED
+  Sound.hold("fx_engine", kart.place and 0 or 0.55 + speed * 0.35, 0, 65 + speed * 75)
+  State.grass = State.grass - dt
+  if kart.is_off_road and kart.speed > 5 and not kart.place and State.grass <= 0 then
+    State.grass = 0.11
+    Sound.play("fx_grass", 0.5 + math.random() * 0.3, math.random() - 0.5)
+  end
+end
+
+-- The three beats before the start, and the start, an octave higher.
+local function count_down(before, now)
+  if now < 0 and math.ceil(-now) ~= math.ceil(-before) then
+    Sound.play("fx_count")
+  elseif before < 0 and now >= 0 then
+    Sound.play("fx_count", 1, 0, 1046.5)
+    Sound.set_music("race")
+  end
+end
+
+local LAST_LAP_ROW = 2 -- of songs/race.lua, where it gets faster
+
+local function play_finish(kart)
+  Sound.set_music("finish", kart.place == 1 and 0 or 1)
 end
 
 local function update_puffs(dt)
@@ -199,16 +245,23 @@ local function update_eye(dt)
 end
 
 function Race.update(dt)
-  State.time = State.time + dt
+  -- The first frame shows a 3, so it counts from just before it.
+  count_down(State.time == -3 and -3.01 or State.time, State.time + dt)
+  State.time, State.bumped = State.time + dt, State.bumped + dt
   local player = State.karts[1]
   if State.time > 0 then
     for i, kart in ipairs(State.karts) do
       if i == 1 and not kart.place then drive_player(kart, dt) else drive_rival(kart, i, dt) end
       bump(kart)
-      if lap_of(kart) > LAPS and not kart.place then kart.place, kart.time = place_of(kart), State.time end
+      if lap_of(kart) > LAPS and not kart.place then
+        kart.place, kart.time = place_of(kart), State.time
+        if kart == player then play_finish(kart) end
+      end
     end
+    if lap_of(player) == LAPS and State.row == 0 then Sound.set_music("race", LAST_LAP_ROW) end
   end
   if player.place and input.pressed(input.BTN1) then Race.start() end
+  update_engine(player, dt)
   update_puffs(dt)
   update_eye(dt)
 end

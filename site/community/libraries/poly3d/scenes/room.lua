@@ -6,6 +6,7 @@
 
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
+local Sound = require("scenes.sound")
 local STATUE = require("models.cat") -- a mesh in a file of its own
 
 local Room = {}
@@ -29,6 +30,7 @@ local CELL = 8          -- one character of the map, in units. The walls are as 
 local EYE = 3.8         -- how high the viewer's eyes are
 local BODY = 1.7        -- how close they get to a wall. Below 1.6, one could see through it
 local WALK, TURN = 13, 2.3 -- units and radians per second
+local STRIDE = 7        -- from one step to the next
 local REACH = 3         -- how close to a crystal it's yours
 
 -- How far something solid reaches from the middle of its cell.
@@ -154,6 +156,7 @@ function Room.start()
   for _, place in ipairs(THINGS["*"]) do
     table.insert(State.crystals, { x = place.x, y = 3, z = place.z, yaw = 0 })
   end
+  Sound.start("temple")
 end
 
 local function say(message)
@@ -198,8 +201,12 @@ local function update_viewer(dt)
   if not is_blocked(eye.x, z) then eye.z = z end
 
   -- The head goes up and down with the steps.
+  local steps = math.floor(State.walked / STRIDE)
   State.walked = State.walked + math.max(math.abs(State.ahead), math.abs(State.sideways)) * WALK * dt
-  eye.y = EYE + math.sin(State.walked * 0.9) * 0.12
+  eye.y = EYE + math.sin(State.walked / STRIDE * 2 * math.pi) * 0.12
+  if math.floor(State.walked / STRIDE) > steps then
+    Sound.play("fx_footstep", 0.7 + math.random() * 0.3, steps % 2 == 0 and -0.15 or 0.15)
+  end
 end
 
 local function is_near(place, distance)
@@ -214,9 +221,34 @@ local function update_crystals(dt)
       crystal.is_found = true
       State.found = State.found + 1
       say(State.found == #State.crystals and "The gate opens!" or "You found a crystal")
+      Sound.play("fx_crystal")
     end
   end
-  if State.found == #State.crystals then State.gate.y = math.min(State.gate.y + 3 * dt, CELL - 0.5) end
+end
+
+-- The gate goes up once all crystals are found.
+local function update_gate(dt)
+  local gate, top = State.gate, CELL - 0.5
+  local is_moving = State.found == #State.crystals and gate.y < top
+  Sound.hold("fx_stone", is_moving and 0.8 or 0)
+  if not is_moving then return end
+  gate.y = math.min(gate.y + 3 * dt, top)
+  if gate.y == top then Sound.play("fx_thud") end
+end
+
+-- One sound for all fires: it comes from the nearest one, and only from close by.
+local function update_fires()
+  local eye = State.eye
+  local nearest, pan = math.huge, 0
+  for _, fire in ipairs(THINGS.f) do
+    local dx, dz = fire.x - eye.x, fire.z - eye.z
+    local distance = math.sqrt(dx * dx + dz * dz)
+    if distance < nearest then
+      nearest = distance
+      pan = (dx * math.cos(eye.yaw) - dz * math.sin(eye.yaw)) / math.max(distance, 1) * 0.7
+    end
+  end
+  Sound.hold("fx_fire", util.clamp(1.1 - nearest / 24, 0, 1), pan)
 end
 
 function Room.update(dt)
@@ -228,7 +260,12 @@ function Room.update(dt)
   State.time = State.time + dt
   update_viewer(dt)
   update_crystals(dt)
-  if is_near(CAT, 7) then State.end_time = State.time end
+  update_gate(dt)
+  update_fires()
+  if is_near(CAT, 7) then
+    State.end_time = State.time
+    Sound.set_music("golden_cat")
+  end
 end
 
 --------------------------------------------------------------------- drawing

@@ -110,7 +110,9 @@ end
 
 local function race()
   local kart = State.karts[1]
+  assert(not State.music, "the music waits for the start")
   wait_until("the start", function() return State.time > 0 end)
+  assert(State.music == "race", "the race has music")
   wait_until("the kart at full speed", function() return kart.speed > 40 end)
   hold(input.BTN1)
   wait_until("the boost", function() return kart.speed > 50 end)
@@ -126,7 +128,9 @@ local function race()
   wait_until("the kart on the grass", function() return kart.is_off_road end)
 
   near_the_finish()
+  wait_until("the last lap's music", function() return State.music == "race" and State.row > 0 end)
   wait_until("the finish", function() return kart.place ~= nil end)
+  assert(State.music == "finish", "the race ends with a tune")
   press(input.BTN1)
   assert(State.time < 0 and not State.karts[1].place, "a new race starts")
 end

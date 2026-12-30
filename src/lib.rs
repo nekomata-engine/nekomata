@@ -178,6 +178,8 @@ mod lsp;
 mod macos_app;
 #[cfg(desktop)]
 mod refresh;
+#[cfg(desktop)]
+mod share;
 #[cfg(all(test, desktop))]
 mod snippet_tests;
 #[cfg(all(test, desktop))]
@@ -335,6 +337,13 @@ enum Command {
         /// update signed with a different key.
         #[arg(long, value_name = "FILE.p12")]
         android_keystore: Option<String>,
+    },
+    /// Print a link to the form that puts a game on nekomata's website, with
+    /// the game's name, repository, folder, tag and nekomata version filled
+    /// in. Sends nothing. Defaults to the current directory.
+    Share {
+        /// Path to a directory with main.lua. Defaults to ".".
+        path: Option<String>,
     },
     /// Update the nekomata binary in place to the latest GitHub release.
     Update,
@@ -556,6 +565,7 @@ pub fn main() -> ExitCode {
                         password: std::env::var(export::KEYSTORE_PASSWORD_ENV).ok(),
                     }),
             ),
+            Some(Command::Share { path }) => share::run(path.as_deref().unwrap_or(".")),
             Some(Command::Update) => update::run(),
             Some(Command::Refresh { path, yes, dry_run }) => {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)

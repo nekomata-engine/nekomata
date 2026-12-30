@@ -10,18 +10,10 @@ body:
 
         A comment on your issue will tell you if something is missing.
 
-  - type: dropdown
-    id: what
-    attributes:
-      label: What is it?
-      options:
-        - A new game
-        - A new version of a game on the site
-    validations:
-      required: true
-
+  # No field can be called "title", and none can be a dropdown: a link to this
+  # form, such as the one from `nekomata share`, couldn't fill it in.
   - type: input
-    id: title
+    id: game_title
     attributes:
       label: Title
     validations:
@@ -100,6 +92,14 @@ body:
       placeholder: |
         WASD: Move
         Space: Jump
+
+  - type: checkboxes
+    id: follow_releases
+    attributes:
+      label: Later versions
+      description: Optional. If your repository is on GitHub, you don't have to come back to this form.
+      options:
+        - label: Ask for each new release I publish on GitHub too. The website may host those versions as well.
 
   - type: checkboxes
     id: mine

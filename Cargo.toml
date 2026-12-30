@@ -189,7 +189,7 @@ zeroize = "1"
 # The language server (`nekomata lsp`): the protocol's transport and its
 # types. `gen-lsp-types`' `url` feature stays off, because it adds about 27
 # crates; `src/lsp/uri.rs` turns file URIs into paths with
-# `percent-encoding`.
+# `percent-encoding`, which `src/share.rs` uses too.
 gen-lsp-types = "0.11"
 lsp-server = "0.10"
 percent-encoding = "2"

@@ -251,6 +251,8 @@ Run with:
 - `nekomata export path/to/my_game` packages a game for distribution: a zip
   for each desktop platform and the web, an Android APK, and a portable `.neko`
   bundle. See [Export](#export).
+- `nekomata share path/to/my_game` prints a link to the form that puts a game on
+  nekomata's website. See [Nekomata's website](#nekomatas-website).
 
 Running the binary with no arguments at all (double-clicking it, or launching a
 `.desktop` file) opens a small drop window. Drop a project folder or a `.lua`
@@ -6000,6 +6002,16 @@ $ nekomata export examples/snake --target bundle
 If a platform's template can't be fetched (offline on first use, or a
 development build whose version isn't published), the default export warns,
 skips that platform and still writes the others.
+
+### Nekomata's Website
+
+People can play games on [nekomata's website](https://nekomata-engine.github.io/).
+To offer yours, put it in a public repository, tag the version, and run
+`nekomata share` in the game's folder. It prints a link to the form that asks for
+the game, with its name, repository, folder, tag and nekomata version filled in. It
+sends nothing itself.
+[What a game needs](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games)
+also says how later versions get there.
 
 ### Leaving Files Out
 

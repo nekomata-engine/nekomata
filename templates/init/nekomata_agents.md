@@ -123,15 +123,26 @@ to check it, and `nekomata bounce --song <name>` a song to `bounces/<name>/`.
 
 Nekomata's website has a page of games people play in the browser. It plays one
 commit of the game's public repository, on one engine version, until a new one is
-asked for. Adding a game and updating it go the same way, and only this way:
+asked for.
+
+**Updating a game that follows its releases** (`"follow_releases": true` in its
+`item.json`, in the folder of
+<https://github.com/nekomata-engine/nekomata/tree/main/site/community/games> named
+after it): publish a release in its GitHub repository. An issue asks for it within
+about an hour. When the engine version the game is tested on has changed, the
+release's notes need a line `Nekomata version: 4.3.0` before it's published.
+
+**Adding a game, or updating one that doesn't follow its releases**:
 
 1. Tag the release in the game's repository and push the tag. Nekomata has a
    workflow that does it when a new version number is merged: the manual's
    `### Releasing a game on GitHub`.
 2. The developer opens an issue with
    [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
-   Give them each answer, ready to paste: the tag, the engine version the game is
-   tested on, and for an update only what changed. The Rights box is theirs to tick.
+   `nekomata share` prints a link to it with the name, repository, folder, tag and
+   engine version filled in. Give them the other answers, ready to paste; for an
+   update only what changed. The Rights box is theirs to tick, and so is "Later
+   versions", which makes the game follow its releases.
 3. A comment on the issue says what to fix, or that the check passed. To fix
    something, edit the same issue: it is checked again.
 4. Nekomata's maintainer reads the code, plays the game and accepts it. The issue

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { FIELDS, UPDATE, applySubmission, approvedCommit, readSubmission, report } from "../lib/submission.mjs";
+import { FIELDS, applySubmission, approvedCommit, readSubmission, report } from "../lib/submission.mjs";
 
 // A checkout of this repository, and an author's repository that stands in
 // for https://example.com/hop, both in a temporary folder.
@@ -14,9 +14,11 @@ const site = join(scratch, "site");
 const hop = join(scratch, "hop");
 Object.assign(process.env, {
   GIT_ALLOW_PROTOCOL: "file",
-  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_COUNT: "2",
   GIT_CONFIG_KEY_0: `url.${scratch}/.insteadOf`,
   GIT_CONFIG_VALUE_0: "https://example.com/",
+  GIT_CONFIG_KEY_1: `url.${scratch}/.insteadOf`,
+  GIT_CONFIG_VALUE_1: "https://github.com/ada/",
 });
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
 
@@ -41,7 +43,6 @@ beforeEach(() => {
 });
 
 const FORM = {
-  "What is it?": "A new game",
   Title: "Hop!",
   Repository: "https://example.com/hop",
   "Commit or tag to publish": "v1",
@@ -80,7 +81,7 @@ test("the form's controls are the keyboard's, and an update keeps the others", (
   const touch = [["Tap", "Jump"]];
   applySubmission({ ...game, item: { ...game.item, controls: { ...game.item.controls, touch } } }, site);
   git(site, "commit", "-qm", "x");
-  const update = (more) => read({ "What is it?": UPDATE, "Commit or tag to publish": commit(hop, { "main.lua": "-- new" }), ...more }).game.item.controls;
+  const update = (more) => read({ "Commit or tag to publish": commit(hop, { "main.lua": "-- new" }), ...more }).game.item.controls;
   assert.deepEqual(update({ Controls: "J: Jump" }), { keyboard: [["J", "Jump"]], touch });
   assert.deepEqual(update({}), { ...game.item.controls, touch });
   assert.match(read({ Controls: "Move with WASD" }).problems.join(), /"Controls" has a line that isn't like/);
@@ -152,6 +153,18 @@ test("a form with Windows line endings and a shortened commit reads the same", (
   assert.equal(game.commit, sha);
 });
 
+test("a game follows its releases when its author ticks the box, until item.json says otherwise", () => {
+  const ticked = { "Later versions": "- [X] Ask for each new release" };
+  assert.equal(read({ ...ticked, Repository: "https://github.com/ada/hop" }).game.item.follow_releases, true);
+  assert.match(problems(ticked), /"Later versions" only works for a repository on github\.com/);
+  assert.equal(read({ "Later versions": "- [ ] Ask for each new release" }).game.item.follow_releases, undefined);
+  const { game } = read();
+  applySubmission({ ...game, item: { ...game.item, follow_releases: false } }, site);
+  git(site, "commit", "-qm", "x");
+  const update = { "Commit or tag to publish": commit(hop, { "main.lua": "-- new" }) };
+  assert.equal(read(update).game.item.follow_releases, false);
+});
+
 /** Lists Hop on the site, then commits a second version of it. */
 function hopIsListed() {
   applySubmission(read({ Tags: "frogs", "Your link": "https://ada.example" }).game, site);
@@ -162,7 +175,7 @@ function hopIsListed() {
 test("a new version moves the game and keeps what the form leaves empty", () => {
   const second = hopIsListed();
   const { problems, game } = read({
-    "What is it?": UPDATE, Title: "Hop 2", Repository: "https://EXAMPLE.com/hop.git/", "Commit or tag to publish": "main",
+    Title: "Hop 2", Repository: "https://EXAMPLE.com/hop.git/", "Commit or tag to publish": "main",
     "What it is, in a sentence": "", "Name to credit": "",
   });
   assert.deepEqual(problems, []);
@@ -175,11 +188,9 @@ test("a new version moves the game and keeps what the form leaves empty", () => 
   });
 });
 
-test("a game can't be listed twice, take another's name or update one that isn't there", () => {
-  assert.match(problems({ "What is it?": UPDATE }), /no game on the site comes from this repository/);
+test("a version can't be listed twice, and a game can't take another's name", () => {
   hopIsListed();
-  assert.match(problems(), /on the site already/);
-  assert.match(problems({ "What is it?": UPDATE }), /already has this version/);
+  assert.match(problems(), /already has this version/);
   execFileSync("cp", ["-r", hop, join(scratch, "other")]);
   assert.match(problems({ Repository: "https://example.com/other" }), /another game called Hop!/);
 });
@@ -220,5 +231,13 @@ test("the form has every field that is read from it", () => {
   const form = readFileSync(new URL("../../.github/ISSUE_TEMPLATE/community_game.yml", import.meta.url), "utf8");
   const labels = [...form.matchAll(/^      label: (.+)$/gm)].map((m) => m[1]);
   assert.deepEqual(Object.values(FIELDS).filter((label) => !labels.includes(label)), []);
-  assert.ok(form.includes(`- ${UPDATE}\n`));
+});
+
+test("a link can fill in every field of the form", () => {
+  const form = readFileSync(new URL("../../.github/ISSUE_TEMPLATE/community_game.yml", import.meta.url), "utf8");
+  // GitHub reads these from the address as the issue's own.
+  const ids = [...form.matchAll(/^    id: (.+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(ids.filter((id) => ["title", "body", "labels", "assignees", "milestone", "projects", "template"].includes(id)), []);
+  // And it leaves a dropdown empty.
+  assert.doesNotMatch(form, /type: dropdown/);
 });

@@ -3,7 +3,9 @@ name: Community game
 # Handles issues from the "Share a game" form (site/submission.mjs). A new or
 # edited one is checked, and a comment says what the check found. The
 # `accept-game` label, which only people with triage access can add, opens
-# the pull request that adds the game.
+# the pull request that adds the game. A version that
+# community-game-releases.yml asked for is then merged once its checks pass, if
+# the GitHub App of site/README.md ("The GitHub App") is set up.
 #
 # An issue's text is a stranger's: the script reads it through the API, and
 # only the issue's number is ever put in a command here. The game's files are
@@ -62,7 +64,21 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # Without the App, the workflow's own token opens the pull request, and
+      # its checks wait for a person.
+      - name: Sign in as the GitHub App
+        id: app
+        if: vars.GAMES_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GAMES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GAMES_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write # merging closes the game's issue
       - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app.outputs.token || github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -79,6 +95,7 @@ jobs:
         env:
           ISSUE: ${{ github.event.issue.number }}
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
       - name: Say that it failed
         if: failure() || cancelled()
         run: |

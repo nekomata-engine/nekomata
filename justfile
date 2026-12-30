@@ -401,6 +401,16 @@ catmark vm="lua55":
       *) echo "[nekomata] vm must be lua55 or luajit, got {{ vm }}" >&2; exit 1 ;;
     esac
 
+# Stress test: how much a game can do at 60 fps, scene by scene, on one Lua VM: `just stress-test` (lua55) or `just stress-test luajit` (nekomata-jit). Release build, fullscreen; see the header of examples/stress_test/main.lua.
+stress-test vm="lua55":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ vm }}" in
+      lua55) cargo run --release -- run --fullscreen examples/stress_test ;;
+      luajit) cargo run --release --no-default-features --features luajit --bin nekomata-jit -- run --fullscreen examples/stress_test ;;
+      *) echo "[nekomata] vm must be lua55 or luajit, got {{ vm }}" >&2; exit 1 ;;
+    esac
+
 examples:
     just example hello_nekomata
     just example shapes
@@ -445,6 +455,7 @@ examples:
     just example localization
     just example to_json
     just example catmark
+    just example stress_test
     just example pixel_perfect
     just example echo
     just example luajit

@@ -3747,6 +3747,63 @@ mod tests {
         assert!(moved > 1.0, "the cube turned: {moved}");
     }
 
+    /// The demoscene example looks the same after one loop, has boxes behind
+    /// and in front of its cube, and never leaves a triangle of a fuller
+    /// frame in the batch.
+    #[test]
+    fn the_demoscene_example_loops_with_boxes_behind_and_in_front_of_the_cube() {
+        let mut game = load_example("examples/demoscene.lua");
+        type Seen = (bool, bool, f64, f64, bool, bool);
+        let (whole, moved, near, far, fewer, loops): Seen = game
+            .frame()
+            .lua
+            .load(
+                "local batch
+                 gfx.tri_batch = function(t) batch = t end
+                 for _, f in ipairs({ 'clear', 'line', 'rect_fill' }) do
+                   gfx[f] = function() end
+                 end
+                 local function picture()
+                   _draw(0)
+                   return table.move(batch, 1, #batch, 1, {})
+                 end
+                 local function same(a, b)
+                   if #a ~= #b then return false end
+                   for i = 1, #a do
+                     if math.abs(a[i] - b[i]) > 0.001 then return false end
+                   end
+                   return true
+                 end
+                 local whole, near, far, fewer = true, math.huge, 0, false
+                 _update(1 / 64)
+                 local first = picture()
+                 local last, moved = first, true
+                 for _ = 1, 5 * 64 do
+                   _update(1 / 64)
+                   local now = picture()
+                   whole = whole and #now % 16 == 0
+                   moved = moved and not same(now, last)
+                   fewer = fewer or #now < #last
+                   for i = 1, #now, 16 do
+                     for c = i + 2, i + 12, 5 do
+                       near, far = math.min(near, now[c]), math.max(far, now[c])
+                     end
+                   end
+                   last = now
+                 end
+                 return whole, moved, near, far, fewer, same(first, last)",
+            )
+            .eval()
+            .unwrap();
+        assert!(whole && moved);
+        assert!(fewer, "some frame has fewer triangles than the one before");
+        assert!(near > 1.0, "nothing is cut away: {near}");
+        // The cube's corners are at most 1.1 * sqrt(3) from its middle, at 5.
+        assert!(near < 5.0 - 1.91, "something passes in front: {near}");
+        assert!(far > 5.0 + 1.91, "something passes behind: {far}");
+        assert!(loops, "the picture is the same after 5 seconds");
+    }
+
     /// Two pads join as players 1 and 2, move their own paddles, and the
     /// match waits while one is unplugged.
     #[test]

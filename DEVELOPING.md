@@ -426,6 +426,14 @@ don't build there), which exits non-zero over budget:
   emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot
   -no-boot-anim -gpu swiftshader_indirect`.
 
+### Measuring how much a game can do
+
+The stress test, `examples/stress_test/`, finds how many sprites, shapes,
+labels and so on a game can afford at 60 frames per second. `just stress-test`
+runs it on desktop, and it runs in a browser and on a phone too.
+[docs/stress-test.md](docs/stress-test.md) has the steps for each, what the
+results mean, and the table to add them to. It doesn't block a release.
+
 ## CI (`.github/workflows/ci.yml`)
 
 Runs on every push to `main` and every pull request. It only builds on Linux
@@ -551,10 +559,15 @@ The steps:
    touch controls, sound, the pause menu, and that a save survives closing
    the app. Note the phone model and Android version in the release notes.
    (The release workflow only smoke-tests the x86_64 emulator.)
-8. Check that the eight pictures in `docs/images/` that the README and the
+8. Check that the nine pictures in `docs/images/` that the README and the
    manual show match the current build, and re-record and commit any stale
    one on `main`:
-   - `demo.gif`: `just example demoscene`, the rotating cube
+   - `demo.gif`: `python3 scripts/record_demo_gif.py`, which records one loop of
+     `examples/demoscene.lua`. It needs Linux, and the first lines of
+     `scripts/gif_recorder.py` say what to install
+   - `3d.gif`: `python3 scripts/record_3d_gif.py`, which plays the three scenes
+     of the poly3d demo (`site/community/libraries/poly3d`) and records them.
+     It needs the same
    - `menu.png`: any example's pause menu (Esc)
    - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
    - `songs-phrase.png`: `nekomata tools examples/band`, the Song tab on

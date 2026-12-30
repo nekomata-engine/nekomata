@@ -362,6 +362,10 @@ details, no specs.
   a **platform** that has no `luajit` build runs the game on `lua55`
   instead, so a `luajit` game must also run unchanged on `lua55`.
   _Avoid_: Lua runtime (**runtime** means the engine binary).
+- **Stress test** — the example **project** that finds, scene by scene,
+  how much work a game can do on a machine before it stops averaging 60
+  frames per second. Each scene's answer is its **limit**.
+  _Avoid_: benchmark (those run without a window), stress game.
 
 ## Input
 

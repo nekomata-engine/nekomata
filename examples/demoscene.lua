@@ -1,187 +1,266 @@
--- NEKOMATA demoscene demo: a spinning 3D wireframe cube,
--- a 3D starfield streaming past the camera, a color-cycling
--- sine-wave title, and a classic rasterbar at the bottom.
+-- NEKOMATA demoscene demo: a solid cube with a cat on every side, rainbow
+-- boxes that fly behind and in front of it, a starfield, and a rasterbar.
+-- The cube, the boxes and the title are all made of one thing, a box, and
+-- `gfx.tri_batch` draws every box in one call. No textures: each tile of
+-- the cube is two flat triangles, so its pattern can move.
+-- examples/cube shows the same call in its simplest form.
 
-local W, H = neko.GAME_W, neko.GAME_H
-local CX, CY = W / 2, H / 2
+local LOOP = 5 -- seconds until everything is back where it started
+local TAU = 2 * math.pi
 
-local FOV = 150
-local CUBE_SCALE = 0.95
+-- The viewer is at 0, 0, 0. x goes right, y goes down, z goes away.
+local ZOOM = 180 -- pixels per unit, at a distance of 1
+local CX, CY = neko.GAME_W / 2, 100
+local CUBE_Z = 5
+local CUBE_SIZE = 1.1 -- from its middle to the middle of a side
+local LIGHT = { 0.3, 0.6, 0.74 } -- where the light goes: right, down and away
 
-local CUBE_V = {
-  { -1, -1, -1 },
-  { 1,  -1, -1 },
-  { 1,  1,  -1 },
-  { -1, 1,  -1 },
-  { -1, -1, 1 },
-  { 1,  -1, 1 },
-  { 1,  1,  1 },
-  { -1, 1,  1 },
-}
-local CUBE_E = {
-  { 1, 2 },
-  { 2, 3 },
-  { 3, 4 },
-  { 4, 1 },
-  { 5, 6 },
-  { 6, 7 },
-  { 7, 8 },
-  { 8, 5 },
-  { 1, 5 },
-  { 2, 6 },
-  { 3, 7 },
-  { 4, 8 },
+-- Each color with the one it has in the shade.
+local RAINBOW = {
+  { gfx.COLOR_RED,    gfx.COLOR_DARK_PURPLE },
+  { gfx.COLOR_ORANGE, gfx.COLOR_BROWN },
+  { gfx.COLOR_YELLOW, gfx.COLOR_ORANGE },
+  { gfx.COLOR_GREEN,  gfx.COLOR_DARK_GREEN },
+  { gfx.COLOR_BLUE,   gfx.COLOR_DARK_BLUE },
+  { gfx.COLOR_PINK,   gfx.COLOR_DARK_PURPLE },
+  { gfx.COLOR_PEACH,  gfx.COLOR_INDIGO },
 }
 
-local PALETTE_CYCLE = {
-  gfx.COLOR_RED,
-  gfx.COLOR_ORANGE,
-  gfx.COLOR_YELLOW,
-  gfx.COLOR_GREEN,
-  gfx.COLOR_BLUE,
-  gfx.COLOR_INDIGO,
-  gfx.COLOR_PINK,
-  gfx.COLOR_PEACH,
+-- What every side of the cube shows. The rainbow runs through the dots.
+local CAT = {
+  "..............",
+  "..o........o..",
+  ".o#o......o#o.",
+  ".o##o....o##o.",
+  ".o#^#oooo#^#o.",
+  ".o##########o.",
+  ".o##########o.",
+  ".o##o####o##o.",
+  ".o##o####o##o.",
+  ".o####^^####o.",
+  ".o##########o.",
+  "..o########o..",
+  "...oooooooo...",
+  "..............",
+}
+local CAT_COLORS = {
+  ["#"] = { gfx.COLOR_WHITE, gfx.COLOR_LIGHT_GRAY },
+  o = { gfx.COLOR_DARK_BLUE, gfx.COLOR_BLACK },
+  ["^"] = { gfx.COLOR_PINK, gfx.COLOR_RED },
 }
 
-local TITLE = "NEKOMATA"
-local CHAR_W = 4
+local TITLE = {
+  "#...# ##### #...# .###. #...# .###. ##### .###.",
+  "##..# #.... #..#. #...# ##.## #...# ..#.. #...#",
+  "#.#.# ####. ###.. #...# #.#.# ##### ..#.. #####",
+  "#..## #.... #..#. #...# #...# #...# ..#.. #...#",
+  "#...# ##### #...# .###. #...# #...# ..#.. #...#",
+}
+local TITLE_Z = 3     -- in front of the cube
+local TITLE_Y = 11    -- where its top is on screen
+local TITLE_PIXEL = 6 -- how big each # is on screen
 
-local NUM_STARS = 90
+local NUM_BOXES = 14
+local BOX_SIZE = 0.12
+local ORBIT = 2.3 -- how far the boxes stay from the cube's middle
+local NUM_STARS = 120
+local STAR_DEPTH = 6
+local RASTERBAR_H = 8
 
 function _config()
   return { name = "Nekomata Demo" }
 end
 
-local function spawn_star(z)
-  return {
-    x = (math.random() - 0.5) * 5,
-    y = (math.random() - 0.5) * 3,
-    z = z or (0.4 + math.random() * 4.6),
-  }
-end
-
 function _init()
-  State = { t = 0, stars = {} }
+  State = { time = 0, stars = {} }
   for i = 1, NUM_STARS do
-    State.stars[i] = spawn_star()
+    State.stars[i] = {
+      x = (math.random() - 0.5) * 8,
+      y = (math.random() - 0.5) * 5,
+      z = math.random() * STAR_DEPTH,
+    }
   end
-end
-
-local function rot_x(p, a)
-  local s, c = math.sin(a), math.cos(a)
-  return { p[1], c * p[2] - s * p[3], s * p[2] + c * p[3] }
-end
-
-local function rot_y(p, a)
-  local s, c = math.sin(a), math.cos(a)
-  return { c * p[1] + s * p[3], p[2], -s * p[1] + c * p[3] }
-end
-
-local function rot_z(p, a)
-  local s, c = math.sin(a), math.cos(a)
-  return { c * p[1] - s * p[2], s * p[1] + c * p[2], p[3] }
-end
-
--- Camera sits at z = -3.5 looking down +z; smaller z = closer to viewer.
-local function project(x, y, z)
-  local zc = z + 3.5
-  if zc < 0.2 then
-    zc = 0.2
-  end
-  local f = FOV / zc
-  return CX + x * f, CY + y * f, zc
-end
-
-local function star_color(z)
-  if z < 1.2 then
-    return gfx.COLOR_WHITE
-  end
-  if z < 2.2 then
-    return gfx.COLOR_LIGHT_GRAY
-  end
-  if z < 3.2 then
-    return gfx.COLOR_INDIGO
-  end
-  return gfx.COLOR_DARK_BLUE
 end
 
 function _update(dt)
-  State.t = State.t + dt
-  for i, s in ipairs(State.stars) do
-    s.z = s.z - dt * 1.8
-    if s.z < 0.1 then
-      State.stars[i] = spawn_star(5.0)
+  State.time = (State.time + dt) % LOOP
+end
+
+-- An angle that makes `count` whole turns per loop.
+local function turns(count)
+  return State.time / LOOP * count * TAU
+end
+
+-- The rainbow moves on by `count` whole rainbows per loop.
+local function rainbow(at, count)
+  return RAINBOW[math.floor(at + State.time / LOOP * count * #RAINBOW) % #RAINBOW + 1]
+end
+
+-- Kept between frames, so that `_draw` makes no new tables.
+local triangles = {}
+local filled = 0 -- how many numbers of `triangles` this frame has used
+
+-- Adds a triangle's corner: the middle of a box's side, then `u` times to the
+-- right and `v` times down.
+local function add_corner(x, y, z, right, down, u, v)
+  x, y, z = x + right[1] * u + down[1] * v, y + right[2] * u + down[2] * v, z + right[3] * u + down[3] * v
+  triangles[filled + 1] = CX + x * ZOOM / z -- twice as far, half as big
+  triangles[filled + 2] = CY + y * ZOOM / z
+  triangles[filled + 3] = z
+  triangles[filled + 4], triangles[filled + 5] = 0, 0 -- no texture
+  filled = filled + 5
+end
+
+-- Adds a side of a box, two triangles for each of its tiles.
+local function add_side(x, y, z, right, down, light, tiles)
+  local count = #tiles
+  for row = 1, count do
+    local v1, v2 = 2 * (row - 1) / count - 1, 2 * row / count - 1
+    for column = 1, count do
+      local u1, u2 = 2 * (column - 1) / count - 1, 2 * column / count - 1
+      -- A half-lit side is a checkerboard of light and shade.
+      local is_lit = light > ((row + column) % 2 == 0 and 0.2 or 0.45)
+      local color = tiles[row][column][is_lit and 1 or 2]
+      add_corner(x, y, z, right, down, u1, v1)
+      add_corner(x, y, z, right, down, u2, v1)
+      add_corner(x, y, z, right, down, u2, v2)
+      triangles[filled + 1] = color
+      filled = filled + 1
+      add_corner(x, y, z, right, down, u1, v1)
+      add_corner(x, y, z, right, down, u2, v2)
+      add_corner(x, y, z, right, down, u1, v2)
+      triangles[filled + 1] = color
+      filled = filled + 1
     end
+  end
+end
+
+-- Adds a box around x, y, z. Its three arms go from there to the middle of
+-- its right, bottom and back side, so they turn the box and size it. `tiles`
+-- holds rows of colors, and every side shows them.
+local function add_box(x, y, z, arms, tiles)
+  for i, out in ipairs(arms) do
+    -- Of two opposite sides, the viewer can only see one.
+    local right, down = arms[i == 1 and 3 or 1], arms[i == 2 and 3 or 2]
+    local length_squared = out[1] ^ 2 + out[2] ^ 2 + out[3] ^ 2
+    local facing = x * out[1] + y * out[2] + z * out[3]
+    if math.abs(facing) > length_squared then
+      local way = facing > 0 and -1 or 1
+      local light = -way * (out[1] * LIGHT[1] + out[2] * LIGHT[2] + out[3] * LIGHT[3]) / math.sqrt(length_squared)
+      add_side(x + way * out[1], y + way * out[2], z + way * out[3], right, down, light, tiles)
+    end
+  end
+end
+
+-- Turns one arm of a box: around the upright axis, then towards the viewer,
+-- then sideways.
+local function turn_arm(arm, x, y, z, spin, tilt, roll)
+  local s, c = math.sin(spin), math.cos(spin)
+  x, z = c * x + s * z, c * z - s * x
+  s, c = math.sin(tilt), math.cos(tilt)
+  y, z = c * y - s * z, s * y + c * z
+  s, c = math.sin(roll), math.cos(roll)
+  arm[1], arm[2], arm[3] = c * x - s * y, s * x + c * y, z
+end
+
+local function turn_arms(arms, size, spin, tilt, roll)
+  turn_arm(arms[1], size, 0, 0, spin, tilt, roll)
+  turn_arm(arms[2], 0, size, 0, spin, tilt, roll)
+  turn_arm(arms[3], 0, 0, size, spin, tilt, roll)
+end
+
+local cube_arms = { {}, {}, {} }
+local cube_tiles = {}
+for row = 1, #CAT do
+  cube_tiles[row] = {}
+end
+
+-- The cat stands still, and rings of the rainbow run outwards behind it.
+local function add_cube()
+  local middle = (#CAT + 1) / 2
+  for row, line in ipairs(CAT) do
+    for column = 1, #line do
+      local ring = math.sqrt((row - middle) ^ 2 + (column - middle) ^ 2)
+      cube_tiles[row][column] = CAT_COLORS[line:sub(column, column)] or rainbow(ring, -2)
+    end
+  end
+  local tilt = 0.45 * math.sin(turns(1)) - 0.15 -- the top shows, then the bottom
+  turn_arms(cube_arms, CUBE_SIZE, turns(1), tilt, 0.25 * math.sin(turns(2)))
+  add_box(0, 0.05, CUBE_Z, cube_arms, cube_tiles)
+end
+
+local orbit_arms = { {}, {}, {} }
+local orbit_tiles = { {} } -- a single tile
+
+-- A tilted ring of boxes: high behind the cube, and low in front of it.
+local function add_orbit()
+  for i = 1, NUM_BOXES do
+    local angle = turns(1) + i / NUM_BOXES * TAU
+    turn_arms(orbit_arms, BOX_SIZE, angle * 2, angle, 0)
+    orbit_tiles[1][1] = RAINBOW[i % #RAINBOW + 1]
+    local x, y, z = ORBIT * math.cos(angle), -0.6 * math.sin(angle + 0.7), ORBIT * math.sin(angle)
+    add_box(x, y, CUBE_Z + z, orbit_arms, orbit_tiles)
+  end
+end
+
+local TITLE_UNIT = TITLE_Z / ZOOM -- what is one pixel on screen, that far away
+local TITLE_DEPTH = 0.07
+local TITLE_ARMS = { { TITLE_PIXEL / 2 * TITLE_UNIT, 0, 0 }, { 0, TITLE_PIXEL / 2 * TITLE_UNIT, 0 }, { 0, 0, TITLE_DEPTH } }
+local title_color = { gfx.COLOR_WHITE, gfx.COLOR_DARK_BLUE }
+local title_tiles = { { title_color } }
+
+-- Every pixel of the title is a box. The letters ride a wave.
+local function add_title()
+  for row, line in ipairs(TITLE) do
+    for column = 1, #line do
+      if line:sub(column, column) == "#" then
+        local letter = math.floor(column / 6)
+        local bob = math.floor(3 * math.sin(turns(2) - letter * 0.8) + 0.5) -- whole pixels stay sharp
+        local x = (column - (#line + 1) / 2) * TITLE_PIXEL
+        local y = TITLE_Y + (row - 0.5) * TITLE_PIXEL + bob - CY
+        title_color[1] = rainbow(letter, -2)[1]
+        add_box(x * TITLE_UNIT, y * TITLE_UNIT, TITLE_Z + TITLE_DEPTH, TITLE_ARMS, title_tiles)
+      end
+    end
+  end
+end
+
+local function draw_stars()
+  for _, star in ipairs(State.stars) do
+    -- A star that has passed the viewer starts again, far away.
+    local z = (star.z - State.time / LOOP * 2 * STAR_DEPTH) % STAR_DEPTH + 0.1
+    local color = gfx.COLOR_DARK_BLUE
+    if z < 1.5 then
+      color = gfx.COLOR_WHITE
+    elseif z < 3 then
+      color = gfx.COLOR_LIGHT_GRAY
+    elseif z < 4.5 then
+      color = gfx.COLOR_INDIGO
+    end
+    local near, far = ZOOM / z, ZOOM / (z + 0.12) -- a near star has a longer trail
+    gfx.line(CX + star.x * near, CY + star.y * near, CX + star.x * far, CY + star.y * far, color)
+  end
+end
+
+local function draw_rasterbar()
+  for y = 0, RASTERBAR_H - 1 do
+    gfx.rect_fill(0, neko.GAME_H - RASTERBAR_H + y, neko.GAME_W, 1, rainbow(y, 6)[1])
   end
 end
 
 function _draw(_dt)
   gfx.clear(gfx.COLOR_BLACK)
+  draw_stars()
 
-  -- Starfield: closer State.stars are brighter and fatter. Distant State.stars get
-  -- a single-pixel `gfx.px`; near State.stars upgrade to a 2x2 rect_fill.
-  for _, s in ipairs(State.stars) do
-    local sx, sy, sz = project(s.x, s.y, s.z)
-    if sx >= -2 and sx < W + 2 and sy >= -2 and sy < H + 2 then
-      if sz < 1.4 then
-        gfx.rect_fill(sx, sy, 2, 2, star_color(sz))
-      else
-        gfx.px(sx, sy, star_color(sz))
-      end
-    end
+  filled = 0
+  add_cube()
+  add_orbit()
+  add_title()
+  -- The last frame may have had more triangles: drop what is left of them.
+  for i = #triangles, filled + 1, -1 do
+    triangles[i] = nil
   end
+  gfx.tri_batch(triangles) -- what is nearer hides what is behind, in any order
 
-  -- Tumbling wireframe cube with rainbow edges.
-  local rotated = {}
-  for i, v in ipairs(CUBE_V) do
-    local p = { v[1] * CUBE_SCALE, v[2] * CUBE_SCALE, v[3] * CUBE_SCALE }
-    p = rot_x(p, State.t * 0.7)
-    p = rot_y(p, State.t * 0.95)
-    p = rot_z(p, State.t * 0.4)
-    rotated[i] = p
-  end
-
-  for i, e in ipairs(CUBE_E) do
-    local a, b = rotated[e[1]], rotated[e[2]]
-    local x1, y1 = project(a[1], a[2], a[3])
-    local x2, y2 = project(b[1], b[2], b[3])
-    local idx = (math.floor(State.t * 4) + i - 1) % #PALETTE_CYCLE + 1
-    gfx.line(x1, y1, x2, y2, PALETTE_CYCLE[idx])
-  end
-
-  for _, p in ipairs(rotated) do
-    local x, y = project(p[1], p[2], p[3])
-    gfx.circ_fill(x, y, 1, gfx.COLOR_WHITE)
-  end
-
-  -- Orbiting bubbles, four phases offset around the cube.
-  for i = 0, 3 do
-    local angle = State.t * 1.5 + i * math.pi / 2
-    local ox = math.cos(angle) * 1.7
-    local oz = math.sin(angle) * 1.7
-    local oy = math.sin(angle * 0.5 + i) * 0.7
-    local sx, sy, sz = project(ox, oy, oz)
-    local r = math.max(1, math.floor(5 - sz))
-    local idx = (i + math.floor(State.t * 3)) % #PALETTE_CYCLE + 1
-    gfx.circ_fill(sx, sy, r, PALETTE_CYCLE[idx])
-  end
-
-  -- Sine-wave, color-cycling title.
-  local base_x = CX - (#TITLE * CHAR_W) / 2
-  for i = 1, #TITLE do
-    local ch = string.sub(TITLE, i, i)
-    local x = base_x + (i - 1) * CHAR_W
-    local y = 12 + math.sin(State.t * 3 + i * 0.7) * 4
-    local idx = (math.floor(State.t * 8) + i - 1) % #PALETTE_CYCLE + 1
-    gfx.text(ch, x, y, PALETTE_CYCLE[idx])
-  end
-
-  gfx.text("demo", CX - 8, 28, gfx.COLOR_LIGHT_GRAY)
-
-  -- Bottom rasterbar for that demoscene flavor.
-  for y = 0, 5 do
-    local idx = (math.floor(State.t * 12) + y) % #PALETTE_CYCLE + 1
-    gfx.rect_fill(0, H - 6 + y, W, 1, PALETTE_CYCLE[idx])
-  end
+  draw_rasterbar()
 end

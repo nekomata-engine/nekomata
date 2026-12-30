@@ -209,6 +209,22 @@ impl ShaderManager {
     }
 }
 
+#[cfg(test)]
+impl ShaderManager {
+    /// Test-only: what the game last asked for and no window has applied
+    /// yet: the name of a shader, or `Some(None)` to turn it off.
+    pub(crate) fn requested_for_test(&self) -> Option<Option<&str>> {
+        self.pending_shader.as_ref().map(Option::as_deref)
+    }
+
+    /// Test-only: the value the game last gave the uniform `name` that no
+    /// window has applied yet.
+    pub(crate) fn uniform_for_test(&self, name: &str) -> Option<ShaderValue> {
+        let mut writes = self.pending_uniforms.iter().rev();
+        writes.find(|(n, _)| n == name).map(|&(_, value)| value)
+    }
+}
+
 /// Reads `shaders/<name>.<ext>` with the platform-preferred filename
 /// first and the alt as fallback. Returns the key that hit and its
 /// bytes so callers can stat / reload against the same file.

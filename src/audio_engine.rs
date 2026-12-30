@@ -2384,6 +2384,8 @@ impl AudioEngine {
     /// Posts an event and returns its sequence number, for
     /// [`has_applied`](Self::has_applied); `None` if the ring was full.
     pub fn post_counted(&self, ev: Event) -> Option<usize> {
+        #[cfg(test)]
+        assert_engine_locked_for_test(self);
         // SAFETY: nekomata posts from a single thread (the game loop).
         unsafe { self.ring.push_counted(ev) }
     }
@@ -2958,7 +2960,28 @@ static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// while holding the lock doesn't poison it for the rest.
 #[cfg(test)]
 pub(crate) fn lock_engine_for_test() -> std::sync::MutexGuard<'static, ()> {
-    ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ENGINE_TEST_THREAD.set(true);
+    guard
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread's test has taken [`ENGINE_TEST_LOCK`]. It stays
+    /// set, since each test has a thread of its own.
+    static ENGINE_TEST_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fails a test that posts to the global [`ENGINE`] without its lock. Two
+/// tests posting at once can lose each other's events, which fails
+/// whichever test needed them, and only now and then.
+#[cfg(test)]
+#[track_caller]
+fn assert_engine_locked_for_test(engine: &AudioEngine) {
+    assert!(
+        !std::ptr::eq(engine, &ENGINE) || ENGINE_TEST_THREAD.get(),
+        "this test posts to the global engine: it has to hold lock_engine_for_test()"
+    );
 }
 
 #[cfg(test)]

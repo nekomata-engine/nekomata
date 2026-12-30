@@ -1,4 +1,7 @@
-<img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="docs/images/card-logo.png" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-logo-dark.png">
+  <img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="docs/images/card-logo.png">
+</picture>
 
 # Nekomata
 
@@ -14,7 +17,7 @@ remapping comes built in.
 **Website:** <https://nekomata-engine.github.io/> has example games you can
 play in the browser, the manual, and snippets, sounds and art to reuse.
 
-![The title NEKOMATA in big colored letters over a spinning cube with nekomata's two-tailed cat on every side, with small colored boxes flying around it and stars behind](docs/images/demo.gif)
+![The title NEKOMATA in big colored letters over a spinning cube with nekomata's cat on every side, ginger with a blue flame on each of its two tails, with small colored boxes flying around it and stars behind](docs/images/demo.gif)
 
 Nekomata is a 2D engine, but it can also draw simple 3D scenes with
 [`gfx.tri_batch`](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch). The three

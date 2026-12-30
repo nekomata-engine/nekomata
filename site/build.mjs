@@ -212,7 +212,6 @@ for (const item of community) write(item.page, pages.itemPage({ item, version })
 for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs"]) copy(join(SITE, "src", f), f);
 copyRuntime(engine, "engine");
 copy(join(engine.source, "docs/images"), "images");
-copy(join(engine.source, "assets/icon.png"), "images/icon.png");
 copy(join(SITE, "src/art"), "images");
 copy(join(engine.source, "assets/monogram-extended.ttf"), "fonts/monogram.ttf");
 copy(join(SITE, "shots"), "shots");

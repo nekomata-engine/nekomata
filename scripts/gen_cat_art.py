@@ -1,24 +1,29 @@
-# Regenerates Nekomata's two-tailed cat pixel art (icon, card logo, example sprites): `just cat-art` (python3 scripts/gen_cat_art.py)
-"""Two-tailed cat (nekomata) pixel art for the engine and docs.
+# Regenerates every picture of the nekomata cat (icon, logos, vector drawings, 3D model, example sprites): `just cat-art` (python3 scripts/gen_cat_art.py)
+"""The nekomata cat's files, for the engine, its docs and the website.
 
-Everything is drawn from the hand-authored masks and glyphs below, using
-the Pico-8 palette the engine ships with, and upscaled with
-nearest-neighbour only. Requires Pillow (`pip install pillow`).
+What the cat looks like is in `scripts/cat_design.py`: change it there, and
+run this again. Pixel art is upscaled with nearest-neighbour only. Requires
+Pillow (`pip install pillow`).
 
 Writes (dimensions/format/mode match what the engine and docs expect):
 
 - assets/icon.png               16x16 RGBA, default window icon
                                 (include_bytes! in src/icon.rs; scaled
                                 to 16..256 and packed into .icns)
-- docs/images/card-logo.png     776x258 RGBA, README banner
+- docs/images/card-logo.png     776x258 RGBA, README banner on a light page
+- docs/images/card-logo-dark.png  the same, on a dark page
 - docs/images/org-avatar.png    500x500 RGB, GitHub organization avatar
                                 (uploaded by hand: GitHub has no API)
+- docs/cat/                     the cat to use elsewhere, in both coats: the
+                                sprite, the vector drawing, the polygons, the
+                                silhouette and the 3D model (.obj with .mtl)
 - editors/vscode/icon.png       256x256 RGBA, the VS Code plug-in's icon
-- examples/sprites.png          32x16 RGBA, tiles 1-2 (happy/dazed cat)
+- examples/sprites.png          32x16 RGBA, tiles 1-2 (cat, eyes shut)
 - examples/animation/sprites.png  the same sheet, for the animation example
 - examples/stress_test/sprites.png  the same sheet, for the stress test
 - examples/spr/sprites.png      tiles 1-2 (cat, robo-cat ship) patched
 - examples/pico8/sprites.png    in place; the rest of each sheet is kept
+- site/src/art/cat-ginger.png   16x16 RGBA, the website's logo and tab icon
 
 Run from anywhere; paths resolve from the repository root. Re-running
 is idempotent.
@@ -26,112 +31,31 @@ is idempotent.
 
 from pathlib import Path
 
+import cat_design as design
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Pico-8 palette subset (same RGB values as gfx.COLOR_*).
 CLEAR = (0, 0, 0, 0)
 NAVY = (29, 43, 83, 255)
-PEACH = (255, 204, 170, 255)
-RED = (255, 0, 77, 255)
-PINK = (255, 119, 168, 255)
 CREAM = (255, 241, 232, 255)
-BLACK = (0, 0, 0, 255)
-LIGHT_GRAY = (194, 195, 199, 255)
-DARK_GRAY = (95, 87, 79, 255)
-BLUE = (41, 173, 255, 255)
 
-# Silhouette of a sitting cat seen from the front-left, with its two
-# tails rising behind it. '#' is filled; the outline is derived from the
-# mask (any filled pixel touching an empty one or the edge), so gaps of
-# one empty column keep the tails visibly separate.
-CAT_MASK = [
-    "#.....#..#....#.",
-    "##...##.###..###",
-    "#######.###..###",
-    "#######.###..###",
-    "#######..###.###",
-    "#######..######.",
-    "#######...####..",
-    "#######...###...",
-    ".#####....###...",
-    ".######...###...",
-    ".#######.###....",
-    "############....",
-    "###########.....",
-    "##########......",
-    "##########......",
-    ".########.......",
-]
-
-# Face/detail overlay on top of the outlined silhouette. Letters map to
-# FEATURE colours; '.' leaves the base pixel alone.
-CAT_FACE_HAPPY = [
-    "................",
-    "................",
-    ".r...r..........",
-    "................",
-    "..o.o...........",
-    "...n............",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "....o...........",
-    "....o...........",
-    "....o...........",
-    "................",
-]
+# The example games use the Pico-8 palette, and palette edits only recolor
+# pixels of the palette. So their cats wear the Pico-8 coats.
+YELLOW = "#ffec27"
+ROBOT = design.Coat("#5f574f", "#c2c3c7", "#5f574f", "#fff1e8", "#5f574f", "#ff004d", "#fff1e8")
+ROBOT_WINDOW = ("#5f574f", "#29adff")
 
 
-def with_rows(base, rows):
-    """Copy of a face `base` with the given {row index: row} replaced."""
-    return [rows.get(y, row) for y, row in enumerate(base)]
+def rgba(colour):
+    return CLEAR if colour is None else (*bytes.fromhex(colour[1:]), 255)
 
 
-# The happy face with wide eyes and an open mouth.
-CAT_FACE_DAZED = with_rows(
-    CAT_FACE_HAPPY,
-    {
-        4: ".oo.oo..........",
-        6: "...o............",
-    },
-)
-
-
-def outline(mask, fill, edge):
-    """Render a '#' mask: edge pixels in `edge`, interior in `fill`."""
-    h, w = len(mask), len(mask[0])
-    img = Image.new("RGBA", (w, h), CLEAR)
-
-    def filled(x, y):
-        return 0 <= x < w and 0 <= y < h and mask[y][x] == "#"
-
-    for y in range(h):
-        for x in range(w):
-            if not filled(x, y):
-                continue
-            border = not all(
-                filled(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-            )
-            img.putpixel((x, y), edge if border else fill)
+def cat(coat, face=None):
+    rows = design.sprite(coat, face)
+    img = Image.new("RGBA", (len(rows[0]), len(rows)), CLEAR)
+    img.putdata([rgba(colour) for row in rows for colour in row])
     return img
-
-
-def overlay(img, layer, colours):
-    for y, row in enumerate(layer):
-        for x, ch in enumerate(row):
-            if ch != ".":
-                img.putpixel((x, y), colours[ch])
-    return img
-
-
-def cat(face, fill=PEACH, edge=NAVY, colours=None):
-    colours = colours or {"o": NAVY, "r": RED, "n": PINK}
-    return overlay(outline(CAT_MASK, fill, edge), face, colours)
 
 
 def upscale(img, k):
@@ -183,40 +107,35 @@ def draw_text(draw, s, x, y, k, colour):
 
 
 def icon():
-    return cat(CAT_FACE_HAPPY)
+    return cat(design.GINGER)
 
 
 def example_sheet():
     sheet = Image.new("RGBA", (32, 16), CLEAR)
-    sheet.paste(cat(CAT_FACE_HAPPY), (0, 0))
-    sheet.paste(cat(CAT_FACE_DAZED), (16, 0))
+    # It looks to the right, so that a flip shows.
+    sheet.paste(cat(design.GINGER_PICO8, design.LOOKS_RIGHT), (0, 0))
+    sheet.paste(cat(design.GINGER_PICO8, design.EYES_SHUT), (16, 0))
     return sheet
-
-
-def white_cat():
-    return cat(CAT_FACE_HAPPY, fill=CREAM, edge=BLACK, colours={"o": BLACK, "r": PINK, "n": PINK})
 
 
 def robo_cat():
     # Grey mech cat with a blue cockpit window, used as the "ship".
-    img = cat(CAT_FACE_HAPPY, fill=LIGHT_GRAY, edge=BLACK, colours={"o": DARK_GRAY, "r": RED, "n": DARK_GRAY})
+    img = cat(ROBOT, design.LOOKS_RIGHT)
     d = ImageDraw.Draw(img)
-    d.rectangle((3, 10, 7, 13), fill=DARK_GRAY)
-    d.rectangle((4, 11, 6, 12), fill=BLUE)
+    frame, glass = (rgba(colour) for colour in ROBOT_WINDOW)
+    d.rectangle((6, 10, 9, 13), fill=frame)
+    d.rectangle((7, 11, 8, 12), fill=glass)
     return img
 
 
-def patch_sheet(path):
+def patch_sheet(path, coat):
     sheet = Image.open(path).convert("RGBA")
-    for x in range(32):
-        for y in range(16):
-            sheet.putpixel((x, y), CLEAR)
-    sheet.paste(white_cat(), (0, 0))
+    sheet.paste(cat(coat), (0, 0))
     sheet.paste(robo_cat(), (16, 0))
     return sheet
 
 
-def card_logo():
+def card_logo(coat, paper, ink):
     w, h = 776, 258
     card = Image.new("RGBA", (w, h), CLEAR)
     d = ImageDraw.Draw(card)
@@ -225,12 +144,12 @@ def card_logo():
     corner = [6, 4, 2, 1, 1, 0]  # inset in `step`-px units per row band
     for i, inset in enumerate(corner):
         top, bot = y0 + i * step, y1 - i * step
-        d.rectangle((x0 + inset * step, top, x1 - inset * step, top + step - 1), fill=CREAM)
-        d.rectangle((x0 + inset * step, bot - step + 1, x1 - inset * step, bot), fill=CREAM)
-    d.rectangle((x0, y0 + len(corner) * step, x1, y1 - len(corner) * step), fill=CREAM)
+        d.rectangle((x0 + inset * step, top, x1 - inset * step, top + step - 1), fill=paper)
+        d.rectangle((x0 + inset * step, bot - step + 1, x1 - inset * step, bot), fill=paper)
+    d.rectangle((x0, y0 + len(corner) * step, x1, y1 - len(corner) * step), fill=paper)
 
     k = 9
-    logo = upscale(icon(), k)
+    logo = upscale(cat(coat), k)
     card.alpha_composite(logo, (78, (h - logo.height) // 2))
 
     title, tk = "Nekomata", 9
@@ -238,34 +157,80 @@ def card_logo():
     gap = 30
     tx = 262
     ty = (h - (7 * tk + gap + 7 * sk)) // 2
-    draw_text(d, title, tx, ty, tk, NAVY)
-    draw_text(d, sub, tx, ty + 7 * tk + gap, sk, NAVY)
+    draw_text(d, title, tx, ty, tk, ink)
+    draw_text(d, sub, tx, ty + 7 * tk + gap, sk, ink)
     return card
 
 
 def org_avatar():
-    # The icon on the banner's cream with a 2 px margin, upscaled 25x.
+    # The icon on the dark banner's navy with a 2 px margin, upscaled 25x.
     # Opaque, since GitHub flattens avatars onto its own background.
-    grid = Image.new("RGBA", (20, 20), CREAM)
+    grid = Image.new("RGBA", (20, 20), NAVY)
     grid.alpha_composite(icon(), (2, 2))
     return upscale(grid, 25).convert("RGB")
 
 
+def obj(coat, name):
+    """The 3D model as Wavefront .obj and .mtl: y up, the feet on the ground."""
+    colours, points, faces = {}, {}, {}
+    for *corners, colour in design.mesh(coat):
+        material = colours.setdefault(colour, f"color_{colour[1:]}")
+        ids = []
+        for x, y, z in corners:
+            line = f"v {x - design.MIDDLE + 0:.3f} {15.8 - y + 0:.3f} {z + 0:.3f}"
+            ids.append(points.setdefault(line, len(points) + 1))
+        # Turning y over turns each triangle over too.
+        faces.setdefault(material, []).append("f {} {} {}".format(*ids[::-1]))
+    model = ["# The nekomata cat, made by scripts/gen_cat_art.py", f"mtllib {name}.mtl", *points]
+    for material, lines in faces.items():
+        model += [f"usemtl {material}", *lines]
+    materials = []
+    for colour, material in colours.items():
+        r, g, b = (v / 255 for v in rgba(colour)[:3])
+        materials.append(f"newmtl {material}\nKd {r:.4f} {g:.4f} {b:.4f}")
+    return "\n".join(model) + "\n", "\n".join(materials) + "\n"
+
+
+def cat_files(coat, name):
+    model, materials = obj(coat, name)
+    return {
+        f"docs/cat/{name}.svg": design.svg(coat),
+        f"docs/cat/{name}-polygons.svg": design.svg(coat, "polygons"),
+        f"docs/cat/{name}.obj": model,
+        f"docs/cat/{name}.mtl": materials,
+    }
+
+
 def main():
-    outputs = {
+    # The spr example has a blue background, where a blue flame would be lost.
+    on_blue = design.with_flame(design.DARK_BLUE_PICO8, YELLOW)
+    images = {
         "assets/icon.png": icon(),
         "examples/sprites.png": example_sheet(),
         "examples/animation/sprites.png": example_sheet(),
         "examples/stress_test/sprites.png": example_sheet(),
-        "examples/spr/sprites.png": patch_sheet(ROOT / "examples/spr/sprites.png"),
-        "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png"),
-        "docs/images/card-logo.png": card_logo(),
+        "examples/spr/sprites.png": patch_sheet(ROOT / "examples/spr/sprites.png", on_blue),
+        "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png", design.GINGER_PICO8),
+        "docs/images/card-logo.png": card_logo(design.DARK_BLUE, CREAM, NAVY),
+        "docs/images/card-logo-dark.png": card_logo(design.GINGER, NAVY, CREAM),
         "docs/images/org-avatar.png": org_avatar(),
+        "docs/cat/cat-ginger.png": cat(design.GINGER),
+        "docs/cat/cat-dark-blue.png": cat(design.DARK_BLUE),
         "editors/vscode/icon.png": upscale(icon(), 16),
+        "site/src/art/cat-ginger.png": icon(),
     }
-    for rel, img in outputs.items():
+    texts = {
+        **cat_files(design.GINGER, "cat-ginger"),
+        **cat_files(design.DARK_BLUE, "cat-dark-blue"),
+        "docs/cat/cat-silhouette.svg": design.svg(design.DARK_BLUE, "silhouette"),
+    }
+    for rel, img in images.items():
+        (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
         img.save(ROOT / rel, optimize=True)
         print(f"wrote {rel} {img.size[0]}x{img.size[1]}")
+    for rel, text in texts.items():
+        (ROOT / rel).write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {rel}")
 
 
 if __name__ == "__main__":

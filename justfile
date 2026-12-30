@@ -48,7 +48,7 @@ add-game issue:
 try-game pr:
     cd site && npm ci --silent && node try-game.mjs {{ pr }}
 
-# Regenerate the two-tailed cat pixel art (icon, card logo, example sprite tiles). Requires Pillow; output is deterministic.
+# Regenerate every picture of the nekomata cat (icon, card logos, vector and 3D files, example sprite tiles) from scripts/cat_design.py. Requires Pillow; output is deterministic.
 cat-art:
     python3 scripts/gen_cat_art.py
 

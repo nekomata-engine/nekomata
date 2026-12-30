@@ -11,8 +11,8 @@ Gate on the `cfg` aliases `build.rs` defines (`web`, `android`, `desktop`,
 `luajit`). Pick the gate by what the code needs:
 
 - Filesystem-, CLI- or native-toolchain-bound code is `#[cfg(desktop)]`: CLI
-  dispatch, export, templates, init, update, refresh, launcher, tools,
-  capture, font bake, the live-reload watcher.
+  dispatch, export, templates, init, share, update, refresh, launcher,
+  tools, capture, font bake, the live-reload watcher.
 - Platform arms inside core modules (save/settings paths, logging) take
   `#[cfg(web)]` / `#[cfg(android)]`.
 - Code or tests that must tell the Lua VMs apart take `luajit`.

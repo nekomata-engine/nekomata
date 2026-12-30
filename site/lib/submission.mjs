@@ -14,7 +14,6 @@ import { ROOT, isRelease as isPublished, submoduleCommit, submodules } from "./e
 
 /** The labels of the form's fields, by what they fill in. */
 export const FIELDS = {
-  what: "What is it?",
   title: "Title",
   repo: "Repository",
   folder: "Folder",
@@ -26,10 +25,10 @@ export const FIELDS = {
   tags: "Tags",
   license: "License",
   controls: "Controls",
+  follow_releases: "Later versions",
 };
-export const UPDATE = "A new version of a game on the site";
 // What goes into item.json, in the order it's written.
-const ITEM = ["title", "author", "url", "license", "description", "tags", "engine", "folder", "controls", "cover_colors"];
+const ITEM = ["title", "author", "url", "license", "description", "tags", "engine", "folder", "follow_releases", "controls", "cover_colors"];
 
 const GAMES = "site/community/games";
 const sourceOf = (slug) => `${GAMES}/${slug}/source`;
@@ -44,7 +43,7 @@ const git = (dir, ...args) =>
   }).trim();
 
 /** The form's fields as an issue holds them: a heading, then the answer. */
-function parseForm(text) {
+export function parseForm(text) {
   const answers = new Map();
   for (const part of text.replaceAll("\r\n", "\n").split(/^### /m).slice(1)) {
     const [label, ...lines] = part.split("\n");
@@ -55,10 +54,15 @@ function parseForm(text) {
 }
 
 const slugOf = (title) => title.slice(0, 40).normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const sameRepo = (a, b) => [a, b].map((url) => url.toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "")).every((url, _, [first]) => url === first);
+/** A repository's address without the endings that change nothing. */
+export const bareAddress = (url) => url.replace(/\/+$/, "").replace(/\.git$/i, "");
+export const sameRepo = (a, b) => bareAddress(a).toLowerCase() === bareAddress(b).toLowerCase();
+
+/** Whether this can name a commit, tag or branch, and nothing else to git. */
+export const isRef = (ref) => /^\w[\w./+-]*$/.test(ref);
 
 /** The games a checkout lists: slug to repository, commit and item.json. */
-function listedGames(root) {
+export function listedGames(root) {
   const games = new Map();
   for (const [path, repo] of submodules(root)) {
     const slug = path.match(/^site\/community\/games\/([^/]+)\/source$/)?.[1];
@@ -129,15 +133,12 @@ export function readSubmission(text, { root = ROOT, commit, isRelease = isPublis
     if (url.protocol === "https:" && !url.username && !url.password) repo = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
   } catch {}
   if (!repo) problems.push(`"${FIELDS.repo}" must be an address that starts with https://`);
-  const canFetch = /^\w[\w./+-]*$/.test(ref);
+  const canFetch = isRef(ref);
   if (!canFetch) problems.push(`"${FIELDS.ref}" must name one commit or tag`);
 
   const games = listedGames(root);
   const known = repo && [...games].find(([, game]) => sameRepo(game.repo, repo));
-  const update = form.what === UPDATE;
   const slug = known?.[0] ?? slugOf(form.title);
-  if (known && !update) problems.push(`this game is on the site already: choose "${UPDATE}"`);
-  if (repo && update && !known) problems.push("no game on the site comes from this repository: choose \"A new game\"");
   if (!known && games.has(slug)) problems.push(`the site has another game called ${form.title}: choose another title`);
   if (!slug && form.title) problems.push(`"${FIELDS.title}" needs a letter from a to z or a number, for the game's address`);
 
@@ -151,6 +152,8 @@ export function readSubmission(text, { root = ROOT, commit, isRelease = isPublis
   // The form only has the keyboard's. A pull request can add the others.
   answers.controls = keyboard.length ? { ...before?.item.controls, keyboard } : [];
   answers.cover_colors = [];
+  // Without the tick, a listed game keeps what it has.
+  answers.follow_releases = /^- \[x\]/i.test(form.follow_releases) || [];
   const item = Object.fromEntries(ITEM.map((key) => [key, answers[key].length !== 0 ? answers[key] : before?.item[key]]).filter(([, value]) => value !== undefined));
 
   const scratch = mkdtempSync(join(tmpdir(), "nekomata-game-"));

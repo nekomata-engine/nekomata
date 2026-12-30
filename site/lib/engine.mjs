@@ -58,21 +58,36 @@ export function isRelease(version) {
   }
 }
 
+/**
+ * Moves the finished folder `partial` to `dest`. Test files run at the same
+ * time and may need the same one: the first to finish it wins.
+ */
+export function moveInto(partial, dest) {
+  mkdirSync(dirname(dest), { recursive: true });
+  try {
+    renameSync(partial, dest);
+  } catch (e) {
+    // Windows says EPERM for a folder that is there.
+    if (!["ENOTEMPTY", "EEXIST", "EPERM"].includes(e.code) || !existsSync(dest)) throw e;
+    rmSync(partial, { recursive: true });
+  }
+}
+
 /** Downloads a release archive, checks its SHA-256 and unpacks it into `dest`. */
 function unpackRelease(version, archive, dest) {
   if (existsSync(dest)) return;
   mkdirSync(CACHE, { recursive: true });
   const base = `${REPO}/releases/download/v${version}`;
-  const file = join(CACHE, archive);
+  const download = mkdtempSync(join(CACHE, "download-"));
+  const file = join(download, archive);
   curl("-o", file, `${base}/${archive}`);
   const expected = curl(`${base}/${archive}.sha256`).trim().split(/\s+/)[0].toLowerCase();
   const actual = createHash("sha256").update(readFileSync(file)).digest("hex");
   if (actual !== expected) throw new Error(`${archive}: SHA-256 is ${actual}, expected ${expected}`);
   const partial = mkdtempSync(join(CACHE, "unpack-"));
   execFileSync("tar", ["-xf", file, "-C", partial]);
-  rmSync(file);
-  mkdirSync(dirname(dest), { recursive: true });
-  renameSync(partial, dest);
+  rmSync(download, { recursive: true });
+  moveInto(partial, dest);
 }
 
 const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
@@ -100,8 +115,7 @@ function unpackCommit(commit, dest) {
   const partial = mkdtempSync(join(CACHE, "source-"));
   const tar = git("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
-  mkdirSync(dirname(dest), { recursive: true });
-  renameSync(partial, dest);
+  moveInto(partial, dest);
 }
 
 const HOSTS = {
@@ -112,13 +126,14 @@ const HOSTS = {
   "win32-x64": "windows-x86_64.zip",
 };
 
+const checkoutBinary = () => join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
+
 /**
  * The engine as the checkout has it: the release builds `just site-check`
  * leaves in target/, and the last commit's `SOURCES`.
  */
 function loadCheckout() {
   const version = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^version = "(.*)"/m)[1];
-  const binary = join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
   const runtime = join(ROOT, "target/wasm32-unknown-emscripten/release");
   const dir = join(CACHE, "checkout");
   const web = join(dir, "web");
@@ -127,8 +142,13 @@ function loadCheckout() {
   for (const f of ["nekomata.js", "nekomata.wasm"]) cpSync(join(runtime, f), join(web, f));
   cpSync(join(ROOT, "THIRD_PARTY_LICENSES.md"), join(web, "THIRD_PARTY_LICENSES.md"));
   unpackCommit("HEAD", join(dir, "source"));
-  return new Engine(version, binary, web, join(dir, "source"));
+  return new Engine(version, checkoutBinary(), web, join(dir, "source"));
 }
+
+const pickedVersion = () => process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+
+/** The binary of the engine that `loadEngine` picks, and nothing else of it. */
+export const loadBinary = () => (process.env.ENGINE === "checkout" ? checkoutBinary() : unpackRuntimes(pickedVersion())[0]);
 
 /**
  * Fetches everything the build needs from the release. `ENGINE_VERSION`
@@ -136,7 +156,7 @@ function loadCheckout() {
  */
 export function loadEngine() {
   if (process.env.ENGINE === "checkout") return loadCheckout();
-  const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+  const version = pickedVersion();
   const source = join(CACHE, version, "source");
   unpackSource(version, source);
   return new Engine(version, ...unpackRuntimes(version), source);

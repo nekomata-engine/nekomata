@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { PNG } from "pngjs";
 import { changelogFrom, entryText, parseChangelog } from "../lib/changelog.mjs";
 import { loadCommunity } from "../lib/community.mjs";
 import { paletteColors } from "../lib/cover.mjs";
-import { SITE, submodules } from "../lib/engine.mjs";
+import { SITE, moveInto, submodules } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
 import { padFor } from "../lib/pad.mjs";
@@ -21,6 +21,19 @@ const manual = (text, groups = GROUPS) => parseManual(text, groups, []);
 test("a bundle reads back as it was written", () => {
   const files = new Map([["main.lua", new TextEncoder().encode("-- é")], ["data/a.json", new Uint8Array()]]);
   assert.deepEqual(readBundle(writeBundle(files)), files);
+});
+
+test("of two downloads of one release at the same time, the first stays", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "download-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  for (const name of ["first", "second"]) {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, "engine"), name);
+    moveInto(join(dir, name), join(dir, "4.3.0/host"));
+    assert.ok(!existsSync(join(dir, name)));
+  }
+  assert.equal(readFileSync(join(dir, "4.3.0/host/engine"), "utf8"), "first");
+  assert.throws(() => moveInto(join(dir, "missing"), join(dir, "4.4.0/host")), /ENOENT/);
 });
 
 test("bytes that aren't a bundle are refused", () => {

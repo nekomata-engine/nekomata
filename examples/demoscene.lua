@@ -126,8 +126,8 @@ local function add_side(x, y, z, right, down, light, tiles)
     local v1, v2 = 2 * (row - 1) / count - 1, 2 * row / count - 1
     for column = 1, count do
       local u1, u2 = 2 * (column - 1) / count - 1, 2 * column / count - 1
-      -- A half-lit side is a checkerboard of light and shade.
-      local is_lit = light > ((row + column) % 2 == 0 and 0.2 or 0.45)
+      -- Between light and shade, a side is a checkerboard for a moment.
+      local is_lit = light > ((row + column) % 2 == 0 and 0.28 or 0.34)
       local color = tiles[row][column][is_lit and 1 or 2]
       add_corner(x, y, z, right, down, u1, v1)
       add_corner(x, y, z, right, down, u2, v1)

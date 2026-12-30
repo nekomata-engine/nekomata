@@ -1,25 +1,17 @@
 # Records docs/images/3d.gif, the README's picture of the poly3d demo: python3 scripts/record_3d_gif.py
 """Plays the poly3d demo's three scenes by script, and joins them into one GIF.
 
-Each scene runs in a copy of the demo with RECORDER as its main.lua. It moves
-the game on by the same time for every recorded frame, so the GIF has the right
-speed on a slow computer too. The engine's screenshots (F8) are the frames: its
-GIF recorder has too few colors for the fog in the room.
-
-Linux with X11, `cargo build --release` first. Requires Pillow
-(`pip install pillow`), xdotool and ffmpeg. Without a screen, start it with
-`xvfb-run -s "-screen 0 1280x800x24"`.
+Each scene runs in a copy of the demo with RECORDER in its main.lua.
+gif_recorder.py says what to install.
 """
 
-import os
-import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent.parent
+from gif_recorder import ROOT, record, write_gif
+
 DEMO = ROOT / "site/community/libraries/poly3d"
 SCENES = ["flight", "race", "room"]
 FPS = 15
@@ -29,9 +21,9 @@ COLORS = 256  # of each scene
 RECORDER = """
 Poly3D = require("poly3d")
 Poly3D.set_sheet_columns(8)
-local SCENE, STEPS, FRAMES = "%s", 60 // %d, %d
+local SCENE, STEPS = "%s", 60 // %d
 local scene, track = require("scenes." .. SCENE), require("scenes.track")
-local held, frame = {}, 0
+local held = {}
 
 function _config()
   return { name = "Poly3D", game_id = "engine.nekomata.poly3d.recording", sprite_size = 32 }
@@ -98,40 +90,15 @@ function _init()
   for i = -WARM_UP[SCENE], -1 do step(i / 60) end
 end
 
--- Each picture stays for four frames, in which F8 goes down and up again.
-function _draw()
-  local turn = frame %% 4
-  if frame == FRAMES * 4 then os.exit(0) end
-  if turn == 0 then
-    for i = 1, STEPS do step((frame // 4 * STEPS + i) / 60) end
-  elseif turn == 1 then
-    os.execute("xdotool keydown F8")
-  elseif turn == 2 then
-    os.execute("xdotool keyup F8")
-  end
+local function advance(picture)
+  for i = 1, STEPS do step(((picture - 1) * STEPS + i) / 60) end
+end
+
+local function draw_frame()
   neko.elapsed = State.time -- the fires flicker with it
   scene.draw()
-  frame = frame + 1
 end
 """
-
-
-def record(scene, folder):
-    game, home = folder / scene, folder / "home"
-    shutil.copytree(DEMO, game)
-    (game / "main.lua").write_text(RECORDER % (scene, FPS, FRAMES))
-    # Tells the engine that this is the Downloads folder.
-    captures = folder / f"{scene}-captures"
-    captures.mkdir()
-    (home / ".config").mkdir(parents=True, exist_ok=True)
-    (home / ".config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{captures}"\n')
-    env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
-    env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))
-    subprocess.run([ROOT / "target/release/nekomata", "dev", game], env=env, check=True)
-    files = sorted(captures.glob("*.png"), key=lambda file: file.stat().st_mtime_ns)
-    frames = [Image.open(file).convert("RGB") for file in files]
-    assert len(frames) == FRAMES, f"{scene}: recorded {len(frames)} of {FRAMES} frames"
-    return frames
 
 
 def palette_of(frames):
@@ -153,18 +120,12 @@ def palette_of(frames):
 def main():
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
-        count = 0
+        pictures = []
         for scene in SCENES:
-            frames = record(scene, folder)
+            frames = record(DEMO, RECORDER % (scene, FPS), FRAMES, folder / scene)
             palette = palette_of(frames)
-            for frame in frames:
-                frame = frame.quantize(palette=palette, dither=Image.Dither.NONE)
-                frame.convert("RGB").save(folder / f"{count:04}.png")
-                count += 1
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-framerate", str(FPS), "-i", folder / "%04d.png", "-filter_complex",
-             "split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=none",
-             ROOT / "docs/images/3d.gif"], check=True)
+            pictures += [frame.quantize(palette=palette, dither=Image.Dither.NONE).convert("RGB") for frame in frames]
+        write_gif("3d.gif", pictures, FPS, folder)
 
 
 if __name__ == "__main__":

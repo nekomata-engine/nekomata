@@ -14,7 +14,7 @@ remapping comes built in.
 **Website:** <https://nekomata-engine.github.io/> has example games you can
 play in the browser, the manual, and snippets, sounds and art to reuse.
 
-![Rotating cube demo](docs/images/demo.gif)
+![The title NEKOMATA in big colored letters over a spinning cube with a cat's face on every side, with small colored boxes flying around it and stars behind](docs/images/demo.gif)
 
 Nekomata is a 2D engine, but it can also draw simple 3D scenes with
 [`gfx.tri_batch`](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch). The three

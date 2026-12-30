@@ -38,7 +38,7 @@ Latest release: **v4.3.0**.
 
 [View the changelog.](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md)
 
-![Rotating cube demo](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/demo.gif)
+![The title NEKOMATA in big colored letters over a spinning cube with a cat's face on every side, with small colored boxes flying around it and stars behind](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/demo.gif)
 
 ## Features
 

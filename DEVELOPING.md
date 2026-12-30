@@ -562,10 +562,12 @@ The steps:
 8. Check that the nine pictures in `docs/images/` that the README and the
    manual show match the current build, and re-record and commit any stale
    one on `main`:
-   - `demo.gif`: `just example demoscene`, the rotating cube
+   - `demo.gif`: `python3 scripts/record_demo_gif.py`, which records one loop of
+     `examples/demoscene.lua`. It needs Linux, and the first lines of
+     `scripts/gif_recorder.py` say what to install
    - `3d.gif`: `python3 scripts/record_3d_gif.py`, which plays the three scenes
      of the poly3d demo (`site/community/libraries/poly3d`) and records them.
-     It needs Linux, and its first lines say what to install
+     It needs the same
    - `menu.png`: any example's pause menu (Esc)
    - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
    - `songs-phrase.png`: `nekomata tools examples/band`, the Song tab on

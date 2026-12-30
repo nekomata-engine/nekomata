@@ -604,7 +604,7 @@ pause "Android build OK on the phone? Press Enter"
 stage "Manual screenshots"
 say "Step 8: the README and the manual show nine pictures from docs/images."
 say "Each must match the current build. Local copies, with their last commit:"
-for shot in "demo.gif|just example demoscene, the rotating cube" \
+for shot in "demo.gif|python3 scripts/record_demo_gif.py, one loop of examples/demoscene.lua" \
             "3d.gif|python3 scripts/record_3d_gif.py, the poly3d demo's three scenes" \
             "menu.png|any example's pause menu (Esc)" \
             "tools.png|nekomata tools examples/band, the Song tab on chorus" \

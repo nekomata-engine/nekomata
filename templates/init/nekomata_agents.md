@@ -125,7 +125,9 @@ Nekomata's website has a page of games people play in the browser. It plays one
 commit of the game's public repository, on one engine version, until a new one is
 asked for. Adding a game and updating it go the same way, and only this way:
 
-1. Tag the release in the game's repository and push the tag.
+1. Tag the release in the game's repository and push the tag. Nekomata has a
+   workflow that does it when a new version number is merged: the manual's
+   `### Releasing a game on GitHub`.
 2. The developer opens an issue with
    [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
    Give them each answer, ready to paste: the tag, the engine version the game is

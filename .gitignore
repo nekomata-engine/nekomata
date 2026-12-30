@@ -26,3 +26,6 @@ export/
 /scripts/plaits-ref/build/
 /scripts/plaits-ref/plaits-ref
 /scripts/plaits-ref/plaits-ref-hw
+
+# Python bytecode, written when a script imports another.
+__pycache__/

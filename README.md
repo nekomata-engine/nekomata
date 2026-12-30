@@ -1,4 +1,7 @@
-<img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="docs/images/card-logo.png" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-logo-dark.png">
+  <img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="docs/images/card-logo.png">
+</picture>
 
 # Nekomata
 

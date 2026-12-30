@@ -96,7 +96,7 @@ const DECAYING: [Model; 6] = [
 
 /// A fresh engine with its part renderers, boxed: it is large.
 fn engine() -> Box<AudioEngine> {
-    let e = Box::new(AudioEngine::new());
+    let e = AudioEngine::boxed();
     // SAFETY: nothing renders this engine yet.
     unsafe { e.install_part_renderers() };
     e

@@ -8,9 +8,9 @@
 use super::PauseAction;
 use super::PauseMenu;
 use super::View;
+use super::capture;
 use super::grid::{CaptureScreen, draw_capture_screen};
 use super::inputs::{KeyConfigInputs, MenuInputs};
-use crate::input::{ACTION_COUNT, ACTION_NAMES};
 use crate::keymap::{self, Keymap};
 use crate::palette;
 use crate::palette::Pal;
@@ -21,7 +21,7 @@ use sola_raylib::prelude::*;
 #[derive(Debug, Clone)]
 pub(super) struct KeyConfigState {
     pub staging: Keymap,
-    /// Index (0..ACTION_COUNT) of the action currently awaiting a key.
+    /// Index of the action currently awaiting a key: one that is shown.
     pub action_index: usize,
 }
 
@@ -72,38 +72,28 @@ impl PauseMenu {
             return Some(PauseAction::SetKeymap(Keymap::default()));
         }
         // BKSP undoes the last capture: step back, clear that slot.
-        // No-op at action 0.
+        // No-op at the first action.
         if kc.backspace {
-            if let Some(state) = self.key_config.as_mut()
-                && state.action_index > 0
-            {
-                state.action_index -= 1;
-                state.staging.overrides[state.action_index] = None;
+            if let Some(state) = self.key_config.as_mut() {
+                capture::undo(
+                    &mut state.staging.overrides,
+                    &mut state.action_index,
+                    &self.actions,
+                );
             }
             return None;
         }
         let key = kc.captured_key?;
         let state = self.key_config.as_mut()?;
-        if state.action_index >= ACTION_COUNT {
-            return None;
-        }
-        // Exclusive mappings: reject if this key is already in another
-        // slot. Player stays on the current action until they pick a
-        // free key (or Backspace to revisit the conflicting slot).
-        let already_used = state
-            .staging
-            .overrides
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| i != state.action_index && *slot == Some(key));
-        if already_used {
-            return None;
-        }
-        state.staging.overrides[state.action_index] = Some(key);
-        state.action_index += 1;
-        if state.action_index >= ACTION_COUNT {
-            // Done. Drop the player on the Tester so they can verify
-            // their new bindings live.
+        let complete = capture::bind(
+            &mut state.staging.overrides,
+            &mut state.action_index,
+            key,
+            &self.actions,
+        );
+        if complete {
+            // Drop the player on the Tester so they can verify their new
+            // bindings live.
             let staged = state.staging.clone();
             self.view = View::InputTester;
             self.key_config = None;
@@ -133,30 +123,26 @@ impl PauseMenu {
             return;
         };
 
-        let prompt = if state.action_index < ACTION_COUNT {
-            format!("Press key for: {}", ACTION_NAMES[state.action_index])
-        } else {
-            "Capture complete".to_string()
-        };
-        let rows: Vec<String> = ACTION_NAMES
+        let rows: Vec<(&str, &str)> = self
+            .actions
             .iter()
-            .enumerate()
             .map(|(i, name)| {
-                let label = state
-                    .staging
-                    .overrides
-                    .get(i)
-                    .copied()
-                    .flatten()
+                let bound = state.staging.overrides[i]
                     .and_then(keymap::display_label)
                     .unwrap_or("--");
-                format!("{name}: {label}")
+                (name, bound)
             })
             .collect();
+        let focus = self
+            .actions
+            .iter()
+            .position(|(i, _)| i == state.action_index)
+            .unwrap_or(0);
         let screen = CaptureScreen {
-            prompt: &prompt,
+            ask: "Press key for",
+            short_ask: "Key",
             rows: &rows,
-            focus: state.action_index,
+            focus,
             footer: "ESC CANCEL  -  BKSP UNDO  -  DEL RESET",
             stacked: &["ESC CANCEL", "BKSP UNDO", "DEL RESET"],
         };

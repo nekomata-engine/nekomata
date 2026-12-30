@@ -1,4 +1,4 @@
-//! Input Tester scene under Input. Lists each action's keyboard and
+//! Input Tester scene under Input. Lists each shown action's keyboard and
 //! gamepad bindings and lights up an action's row while it is held.
 //! Action buttons here are *not* consumed — they're the thing being
 //! tested — so the only way out is the universal toggle key (Esc / P /
@@ -6,15 +6,128 @@
 
 use super::PauseAction;
 use super::PauseMenu;
-use super::grid::{COL_GAP, ListGrid, list_width, rows_between};
+use super::grid::{COL_GAP, ListGrid, list_width, min_name_width, rows_between, shorten};
 use super::inputs::{Maps, MenuInputs};
+use crate::bindings::Bindings;
 use crate::input::{GamepadFamily, binding_columns};
 use crate::palette;
 use crate::palette::Pal;
+use crate::shown_actions::ShownActions;
 use sola_raylib::prelude::*;
 
 /// Space between the name, keyboard and gamepad columns of one row.
 const CELL_GAP: f32 = 6.0;
+
+/// One line of the Tester's table.
+#[derive(Debug, PartialEq)]
+struct TesterRow {
+    /// Index of the action, to look up whether it is held.
+    action: usize,
+    name: String,
+    key: String,
+    buttons: String,
+}
+
+/// The table for the actions the game shows.
+fn tester_rows(
+    actions: &ShownActions,
+    bindings: &Bindings,
+    family: GamepadFamily,
+) -> Vec<TesterRow> {
+    let columns = binding_columns(bindings, family);
+    actions
+        .iter()
+        .map(|(action, name)| {
+            let (key, buttons) = columns[action].clone();
+            TesterRow {
+                action,
+                name: name.to_owned(),
+                key,
+                buttons,
+            }
+        })
+        .collect()
+}
+
+/// Where the table's rows go: side by side blocks, each with its three
+/// columns as wide as that block's widest entries.
+struct TesterLayout {
+    grid: ListGrid,
+    /// Column widths (name, key, buttons) of each block.
+    blocks: Vec<[f32; 3]>,
+}
+
+impl TesterLayout {
+    /// Lays `rows` out in the fewest blocks that show every row, if they
+    /// fit across `width`; otherwise in one block (rows past the bottom are
+    /// cut). Names too long for either are shortened.
+    fn fit(
+        rows: &mut [TesterRow],
+        rows_fit: usize,
+        width: f32,
+        measure: impl Fn(&str) -> f32,
+    ) -> Self {
+        let min_name = min_name_width(&measure);
+        let mut grid = ListGrid::new(rows.len(), rows_fit, usize::MAX, 0);
+        let mut layout = Self::measured(grid, rows, &measure);
+        if layout.name_room(width) < min_name {
+            grid = ListGrid::new(rows.len(), rows_fit, 1, 0);
+            // One block as wide as its widest rows, the cut ones included.
+            layout = Self {
+                grid,
+                blocks: vec![column_widths(rows, &measure)],
+            };
+        }
+        if layout.width() <= width {
+            return layout;
+        }
+        let room = layout.name_room(width).max(min_name);
+        for row in rows.iter_mut() {
+            row.name = shorten(&row.name, room, &measure);
+        }
+        for block in &mut layout.blocks {
+            block[0] = block[0].min(room);
+        }
+        layout
+    }
+
+    fn measured(grid: ListGrid, rows: &[TesterRow], measure: impl Fn(&str) -> f32) -> Self {
+        let blocks = rows
+            .chunks(grid.rows)
+            .map(|block| column_widths(block, &measure))
+            .collect();
+        Self { grid, blocks }
+    }
+
+    fn block_width([name, key, buttons]: &[f32; 3]) -> f32 {
+        name + CELL_GAP + key + CELL_GAP + buttons
+    }
+
+    fn width(&self) -> f32 {
+        let gaps = COL_GAP * (self.blocks.len() as f32 - 1.0);
+        self.blocks.iter().map(Self::block_width).sum::<f32>() + gaps
+    }
+
+    /// How wide each block's names can be for the table to fit `width`,
+    /// with the same room in every block.
+    fn name_room(&self, width: f32) -> f32 {
+        let names: f32 = self.blocks.iter().map(|block| block[0]).sum();
+        (width - (self.width() - names)) / self.blocks.len() as f32
+    }
+}
+
+fn column_widths(rows: &[TesterRow], measure: impl Fn(&str) -> f32) -> [f32; 3] {
+    let widest = |column: fn(&TesterRow) -> &str| {
+        rows.iter()
+            .map(|row| measure(column(row)))
+            .fold(0.0_f32, f32::max)
+    };
+    [
+        widest(|row| &row.name),
+        widest(|row| &row.key),
+        widest(|row| &row.buttons),
+    ]
+}
 
 impl PauseMenu {
     pub(super) fn handle_input_tester(&mut self, _inputs: MenuInputs) -> Option<PauseAction> {
@@ -55,56 +168,36 @@ impl PauseMenu {
         // Action / keyboard / gamepad, so "where's BTN1 on my
         // keyboard?" reads at a glance. The rows wrap into side by side
         // blocks when the game is wide enough (two blocks of seven at
-        // the default 320x180); each block's three columns are as wide
-        // as that block's widest entries.
-        let columns = binding_columns(&maps.bindings, gamepad_family);
+        // the default 320x180).
         let line_h = size;
-        let rows_fit = rows_between(body_y, footer_y - 2.0, line_h);
-        let block_widths = |rows: &[(&'static str, String, String)]| {
-            let widest = |pick: for<'r> fn(&'r (&'static str, String, String)) -> &'r str| {
-                rows.iter()
-                    .map(|row| font.measure_text(pick(row), size, 0.0).x)
-                    .fold(0.0_f32, f32::max)
-            };
-            [widest(|r| r.0), widest(|r| &r.1), widest(|r| &r.2)]
-        };
-        let block_w = |w: &[f32; 3]| w[0] + CELL_GAP + w[1] + CELL_GAP + w[2];
-        // Fewest blocks that show every row, if they fit across;
-        // otherwise one block (rows past the bottom are cut).
-        let wanted = ListGrid::new(columns.len(), rows_fit, usize::MAX, 0);
-        let widths: Vec<[f32; 3]> = columns.chunks(wanted.rows).map(block_widths).collect();
-        let total_w =
-            widths.iter().map(block_w).sum::<f32>() + COL_GAP * (widths.len() as f32 - 1.0);
-        let (grid, widths, total_w) = if total_w <= list_width(res) {
-            (wanted, widths, total_w)
-        } else {
-            let one = block_widths(&columns);
-            (
-                ListGrid::new(columns.len(), rows_fit, 1, 0),
-                vec![one],
-                block_w(&one),
-            )
-        };
-        let left = ((res.w - total_w) * 0.5).round();
-        let block_x: Vec<f32> = widths
+        let mut rows = tester_rows(&self.actions, &maps.bindings, gamepad_family);
+        let layout = TesterLayout::fit(
+            &mut rows,
+            rows_between(body_y, footer_y - 2.0, line_h),
+            list_width(res),
+            |text| font.measure_text(text, size, 0.0).x,
+        );
+        let left = ((res.w - layout.width()) * 0.5).round();
+        let block_x: Vec<f32> = layout
+            .blocks
             .iter()
-            .scan(left, |x, w| {
+            .scan(left, |x, block| {
                 let this = *x;
-                *x += block_w(w) + COL_GAP;
+                *x += TesterLayout::block_width(block) + COL_GAP;
                 Some(this)
             })
             .collect();
 
-        for (i, (name, kb, gp)) in columns.iter().enumerate() {
-            let Some((col, row)) = grid.cell(i) else {
+        for (i, line) in rows.iter().enumerate() {
+            let Some((col, row)) = layout.grid.cell(i) else {
                 continue;
             };
-            let [name_w, kb_w, _] = widths[col];
-            let block_w = block_w(&widths[col]);
+            let [name_w, key_w, _] = layout.blocks[col];
+            let block_w = TesterLayout::block_width(&layout.blocks[col]);
             let x = block_x[col];
             let y = body_y + row as f32 * line_h;
             // A held action's row lights up: white bar, black text.
-            let held = self.tester_input.get(i).copied().unwrap_or(false);
+            let held = self.tester_input[line.action];
             let ink = if held {
                 d.draw_rectangle(
                     x as i32 - 2,
@@ -118,13 +211,84 @@ impl PauseMenu {
                 white
             };
             let cells = [
-                (x, *name),
-                (x + name_w + CELL_GAP, kb.as_str()),
-                (x + name_w + kb_w + CELL_GAP * 2.0, gp.as_str()),
+                (x, &line.name),
+                (x + name_w + CELL_GAP, &line.key),
+                (x + name_w + key_w + CELL_GAP * 2.0, &line.buttons),
             ];
             for (cx, text) in cells {
                 d.draw_text_ex(font, text, Vector2::new(cx, y), size, 0.0, ink);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::ACTION_NAMES;
+
+    /// The bundled font is 6 pixels a character.
+    fn measure(text: &str) -> f32 {
+        text.chars().count() as f32 * 6.0
+    }
+
+    /// The table of a game with the engine's bindings, whose `_config()`
+    /// has `action_names = names`.
+    fn rows(names: &str) -> Vec<TesterRow> {
+        let lua = mlua::Lua::new();
+        let tbl = lua
+            .load(format!("return {{ action_names = {names} }}"))
+            .eval()
+            .unwrap();
+        let actions = ShownActions::read(&tbl, &mut |mistake| panic!("{mistake}"));
+        tester_rows(&actions, &Bindings::default(), GamepadFamily::Xbox)
+    }
+
+    fn row(action: usize, name: &str, key: &str, buttons: &str) -> TesterRow {
+        TesterRow {
+            action,
+            name: name.into(),
+            key: key.into(),
+            buttons: buttons.into(),
+        }
+    }
+
+    #[test]
+    fn the_tester_lists_the_named_actions_with_their_own_bindings() {
+        assert_eq!(
+            rows(r#"{ BTN1 = "Jump", LEFT = "Walk left" }"#),
+            [
+                row(0, "Walk left", "A", "Left"),
+                row(4, "Jump", "J", "A"),
+                row(5, "BTN2", "K", "B"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_game_without_names_keeps_its_layout_at_every_width() {
+        for (width, blocks) in [(304.0, 2), (144.0, 1), (60.0, 1)] {
+            let mut rows = rows("nil");
+            let layout = TesterLayout::fit(&mut rows, 8, width, measure);
+            assert_eq!(layout.blocks.len(), blocks, "{width}");
+            let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+            assert_eq!(names, ACTION_NAMES, "{width}");
+        }
+    }
+
+    #[test]
+    fn long_names_are_cut_so_that_every_action_stays_on_the_screen() {
+        let named: Vec<String> = ACTION_NAMES
+            .iter()
+            .map(|action| format!("{action} = 'Reach for the lantern'"))
+            .collect();
+        let mut rows = rows(&format!("{{ {} }}", named.join(", ")));
+        let layout = TesterLayout::fit(&mut rows, 8, 304.0, measure);
+        assert!(layout.grid.shows_all());
+        assert!(layout.width() <= 304.0, "{}", layout.width());
+        for row in &rows {
+            assert!(row.name.starts_with("Reach"), "{row:?}");
+            assert!(row.name.ends_with('…'), "{row:?}");
         }
     }
 }

@@ -523,7 +523,7 @@ impl Session {
             last_manual_reset_at: None,
             last_clear: std::cell::Cell::new(0),
             camera: std::cell::Cell::new(Camera::default()),
-            pause: PauseMenu::new(),
+            pause: PauseMenu::new(game.config().shown_actions.clone()),
             gamepad_probe: input::GamepadProbe::new(),
             mouse_grab: crate::mouse_grab::MouseGrab::default(),
             pad_history,

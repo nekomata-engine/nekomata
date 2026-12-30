@@ -102,6 +102,7 @@ mod script_error;
 mod sends;
 mod session;
 mod shader;
+mod shown_actions;
 mod song;
 mod song_player;
 mod song_registry;

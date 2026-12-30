@@ -11,7 +11,7 @@
 //! - **KeyConfig** — Pico-8-style sequential key capture. See
 //!   `pause/key_config.rs`.
 //! - **PadConfig** — Pico-8-style sequential gamepad button capture
-//!   for every action (the left stick keeps firing the directions).
+//!   for every action shown (the left stick keeps firing the directions).
 //!   See `pause/pad_config.rs`.
 //! - **ConfirmClearSave** — yes/no dialog. See `pause/confirm_clear.rs`.
 //!
@@ -26,6 +26,7 @@
 //! session-handle-free and makes the navigation testable without a
 //! raylib window.
 
+mod capture;
 mod confirm_clear;
 mod grid;
 mod input_menu;
@@ -46,6 +47,7 @@ use crate::palette;
 use crate::palette::Pal;
 #[cfg(test)]
 use crate::settings::Settings;
+use crate::shown_actions::ShownActions;
 #[cfg(test)]
 use crate::touch_overlay::OverlayPresses;
 use inputs::{
@@ -108,8 +110,8 @@ enum View {
 #[derive(Debug, Clone)]
 pub(crate) struct PadConfigState {
     pub staging: PadMap,
-    /// Index (0..ACTION_COUNT) of the action currently awaiting a
-    /// button press.
+    /// Index of the action currently awaiting a button press: one that is
+    /// shown.
     pub action_index: usize,
 }
 
@@ -136,10 +138,13 @@ pub struct PauseMenu {
     /// fits (see [`touch_pressed_last`]). Starts true on Android, which
     /// always has a touch screen.
     touch_last: bool,
+    /// The actions the input screens show, and their names.
+    actions: ShownActions,
 }
 
 impl PauseMenu {
-    pub fn new() -> Self {
+    /// `actions` are the ones the input screens show.
+    pub fn new(actions: ShownActions) -> Self {
         Self {
             open: false,
             last_open: false,
@@ -154,6 +159,7 @@ impl PauseMenu {
             key_config: None,
             pad_config: None,
             touch_last: cfg!(android),
+            actions,
         }
     }
 
@@ -452,7 +458,7 @@ impl PauseMenu {
 
 impl Default for PauseMenu {
     fn default() -> Self {
-        Self::new()
+        Self::new(ShownActions::default())
     }
 }
 
@@ -550,7 +556,9 @@ fn draw_indicator<D: RaylibDraw>(d: &mut D, time: f32, item_x: f32, center_y: f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{ACTION_BTN1, ACTION_BTN2, ACTION_LEFT};
+    use crate::input::{
+        ACTION_BTN1, ACTION_BTN2, ACTION_L1, ACTION_LEFT, ACTION_R1, ACTION_SELECT,
+    };
     use input_menu::INPUT_ITEM_TEST;
     use settings_menu::{SETTINGS_ITEM_FULLSCREEN, SETTINGS_ITEM_INPUT, SETTINGS_ITEM_MUSIC};
     use top::{item_clear, item_quit, item_reset, item_settings, top_count};
@@ -785,7 +793,7 @@ mod tests {
 
     #[test]
     fn toggle_opens_and_closes_menu() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let action = step(&mut m, &s, &k, toggle());
@@ -800,7 +808,7 @@ mod tests {
     /// The touch overlay's pause button is the menu toggle, like Esc.
     #[test]
     fn the_pause_button_opens_and_closes_menu() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let pause_button = MenuInputs::default().with_overlay(&OverlayPresses {
@@ -817,7 +825,7 @@ mod tests {
 
     #[test]
     fn down_then_up_wraps_through_top_items() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());
@@ -844,7 +852,7 @@ mod tests {
 
     #[test]
     fn left_right_on_music_emits_set_music_volume() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_settings_at(&mut m, &s, &k, SETTINGS_ITEM_MUSIC);
@@ -863,7 +871,7 @@ mod tests {
 
     #[test]
     fn left_right_on_fullscreen_emits_toggle() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_settings_at(&mut m, &s, &k, SETTINGS_ITEM_FULLSCREEN);
@@ -883,7 +891,7 @@ mod tests {
 
     #[test]
     fn confirm_clear_defaults_to_no_and_cancels_on_btn1() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());
@@ -900,7 +908,7 @@ mod tests {
 
     #[test]
     fn confirm_clear_yes_emits_clear_save() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());
@@ -916,7 +924,7 @@ mod tests {
 
     #[test]
     fn btn2_in_confirm_returns_to_top() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());
@@ -939,7 +947,7 @@ mod tests {
 
     #[test]
     fn input_lands_on_input_menu_and_btn2_returns_to_settings() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_input_menu(&mut m, &s, &k);
@@ -951,7 +959,7 @@ mod tests {
 
     #[test]
     fn input_menu_test_enters_tester_and_buttons_are_not_consumed() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_input_menu(&mut m, &s, &k);
@@ -973,7 +981,7 @@ mod tests {
 
     #[test]
     fn reset_and_quit_emit_their_actions() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());
@@ -993,7 +1001,7 @@ mod tests {
 
     #[test]
     fn toggle_climbs_one_level() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_input_menu(&mut m, &s, &k);
@@ -1020,7 +1028,7 @@ mod tests {
 
     #[test]
     fn entering_key_config_seeds_staging_from_current_keymap() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let mut k = Keymap::default();
         k.overrides[ACTION_LEFT as usize - 1] = Some(KeyboardKey::KEY_W);
@@ -1038,7 +1046,7 @@ mod tests {
     /// bind like any other: capturing Up binds it and moves nothing.
     #[test]
     fn key_config_binds_an_arrow_instead_of_navigating() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1066,7 +1074,7 @@ mod tests {
 
     #[test]
     fn capturing_a_key_for_every_action_emits_set_keymap_and_returns_to_tester() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1096,7 +1104,7 @@ mod tests {
 
     #[test]
     fn toggle_during_key_config_cancels_capture_only() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1115,7 +1123,7 @@ mod tests {
         // Mashing the same key shouldn't silently advance: previous
         // capture wins, the duplicate press is a no-op, and the
         // active action stays put until the player picks another key.
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1134,7 +1142,7 @@ mod tests {
 
     #[test]
     fn backspace_undoes_last_capture_and_steps_back_one_action() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1151,7 +1159,7 @@ mod tests {
 
     #[test]
     fn backspace_at_first_action_is_a_noop() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1164,7 +1172,7 @@ mod tests {
 
     #[test]
     fn delete_during_key_config_emits_default_keymap() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let mut k = Keymap::default();
         k.overrides[0] = Some(KeyboardKey::KEY_W);
@@ -1189,7 +1197,7 @@ mod tests {
         let mut game = DefaultBindings::default();
         game.keys[ACTION_BTN1 as usize - 1] = Some(KEY_I);
         let mut bindings = LayeredBindings::new(game, Keymap::default(), PadMap::default());
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let mut go = |bindings: &LayeredBindings, inputs, kc| {
             let frame = PauseFrame {
@@ -1262,7 +1270,7 @@ mod tests {
         ] {
             let mut bindings =
                 LayeredBindings::new(game.clone(), Keymap::default(), remapped.clone());
-            let mut m = PauseMenu::new();
+            let mut m = PauseMenu::default();
             let k = Keymap::default();
             open_to_pad_config(&mut m, &s, &k, bindings.pad_map());
             m.view = View::InputMenu;
@@ -1311,7 +1319,7 @@ mod tests {
 
     #[test]
     fn entering_pad_config_seeds_staging_from_current_pad_map() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let mut p = PadMap::default();
@@ -1328,7 +1336,7 @@ mod tests {
 
     #[test]
     fn capturing_a_button_for_every_action_emits_set_gamepad_map_and_returns_to_tester() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1371,7 +1379,7 @@ mod tests {
 
     #[test]
     fn duplicate_button_press_during_pad_config_is_rejected() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1407,7 +1415,7 @@ mod tests {
 
     #[test]
     fn pad_backspace_undoes_last_capture() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1439,7 +1447,7 @@ mod tests {
 
     #[test]
     fn pad_delete_emits_default_gamepad_map() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let mut p = PadMap::default();
@@ -1465,7 +1473,7 @@ mod tests {
 
     #[test]
     fn toggle_during_pad_config_cancels_capture_only() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1488,7 +1496,7 @@ mod tests {
     /// item. Guards against off-by-one if more items are added later.
     #[test]
     fn pad_config_is_the_third_input_menu_item() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1512,7 +1520,7 @@ mod tests {
 
     #[test]
     fn start_during_pad_config_resets_and_drops_to_tester() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let mut p = PadMap::default();
@@ -1544,7 +1552,7 @@ mod tests {
     /// without `start_press`.
     #[test]
     fn esc_in_pad_config_climbs_one_level_without_resetting() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let mut p = PadMap::default();
@@ -1562,7 +1570,7 @@ mod tests {
     /// the gamepad Start.
     #[test]
     fn start_in_non_pad_views_keeps_climb_semantics() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1585,6 +1593,148 @@ mod tests {
         assert_eq!(m.view, View::Top);
     }
 
+    /// The actions a game's `action_names = { fields }` shows.
+    fn named(fields: &str) -> ShownActions {
+        let lua = mlua::Lua::new();
+        let tbl = lua
+            .load(format!("return {{ action_names = {{ {fields} }} }}"))
+            .eval()
+            .unwrap();
+        ShownActions::read(&tbl, &mut |mistake| panic!("{mistake}"))
+    }
+
+    /// The keymap a finished Configure Keys emitted.
+    fn set_keymap(action: Option<PauseAction>) -> Keymap {
+        match action {
+            Some(PauseAction::SetKeymap(keymap)) => keymap,
+            other => panic!("expected SetKeymap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn configure_keys_asks_only_for_the_actions_the_game_named() {
+        use crate::bindings::per_action;
+        use KeyboardKey::*;
+        let mut m = PauseMenu::new(named(r#"L1 = "Left arm", R1 = "Right arm""#));
+        let s = Settings::default();
+        // A hidden action's remap survives a capture that leaves its key.
+        let k = Keymap {
+            overrides: per_action(&[(ACTION_LEFT, KEY_Z)]),
+        };
+        open_to_key_config(&mut m, &s, &k);
+        for key in [KEY_A, KEY_B, KEY_C] {
+            assert_eq!(capture(&mut m, &s, &k, key), None);
+        }
+        let emitted = set_keymap(capture(&mut m, &s, &k, KEY_D));
+        assert_eq!(
+            emitted.overrides,
+            per_action(&[
+                (ACTION_LEFT, KEY_Z),
+                (ACTION_BTN1, KEY_A),
+                (ACTION_BTN2, KEY_B),
+                (ACTION_L1, KEY_C),
+                (ACTION_R1, KEY_D),
+            ])
+        );
+        assert_eq!(m.view, View::InputTester);
+    }
+
+    #[test]
+    fn configure_gamepad_asks_only_for_the_actions_the_game_named() {
+        use crate::bindings::per_action;
+        use GamepadButton::*;
+        let mut m = PauseMenu::new(named(r#"L1 = "Left arm""#));
+        let s = Settings::default();
+        let k = Keymap::default();
+        // The hidden action's button is free to take.
+        let p = PadMap {
+            overrides: per_action(&[(ACTION_LEFT, GAMEPAD_BUTTON_LEFT_TRIGGER_1)]),
+        };
+        open_to_pad_config(&mut m, &s, &k, &p);
+        let (south, east, l1) = (
+            GAMEPAD_BUTTON_RIGHT_FACE_DOWN,
+            GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+            GAMEPAD_BUTTON_LEFT_TRIGGER_1,
+        );
+        assert_eq!(capture_button(&mut m, &s, &k, &p, south), None);
+        assert_eq!(capture_button(&mut m, &s, &k, &p, east), None);
+        assert_eq!(pad_backspace(&mut m, &s, &k, &p), None);
+        assert_eq!(capture_button(&mut m, &s, &k, &p, east), None);
+        assert_eq!(
+            capture_button(&mut m, &s, &k, &p, l1),
+            Some(PauseAction::SetGamepadMap(PadMap {
+                overrides: per_action(&[
+                    (ACTION_BTN1, south),
+                    (ACTION_BTN2, east),
+                    (ACTION_L1, l1)
+                ]),
+            }))
+        );
+    }
+
+    #[test]
+    fn undo_steps_back_over_hidden_actions() {
+        use crate::bindings::per_action;
+        use KeyboardKey::*;
+        // LEFT, BTN1, BTN2 and SELECT show, with gaps between them.
+        let mut m = PauseMenu::new(named(r#"LEFT = "Walk", SELECT = "Map""#));
+        let s = Settings::default();
+        let k = Keymap {
+            overrides: per_action(&[(ACTION_L1, KEY_Z)]),
+        };
+        open_to_key_config(&mut m, &s, &k);
+        for key in [KEY_A, KEY_B, KEY_C] {
+            capture(&mut m, &s, &k, key);
+        }
+        for _ in 0..5 {
+            assert_eq!(backspace(&mut m, &s, &k), None);
+        }
+        for key in [KEY_D, KEY_E, KEY_F] {
+            assert_eq!(capture(&mut m, &s, &k, key), None);
+        }
+        let emitted = set_keymap(capture(&mut m, &s, &k, KEY_G));
+        assert_eq!(
+            emitted.overrides,
+            per_action(&[
+                (ACTION_LEFT, KEY_D),
+                (ACTION_BTN1, KEY_E),
+                (ACTION_BTN2, KEY_F),
+                (ACTION_L1, KEY_Z),
+                (ACTION_SELECT, KEY_G),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_hidden_actions_remap_gives_up_its_key_only_to_a_finished_capture() {
+        use crate::bindings::per_action;
+        use KeyboardKey::*;
+        let s = Settings::default();
+        let k = Keymap {
+            overrides: per_action(&[(ACTION_L1, KEY_Z), (ACTION_BTN2, KEY_X)]),
+        };
+
+        // Z is the hidden L1's, X the shown BTN2's.
+        let mut m = PauseMenu::new(named(""));
+        open_to_key_config(&mut m, &s, &k);
+        assert_eq!(capture(&mut m, &s, &k, KEY_X), None);
+        assert_eq!(capture(&mut m, &s, &k, KEY_Z), None);
+        let emitted = set_keymap(capture(&mut m, &s, &k, KEY_X));
+        assert_eq!(
+            emitted.overrides,
+            per_action(&[(ACTION_BTN1, KEY_Z), (ACTION_BTN2, KEY_X)])
+        );
+
+        // Undone, the key goes back to the hidden action.
+        let mut m = PauseMenu::new(named(""));
+        open_to_key_config(&mut m, &s, &k);
+        capture(&mut m, &s, &k, KEY_Z);
+        backspace(&mut m, &s, &k);
+        capture(&mut m, &s, &k, KEY_A);
+        let emitted = set_keymap(capture(&mut m, &s, &k, KEY_B));
+        assert_eq!(emitted.overrides[ACTION_L1 as usize - 1], Some(KEY_Z));
+    }
+
     fn btn1_top_at(
         m: &mut PauseMenu,
         s: &Settings,
@@ -1605,7 +1755,7 @@ mod tests {
     fn registered_menu_item_sits_between_continue_and_settings() {
         // With one registered item, Continue is row 0, the menu item is
         // row 1, and Settings shifts to row 2.
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let items = vec!["Title Screen".to_string()];
@@ -1621,7 +1771,7 @@ mod tests {
         assert_eq!(m.view, View::Top);
 
         // BTN1 at row 2 still lands on Settings (shifted by 1).
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         assert_eq!(btn1_top_at(&mut m, &s, &k, &items, 2), None);
         assert_eq!(m.view, View::SettingsMenu);
     }
@@ -1638,7 +1788,7 @@ mod tests {
 
         // Three items: rows 1, 2, 3.
         for (row, expected_idx) in [(1, 0), (2, 1), (3, 2)] {
-            let mut m = PauseMenu::new();
+            let mut m = PauseMenu::default();
             assert_eq!(
                 btn1_top_at(&mut m, &s, &k, &items, row),
                 Some(PauseAction::FireMenuItem(expected_idx)),
@@ -1651,7 +1801,7 @@ mod tests {
         // The session only snapshots menu item labels while the menu is
         // open, so the frame that opens it passes none. The items must
         // still be reachable on the following frames.
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let items = vec!["Title Screen".to_string()];
@@ -1669,7 +1819,7 @@ mod tests {
     fn top_row_count_grows_with_registered_items() {
         // Wrap-around respects the new row count, so down() from the
         // last static row wraps to Continue past the menu items.
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let items = vec!["A".to_string(), "B".to_string()];
@@ -1813,14 +1963,14 @@ mod tests {
             (View::PadConfig, View::InputMenu),
             (View::ConfirmClearSave, View::Top),
         ] {
-            let mut m = PauseMenu::new();
+            let mut m = PauseMenu::default();
             step(&mut m, &s, &k, system_back());
             assert!(m.open);
             m.view = view;
             assert_eq!(step(&mut m, &s, &k, system_back()), None);
             assert_eq!(m.view, parent, "from {view:?}");
         }
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         step(&mut m, &s, &k, system_back());
         assert_eq!(
             step(&mut m, &s, &k, system_back()),
@@ -1833,7 +1983,7 @@ mod tests {
     fn a_tap_chooses_the_row_under_it() {
         let s = Settings::default();
         let k = Keymap::default();
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         // A tap doesn't open the menu.
         let tap = MenuInputs {
             tap_y: Some(50.0),
@@ -1858,7 +2008,7 @@ mod tests {
         step(&mut m, &s, &k, tap);
         assert_eq!(m.view, View::InputTester);
 
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         step(&mut m, &s, &k, toggle());
         let tap = tap_row(&m, 0);
         assert_eq!(step(&mut m, &s, &k, tap), Some(PauseAction::Resume));
@@ -1869,7 +2019,7 @@ mod tests {
     fn a_tap_off_the_rows_does_nothing() {
         let s = Settings::default();
         let k = Keymap::default();
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         step(&mut m, &s, &k, toggle());
         let tap = tap_row(&m, top_count_0());
         assert_eq!(step(&mut m, &s, &k, tap), None);
@@ -1880,7 +2030,7 @@ mod tests {
     fn a_tap_on_a_volume_makes_it_a_step_louder_and_wraps_to_silent() {
         let k = Keymap::default();
         let mut s = Settings::default();
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         enter_settings_at(&mut m, &s, &k, 0);
         let tap = tap_row(&m, SETTINGS_ITEM_MUSIC);
         assert_eq!(
@@ -1901,7 +2051,7 @@ mod tests {
     fn clearing_the_save_by_touch_takes_a_second_tap_on_yes() {
         let s = Settings::default();
         let k = Keymap::default();
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         step(&mut m, &s, &k, toggle());
         let tap = tap_row(&m, item_clear_0());
         step(&mut m, &s, &k, tap);
@@ -1921,7 +2071,7 @@ mod tests {
 
     #[test]
     fn backspace_backs_out_one_level_like_esc() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         enter_settings_at(&mut m, &s, &k, 0);
@@ -1937,7 +2087,7 @@ mod tests {
 
     #[test]
     fn backspace_in_key_config_undoes_instead_of_backing_out() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         open_to_key_config(&mut m, &s, &k);
@@ -1959,7 +2109,7 @@ mod tests {
 
     #[test]
     fn backspace_in_pad_config_does_not_back_out() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         let p = PadMap::default();
@@ -1973,7 +2123,7 @@ mod tests {
     /// the menu must come down and forget any sub-view it was in.
     #[test]
     fn close_resets_open_and_view() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         // Open and dive into a sub-view so we can prove close() resets both.
@@ -1996,7 +2146,7 @@ mod tests {
     /// synth voices and songs paused after the reset.
     #[test]
     fn close_before_update_still_reports_the_change() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         assert_eq!(m.take_open_change(), None);
@@ -2016,7 +2166,7 @@ mod tests {
     /// Closing via the menu's own Resume reports the change too.
     #[test]
     fn toggle_close_reports_the_change() {
-        let mut m = PauseMenu::new();
+        let mut m = PauseMenu::default();
         let s = Settings::default();
         let k = Keymap::default();
         step(&mut m, &s, &k, toggle());

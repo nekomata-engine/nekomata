@@ -721,6 +721,7 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
         touch_buttons,
         touch_stick,
         default_bindings,
+        shown_actions,
         max_fps,
         android_version_code,
         android_version_name,
@@ -763,6 +764,7 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
             "default_pad",
             default_bindings.buttons != fresh.default_bindings.buttons,
         ),
+        ("action_names", *shown_actions != fresh.shown_actions),
         ("max_fps", *max_fps != fresh.max_fps),
         (
             "android_version_code",
@@ -2938,6 +2940,15 @@ mod tests {
                     r#"default_keys = { BTN1 = "Z" }, default_pad = { L2 = "R2", R2 = "L2" }"#,
                 ),
                 vec!["reset: _config changes apply on restart: default_keys, default_pad"]
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_names_changed_action_names() {
+            assert_eq!(
+                reset_warnings("", r#"action_names = { BTN1 = "Jump" }"#),
+                vec!["reset: _config changes apply on restart: action_names"]
             );
         }
 

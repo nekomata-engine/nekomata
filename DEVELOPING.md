@@ -482,6 +482,10 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `game-check`: `game-check.yml`, the workflow that games in other repositories
   call to test themselves, on one example. Runs on a change to that file. Games
   call it at `@main`, so a merge changes their CI at once.
+- `game-release`: `game-release.yml`, the workflow that games in other
+  repositories call to release themselves, on the engine's own version. Runs on a
+  PR that changes that file or `ci.yml`, and releases nothing there. Games call it
+  at `@main` too.
 - `zed` (check name `zed plug-in`): `just check-zed`, on a change to
   `editors/zed/**`, the justfile or `ci.yml`.
 - `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to

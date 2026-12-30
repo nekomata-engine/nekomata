@@ -5,6 +5,7 @@
   "description": "A nekomata hops from roof to roof and collects lanterns. Hold the jump button to jump higher.",
   "tags": ["endless runner", "one button"],
   "engine": "4.0.0",
+  "follow_releases": true,
   "controls": {
     "keyboard": [
       ["J, Space or click", "Jump"],

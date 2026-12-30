@@ -9,6 +9,7 @@
     "shooter"
   ],
   "engine": "4.0.0",
+  "follow_releases": true,
   "controls": {
     "keyboard": [
       ["WASD", "Move"],

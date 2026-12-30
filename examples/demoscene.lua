@@ -26,35 +26,40 @@ local RAINBOW = {
   { gfx.COLOR_PEACH,  gfx.COLOR_INDIGO },
 }
 
--- What every side of the cube shows: nekomata's own cat, with its two tails.
--- The rainbow runs through the dots, a frame around it.
+-- What every side of the cube shows: nekomata's cat, from docs/cat. The
+-- rainbow runs through the dots, a frame around it.
 local CAT = {
   "....................",
   "....................",
-  "..oooooooooooooooo..",
-  "..ooooooooo#oooo#o..",
-  "..o!ooo!ooo#oooo#o..",
-  "..o#####ooo#oooo#o..",
-  "..o#o#o#oooo#ooo#o..",
-  "..o##^##oooo##o#oo..",
-  "..o#####ooooo##ooo..",
-  "..o#####ooooo#oooo..",
-  "..oo###oooooo#oooo..",
-  "..oo####ooooo#oooo..",
-  "..oo#####ooo#ooooo..",
-  "..o#######o##ooooo..",
-  "..o###o#####oooooo..",
-  "..o###o####ooooooo..",
-  "..o###o####ooooooo..",
-  "..oooooooooooooooo..",
+  ".. f            f ..",
+  "..fff m      m fff..",
+  "..fkf mm    mm fkf..",
+  ".. f  mmm  mmm  f ..",
+  ".. a  maammaam  a ..",
+  ".. am meoaaoem ma ..",
+  "..  a aeoaaoea a  ..",
+  "..  a maaccaam a  ..",
+  ".. am  mcnncm  ma ..",
+  ".. a    mccm    a ..",
+  "..am   maccam   ma..",
+  "..a    maccam    a..",
+  "..am  maaccaam  ma..",
+  ".. am maaooaam ma ..",
+  "..  mamccaaccmam  ..",
+  "..    mccmmccm    ..",
   "....................",
   "....................",
 }
 local CAT_COLORS = {
-  ["#"] = { gfx.COLOR_PEACH, gfx.COLOR_BROWN },
-  o = { gfx.COLOR_DARK_BLUE, gfx.COLOR_BLACK },
-  ["^"] = { gfx.COLOR_PINK, gfx.COLOR_DARK_PURPLE },
-  ["!"] = { gfx.COLOR_RED, gfx.COLOR_DARK_PURPLE },
+  [" "] = { gfx.COLOR_DARK_BLUE, gfx.COLOR_BLACK },
+  o = { gfx.COLOR_DARK_BLUE, gfx.COLOR_BLACK },   -- pupils and mouth
+  a = { gfx.COLOR_ORANGE, gfx.COLOR_BROWN },      -- coat
+  m = { gfx.COLOR_BROWN, gfx.COLOR_DARK_PURPLE }, -- stripes and ears
+  n = { gfx.COLOR_BROWN, gfx.COLOR_DARK_PURPLE }, -- nose
+  c = { gfx.COLOR_WHITE, gfx.COLOR_LIGHT_GRAY },  -- muzzle, chest and paws
+  e = { gfx.COLOR_BLUE, gfx.COLOR_BLUE },         -- eyes
+  f = { gfx.COLOR_BLUE, gfx.COLOR_BLUE },         -- the flames on its tails
+  k = { gfx.COLOR_WHITE, gfx.COLOR_WHITE },       -- the middle of a flame
 }
 
 local TITLE = {

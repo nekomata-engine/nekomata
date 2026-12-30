@@ -38,7 +38,7 @@ Latest release: **v4.3.0**.
 
 [View the changelog.](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md)
 
-![The title NEKOMATA in big colored letters over a spinning cube with nekomata's two-tailed cat on every side, with small colored boxes flying around it and stars behind](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/demo.gif)
+![The title NEKOMATA in big colored letters over a spinning cube with nekomata's cat on every side, ginger with a blue flame on each of its two tails, with small colored boxes flying around it and stars behind](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/demo.gif)
 
 ## Features
 

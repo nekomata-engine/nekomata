@@ -162,7 +162,7 @@ The engine is written in Rust and renders with raylib. With
 [`just`](https://github.com/casey/just) installed:
 
 ```sh
-just setup     # once per clone: installs the pre-push hook
+just setup     # once per clone: the pre-push hook, and pulls that move submodules
 just run       # run examples/hello_nekomata.lua in dev mode
 just ok        # the full gate: changelog check, fmt, clippy, tests
 ```

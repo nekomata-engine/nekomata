@@ -117,7 +117,9 @@ published release, so a change here shows up there once it ships.
 
 After cloning, run `just setup` once. It points git at `.githooks/`, so
 `just ok` runs automatically before every push (skip with `--no-verify` in a
-pinch).
+pinch). It also sets `submodule.recurse`, so `git pull` and `git switch` move
+the community games you have in `site/` to the versions `main` names. In a
+clone set up before that, run it again.
 
 `just ok` runs the changelog drift check, fmt, clippy, and tests. Run before
 any commit. The drift check needs `cargo install git-cliff` and a full clone

@@ -51,6 +51,27 @@ took the place of the one before it, and only the last one played.
 **Rendering offline has no allowance.** A bounce and the tests always play every voice up
 to the limit.
 
+**On Android the audio thread keeps off the slow cores.** Left alone, Android ran it on
+the slow cores about 90% of the time, so a Galaxy S23 played what those can. The
+performance hint of ADR 0021 doesn't change that. Voices held out of 128 asked for, on
+the S23, two or three runs each:
+
+| The audio thread | Light | Heavy | Time on the slow cores |
+| --- | --- | --- | --- |
+| As Android places it, hint target of a whole burst | 36-38 | 16 | 90-100% |
+| Hint target of half a burst | 38-40 | 16 | 85-95% |
+| Hint target of a quarter (one run) | 40 | 16 | 97% |
+| Kept off the slow cores | 93-95 | 32-33 | 0% |
+
+A heavy voice here has two parts of the default model. Asking for a higher clock with
+`sched_setattr` was refused.
+
+So the audio thread asks for every core but the slow ones with `sched_setaffinity`, which
+ADR 0021 had rejected. It asks again each second, since Android can move a game in the
+background to the slow cores. Two reasons were given then. That some phones refuse it:
+those play as before, on the allowance. That it fights the scheduler: it leaves the
+scheduler every fast core to choose from, and doesn't pin the thread to one.
+
 ## Consequences
 
 - A game with many voices sounds fuller on a fast machine than on a slow phone. Before,
@@ -59,6 +80,10 @@ to the limit.
   asks `synth.is_playing`.
 - A sudden burst of notes can still crackle for about a tenth of a second, before the
   average has caught up.
+- On a phone the sound may use more battery, since the slow cores are the ones that save
+  it. Not measured.
+- A phone whose slow cores aren't in the engine's list, or that has no others, keeps
+  playing what the allowance lets it.
 - 128 voices take about 7 MB of memory, where 32 took under 2.
 - 16 heavy `STRING` voices took 87% of real time on the S23's slow cores in this
   measurement, over the 80% the voice budget allows. The allowance can't help there,

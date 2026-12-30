@@ -3136,13 +3136,19 @@ impl AudioEngine {
 /// the interleaved f32 stereo buffer (`frames * 2` samples); we add in place.
 /// Each buffer is timed, so the mixer plays only the voices it keeps up with.
 /// On Android each burst is timed for the audio thread's performance hint
-/// (`android::perf_hint`).
+/// (`android::perf_hint`), and the thread keeps off the slow cores
+/// (`android::fast_cores`).
 ///
 /// # Safety
 /// Invoked by raylib on the audio thread only; `buffer` is valid for
 /// `frames * 2` f32 samples for the duration of the call.
 pub unsafe extern "C" fn mix(buffer: *mut std::ffi::c_void, frames: u32) {
     let buf = unsafe { std::slice::from_raw_parts_mut(buffer as *mut f32, frames as usize * 2) };
+    // SAFETY: raylib calls this on the single audio thread.
+    #[cfg(android)]
+    unsafe {
+        crate::android::fast_cores::ask(frames)
+    };
     let start = Instant::now();
     // SAFETY: raylib calls this on the single audio thread (sole consumer).
     #[cfg(not(android))]
@@ -3169,7 +3175,10 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
         // SAFETY: the mixer isn't attached yet, so it can't be running.
         unsafe { ENGINE.install_part_renderers() };
         #[cfg(android)]
-        crate::android::perf_hint::prepare();
+        {
+            crate::android::perf_hint::prepare();
+            crate::android::fast_cores::prepare();
+        }
         unsafe { audio.attach_audio_mixed_processor(mix) };
     }
 }

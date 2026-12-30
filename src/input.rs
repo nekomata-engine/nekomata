@@ -776,6 +776,9 @@ pub struct InputState {
     mouse_middle_released: bool,
     mouse_x: i32,
     mouse_y: i32,
+    /// How far the mouse moved this frame, in game pixels. Measured by the
+    /// **mouse grab**, `0, 0` until the session stores it.
+    mouse_delta: (f32, f32),
     /// True when the OS cursor is inside the window. Outside it raylib
     /// keeps reporting the last in-window position, so `mouse_over`
     /// checks this first.
@@ -878,6 +881,7 @@ impl InputState {
             mouse_middle_released: rl.is_mouse_button_released(MouseButton::MOUSE_BUTTON_MIDDLE),
             mouse_x: mx,
             mouse_y: my,
+            mouse_delta: (0.0, 0.0),
             cursor_on_screen: rl.is_cursor_on_screen(),
             mouse_scroll: rl.get_mouse_wheel_move(),
             mapping,
@@ -1166,6 +1170,16 @@ impl InputState {
         self.mouse_x = x;
         self.mouse_y = y;
         self.cursor_on_screen = true;
+    }
+
+    /// Stores how far the mouse moved this frame, in game pixels.
+    pub fn set_mouse_delta(&mut self, delta: (f32, f32)) {
+        self.mouse_delta = delta;
+    }
+
+    /// How far the mouse moved this frame, in game pixels, fractions kept.
+    pub fn mouse_delta(&self) -> (f32, f32) {
+        self.mouse_delta
     }
 
     /// Test-only snapshot with the mouse at game-space `(x, y)`.

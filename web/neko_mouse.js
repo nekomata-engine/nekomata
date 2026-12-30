@@ -1,4 +1,5 @@
-// Emscripten library: keeps the mouse inside the game (pointer lock).
+// Emscripten library: keeps the mouse inside the game (pointer lock), and
+// tells how far it moved, held or free.
 //
 // Linked at build time via `--js-library web/neko_mouse.js` (set in
 // `.cargo/config.toml`). The C-side declarations live in
@@ -7,6 +8,9 @@
 // Why not raylib's `DisableCursor`: raylib keeps only the last movement
 // event of a frame, so a mouse that reports faster than the game draws
 // loses most of its movement. Here every event is added up.
+//
+// A free mouse is measured from pointer events, which say what moved: the
+// mouse events a browser makes up after a tap would read as a jump.
 //
 // A browser gives the mouse only just after a click or a key press, and
 // refuses it for about a second after the player took it back with Esc, so
@@ -18,6 +22,8 @@ mergeInto(LibraryManager.library, {
     broken: false,
     x: 0,
     y: 0,
+    // Where the free mouse last was, or null when that isn't known.
+    last: null,
     installed: false,
     canvas: function () {
       return Module.canvas || document.getElementById("canvas");
@@ -50,8 +56,19 @@ mergeInto(LibraryManager.library, {
         nekoMouse.x += e.movementX / (r.width || 1);
         nekoMouse.y += e.movementY / (r.height || 1);
       });
+      c.addEventListener("pointermove", function (e) {
+        if (nekoMouse.held() || e.pointerType === "touch") return;
+        var r = c.getBoundingClientRect();
+        var last = nekoMouse.last;
+        if (last) {
+          nekoMouse.x += (e.clientX - last.x) / (r.width || 1);
+          nekoMouse.y += (e.clientY - last.y) / (r.height || 1);
+        }
+        nekoMouse.last = { x: e.clientX, y: e.clientY };
+      });
       document.addEventListener("pointerlockchange", function () {
         nekoMouse.x = nekoMouse.y = 0;
+        nekoMouse.last = null;
         // Still wanted and the page still has the focus: it was Esc.
         nekoMouse.broken =
           nekoMouse.wanted && !nekoMouse.held() && document.hasFocus();

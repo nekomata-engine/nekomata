@@ -826,6 +826,7 @@ input.trigger(n, player?)     -- 0..1; n = 1 (L2) or 2 (R2)
 -- Input -- mouse
 
 input.mouse()
+input.mouse_delta()
 input.mouse_over(x, y, w, h)
 input.mouse_held(button)
 input.mouse_pressed(button)
@@ -2149,6 +2150,28 @@ is a two-player game with a join screen.
   `0..neko.GAME_W` / `0..neko.GAME_H`, so a bounds check is the idiomatic way
   to detect "cursor is off the play area." See
   [`examples/mouse`](https://github.com/nekomata-engine/nekomata/blob/main/examples/mouse/main.lua).
+- `input.mouse_delta()` — returns `dx, dy`, how far the mouse moved this frame, in
+  game-space pixels: positive to the right and down, with fractions, so slow
+  movement on a big window isn't lost. Use it to **steer by movement** (a paddle,
+  a dial, a turning view), and `input.mouse()` to point at something. Hold the
+  mouse for it with `input.set_mouse_grabbed(true)`: `input.mouse()` then stops at
+  the sides of the view, but `input.mouse_delta()` goes on:
+
+  ```lua
+  local _, dy = input.mouse_delta()
+  State.paddle_y = util.clamp(State.paddle_y + dy, 0, neko.GAME_H)
+  ```
+
+  A free mouse has a delta too, until it leaves the window. Like
+  `input.mouse_scroll()`, it's per frame: don't multiply it by `dt`, and movement
+  during a hitstop isn't kept for later. It returns `0, 0` for what isn't the
+  player's hand moving the mouse:
+  - the frame the mouse is taken or let go;
+  - the pause menu, a script error or another window in front, and the first
+    frame after them;
+  - a finger on the web, the window changing size, and the first move after
+    either;
+  - always on Android and in `nekomata check`.
 - `input.mouse_over(x, y, w, h)` — true when the cursor is inside the window and
   over the rectangle at `x, y` sized `w` x `h`, in game-space pixels. The
   left/top edges are inside and the right/bottom edges (`x + w`, `y + h`) are

@@ -1513,6 +1513,10 @@ mod tests {
             )?;
             input.set("trigger", scope.create_function(|_, _n: f64| Ok(0.0f32))?)?;
             input.set("mouse", scope.create_function(|_, ()| Ok((0i32, 0i32)))?)?;
+            input.set(
+                "mouse_delta",
+                scope.create_function(|_, ()| Ok((0.0f32, 0.0f32)))?,
+            )?;
             input.set("mouse_held", scope.create_function(|_, _b: u32| Ok(false))?)?;
             input.set(
                 "mouse_pressed",
@@ -1613,6 +1617,8 @@ mod tests {
                 assert(type(input.mouse_pressed(input.MOUSE_RIGHT)) == "boolean")
                 assert(type(input.mouse_released(input.MOUSE_LEFT)) == "boolean")
                 assert(type(input.mouse_scroll()) == "number")
+                local dx, dy = input.mouse_delta()
+                assert(type(dx) == "number" and type(dy) == "number")
                 assert(type(input.key_held(input.KEY_F1)) == "boolean")
                 assert(type(input.key_pressed(input.KEY_BACKTICK)) == "boolean")
                 assert(type(input.key_released(input.KEY_SPACE)) == "boolean")

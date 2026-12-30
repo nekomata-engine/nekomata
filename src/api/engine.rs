@@ -309,6 +309,13 @@ pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<(
     input.set("mouse", wrap(lua, mouse, "input.mouse", &[])?)?;
 
     let s = Rc::clone(&bridge.state);
+    let mouse_delta = lua.create_function(move |_, ()| Ok(s.get().mouse_delta()))?;
+    input.set(
+        "mouse_delta",
+        wrap(lua, mouse_delta, "input.mouse_delta", &[])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
     let mouse_over = lua.create_function(move |_, (x, y, w, h): (f32, f32, f32, f32)| {
         Ok(s.get().mouse_over(x, y, w, h))
     })?;

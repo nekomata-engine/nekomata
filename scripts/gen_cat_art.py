@@ -21,6 +21,7 @@ Writes (dimensions/format/mode match what the engine and docs expect):
 - examples/sprites.png          32x16 RGBA, tiles 1-2 (cat, eyes shut)
 - examples/animation/sprites.png  the same sheet, for the animation example
 - examples/stress_test/sprites.png  the same sheet, for the stress test
+- examples/cube/sprites.png     32x32 RGBA, the head in a frame, a texture
 - examples/spr/sprites.png      tiles 1-2 (cat, robo-cat ship) patched
 - examples/pico8/sprites.png    in place; the rest of each sheet is kept
 - site/src/art/cat-ginger.png   16x16 RGBA, the website's logo and tab icon
@@ -52,7 +53,10 @@ def rgba(colour):
 
 
 def cat(coat, face=None):
-    rows = design.sprite(coat, face)
+    return image(design.sprite(coat, face))
+
+
+def image(rows):
     img = Image.new("RGBA", (len(rows[0]), len(rows)), CLEAR)
     img.putdata([rgba(colour) for row in rows for colour in row])
     return img
@@ -116,6 +120,16 @@ def example_sheet():
     sheet.paste(cat(design.GINGER_PICO8, design.LOOKS_RIGHT), (0, 0))
     sheet.paste(cat(design.GINGER_PICO8, design.EYES_SHUT), (16, 0))
     return sheet
+
+
+def cube_texture():
+    # A framed picture, so that the edges of the cube show.
+    img = Image.new("RGBA", (32, 32), rgba("#000000"))
+    d = ImageDraw.Draw(img)
+    d.rectangle((1, 1, 30, 30), fill=rgba(design.GINGER_PICO8.mark))
+    d.rectangle((2, 2, 29, 29), fill=NAVY)
+    img.alpha_composite(image(design.head_sprite(design.GINGER_PICO8)), (0, 5))
+    return img
 
 
 def robo_cat():
@@ -209,6 +223,7 @@ def main():
         "examples/sprites.png": example_sheet(),
         "examples/animation/sprites.png": example_sheet(),
         "examples/stress_test/sprites.png": example_sheet(),
+        "examples/cube/sprites.png": cube_texture(),
         "examples/spr/sprites.png": patch_sheet(ROOT / "examples/spr/sprites.png", on_blue),
         "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png", design.GINGER_PICO8),
         "docs/images/card-logo.png": card_logo(design.DARK_BLUE, CREAM, NAVY),

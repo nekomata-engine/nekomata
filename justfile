@@ -1,8 +1,7 @@
-# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo, and make `git pull` move the community games' submodules too.
+# One-time per-clone setup: point git at .githooks/ so the pre-push hook (which runs `just ok`) fires for everyone working in this repo, and the post-merge hook, which moves the community games' submodules after a pull.
 setup:
     git config core.hooksPath .githooks
-    git config submodule.recurse true
-    @echo "[nekomata] git hooks installed (pre-push runs 'just ok'), and git pull moves submodules"
+    @echo "[nekomata] git hooks installed (pre-push runs 'just ok', post-merge updates the community games)"
 
 # Last upstream usagi commit (#314). CHANGELOG.md is generated from FORK_POINT..HEAD only, so upstream history stays out of it.
 FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"

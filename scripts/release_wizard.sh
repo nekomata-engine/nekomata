@@ -334,22 +334,6 @@ leftover_release_edits() {
   done <<<"$changed"
 }
 
-# games_behind: the community games' folders that a pull left on a version main
-# had before, one path a line: `git pull` alone doesn't move submodules. A
-# folder with changes, or on a commit main never had, isn't one.
-games_behind() {
-  local path head
-  while read -r _ path; do
-    [[ -e "$path/.git" ]] || continue
-    head=$(git -C "$path" rev-parse HEAD)
-    [[ "$head" != "$(git rev-parse "HEAD:$path")" ]] || continue
-    [[ -z "$(git -C "$path" status --porcelain)" ]] || continue
-    if git log --format= --raw --no-abbrev HEAD -- "$path" | grep -F " $head " >/dev/null; then
-      printf '%s\n' "$path"
-    fi
-  done < <(git config --file .gitmodules --get-regexp '\.path$')
-}
-
 # open_issue_refs: the still-open issues that a closing keyword (fixes,
 # closes, resolves #N) points at in the commits or merged PRs since the
 # previous release, one "NUMBER<tab>TITLE" line each. A merged PR's own
@@ -472,11 +456,11 @@ RESUME_AT_COMMIT=""
 # Set once stage 2's 'just ok' passes on this run; a run that skips stages 2-8
 # never sets it, so its push keeps the pre-push hook.
 GATE_PASSED=""
-mapfile -t behind < <(games_behind)
+mapfile -t behind < <(scripts/games_behind.sh)
 if ((${#behind[@]})); then
   warn "these community games are on an older version than main's:"
   printf '    %s\n' "${behind[@]}"
-  note "A pull moves them too once 'just setup' has set this clone up for it."
+  note "A pull moves them too once 'just setup' has been run in this clone."
   if confirm "Update them?"; then run git submodule update -- "${behind[@]}"; fi
 fi
 if leftover_release_edits; then

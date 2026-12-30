@@ -571,8 +571,8 @@ The steps:
    - `instruments.png`: `nekomata tools examples/band`, the Instruments tab with `bass` open
    - `anim.png`: `nekomata tools examples/animation`, the Anim tab with `cat`
    - `palette-tab.png`: `nekomata tools` on a throwaway copy of `examples/spr`,
-     the Palette tab with slot 8 selected and its hex set to `f0a050`, so the
-     cell preview's cat is white before and ginger after
+     the Palette tab with slot 2 selected and its hex set to `f0a050`, so the
+     cell preview's cat is dark blue before and ginger after
 
    Look at the local copies: one committed on local `main` isn't on GitHub
    until the release branch is pushed

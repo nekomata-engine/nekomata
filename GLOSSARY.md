@@ -375,6 +375,10 @@ details, no specs.
   _Avoid_: override (that is the code's word), custom key.
 - **Default bindings** — the **bindings** a game starts its players on,
   from `_config()`'s `default_keys` and `default_pad`.
+- **Action name** — what a game calls an **action** in the **pause menu**'s
+  input screens, from `_config()`'s `action_names`. An **action** the
+  game leaves out is **hidden** there, and still works.
+  _Avoid_: label (that is a key's or button's text), alias.
 - **Player** — one of the people playing on the same machine, numbered
   from 1, whose devices fire their own **actions**. An **action** read
   for no player in particular is fired by anyone's device.

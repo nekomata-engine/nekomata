@@ -1005,6 +1005,9 @@ Supported fields:
 - `default_keys` and `default_pad` (default none): the keys and gamepad buttons
   your players start with, before they remap anything. See
   [Default bindings](#default-bindings). Optional.
+- `action_names` (default none): what your game calls its actions in the pause
+  menu's input screens, which then show only the ones you name. See
+  [Action names](#action-names). Optional.
 - `touch_buttons` (default none): a list of input actions, e.g.
   `{ input.LEFT, input.RIGHT, input.BTN1 }`, to show as on-screen buttons for
   touch players. Any of the 13 input actions: the d-pad sits bottom-left, the
@@ -1085,6 +1088,7 @@ function _config()
     -- max_fps = 30,       -- optional; default 60
     -- default_keys = { BTN1 = "K", BTN2 = "L", BTN3 = "J" },    -- optional
     -- default_pad = { L2 = "R2", R2 = "L2" },                  -- optional
+    -- action_names = { BTN1 = "Jump", BTN2 = "Dash" },          -- optional
     -- touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }, -- optional
     -- android_version_code = 2,       -- optional; default 1
     -- android_version_name = "1.1",   -- optional; default "1.0"
@@ -1924,6 +1928,46 @@ actions, where the first action in the table above keeps it. A layout that leave
 `BTN1` or `BTN2` without a key or a button is reported too, because the pause menu
 confirms and goes back with them. [`nekomata check`](#nekomata-check) fails on
 all of these.
+
+#### Action names
+
+Configure Keys, Configure Gamepad and Test Input in the pause menu call the
+actions `LEFT`, `BTN1` or `L1`, and list all 13. Tell players what the actions do
+in your game with `action_names` in `_config()`, a table from an action's name to
+yours:
+
+```lua
+function _config()
+  return {
+    default_keys = { L1 = "D", L2 = "F", R2 = "J", R1 = "K", BTN1 = "Space", BTN2 = "X" },
+    action_names = {
+      L1 = "Left arm",
+      L2 = "Left leg",
+      R1 = "Right arm",
+      R2 = "Right leg",
+      BTN1 = "Start",
+    },
+  }
+end
+```
+
+Configure Keys now asks "Press key for: Left arm", and is done after the actions
+you named.
+
+- **An action you leave out is hidden** from the three screens. To keep one under
+  its own name, list it: `SELECT = "SELECT"`. `BTN1` and `BTN2` always show,
+  because the pause menu confirms and goes back with them.
+- **Only the screens change.** A hidden action still works, and your code still
+  reads `input.L1`. The player's remaps are saved under the actions' own names, so
+  you can rename or hide an action in a new version without losing them. A hidden
+  action's remap gives up its key or button when the player binds it to an action
+  they can see.
+- **Keep names short.** At the default 320x180, names of up to about 12 characters
+  fit when all 13 actions show. A name too long for the screen ends in "…".
+
+A mistake is reported and skipped: an action that doesn't exist, or a name that
+isn't a line of text, in which case the action shows under its own name.
+[`nekomata check`](#nekomata-check) fails on both.
 
 #### Control glyphs (source-aware)
 

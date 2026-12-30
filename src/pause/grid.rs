@@ -1,9 +1,12 @@
 //! Layout for the input screens' per-action lists. Thirteen rows don't
 //! fit one column at the default 320x180, so the list wraps into side
 //! by side columns when the screen is wide enough, and otherwise scrolls
-//! a one-column window that keeps the focused row in view.
+//! a one-column window that keeps the focused row in view. A game picks
+//! its actions' names, so one too long for the screen is cut with an
+//! ellipsis.
 
 use crate::config::Resolution;
+use crate::input::ACTION_NAMES;
 use crate::palette::{self, Pal};
 use sola_raylib::prelude::*;
 
@@ -75,15 +78,68 @@ pub(super) fn list_width(res: Resolution) -> f32 {
     res.w - 16.0
 }
 
+/// Width of the widest name the engine gives an action. No name is cut
+/// shorter than this, so the engine's own always show whole.
+pub(super) fn min_name_width(measure: impl Fn(&str) -> f32) -> f32 {
+    ACTION_NAMES.map(measure).into_iter().fold(0.0, f32::max)
+}
+
+/// `text`, with its end cut for an ellipsis when it is wider than `width`.
+pub(super) fn shorten(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_owned();
+    }
+    let mut kept = text.to_owned();
+    while kept.pop().is_some() {
+        let cut = format!("{}…", kept.trim_end());
+        if measure(&cut) <= width {
+            return cut;
+        }
+    }
+    String::new()
+}
+
 /// One Key Config / Pad Config screen: the prompt, one "NAME: binding"
-/// row per action with the action awaiting input highlighted, and the
+/// row per action shown with the action awaiting input highlighted, and the
 /// hotkey footer (`footer` on one line when it fits, else `stacked`).
 pub(super) struct CaptureScreen<'a> {
-    pub prompt: &'a str,
-    pub rows: &'a [String],
+    /// What the screen asks for: `Press key for`.
+    pub ask: &'a str,
+    /// The same in one word, for a name that leaves no room for `ask`.
+    pub short_ask: &'a str,
+    /// Each action's name and what it is bound to.
+    pub rows: &'a [(&'a str, &'a str)],
+    /// The row of the action awaiting input.
     pub focus: usize,
     pub footer: &'a str,
     pub stacked: &'a [&'a str],
+}
+
+impl CaptureScreen<'_> {
+    /// The question, on a screen `width` wide.
+    fn prompt(&self, width: f32, measure: impl Fn(&str) -> f32) -> String {
+        let name = self.rows[self.focus].0;
+        let full = format!("{}: {name}", self.ask);
+        if measure(&full) <= width {
+            full
+        } else {
+            let room = width - 16.0;
+            shorten(&format!("{}: {name}", self.short_ask), room, measure)
+        }
+    }
+
+    /// The rows' text. Only the name is ever cut, never the binding.
+    fn row_texts(&self, width: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+        let min = min_name_width(&measure);
+        self.rows
+            .iter()
+            .map(|(name, bound)| {
+                let bound = format!(": {bound}");
+                let room = (width - measure(&bound)).max(min);
+                shorten(name, room, &measure) + &bound
+            })
+            .collect()
+    }
 }
 
 pub(super) fn draw_capture_screen<D: RaylibDraw>(
@@ -97,16 +153,11 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
     let line_h = size + 2.0;
     let color = palette::engine_color(Pal::White);
 
-    let prompt_m = font.measure_text(screen.prompt, size, 0.0);
+    let measure = |text: &str| font.measure_text(text, size, 0.0).x;
+    let prompt = screen.prompt(res.w, measure);
+    let prompt_m = font.measure_text(&prompt, size, 0.0);
     let prompt_x = ((res.w - prompt_m.x) * 0.5).round();
-    d.draw_text_ex(
-        font,
-        screen.prompt,
-        Vector2::new(prompt_x, y),
-        size,
-        0.0,
-        color,
-    );
+    d.draw_text_ex(font, &prompt, Vector2::new(prompt_x, y), size, 0.0, color);
 
     // Footer first: the list fills whatever height it leaves. At the
     // default 320-wide game it fits on one line; at narrower configs
@@ -140,20 +191,17 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
     };
 
     let list_top = y + line_h * 1.5;
-    let widest = screen
-        .rows
-        .iter()
-        .map(|row| font.measure_text(row, size, 0.0).x)
-        .fold(0.0_f32, f32::max);
+    let rows = screen.row_texts(list_width(res), measure);
+    let widest = rows.iter().map(|row| measure(row)).fold(0.0_f32, f32::max);
     let grid = ListGrid::new(
-        screen.rows.len(),
+        rows.len(),
         rows_between(list_top, footer_top - 2.0, line_h),
         cols_across(list_width(res), widest, COL_GAP),
         screen.focus,
     );
     let total_w = widest * grid.cols as f32 + COL_GAP * (grid.cols as f32 - 1.0);
     let left = ((res.w - total_w) * 0.5).round();
-    for (i, row) in screen.rows.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         let Some((col, r)) = grid.cell(i) else {
             continue;
         };
@@ -222,6 +270,57 @@ mod tests {
         assert_eq!(end.cell(12), Some((0, 4)), "window stops at the end");
         assert_eq!(end.cell(8), Some((0, 0)));
         assert!(!end.shows_all());
+    }
+
+    /// The bundled font is 6 pixels a character.
+    fn measure(text: &str) -> f32 {
+        text.chars().count() as f32 * 6.0
+    }
+
+    fn asking<'a>(rows: &'a [(&'a str, &'a str)]) -> CaptureScreen<'a> {
+        CaptureScreen {
+            ask: "Press key for",
+            short_ask: "Key",
+            rows,
+            focus: 0,
+            footer: "",
+            stacked: &[],
+        }
+    }
+
+    #[test]
+    fn a_name_that_fits_is_asked_for_and_listed_whole() {
+        let rows = [("Left arm", "D"), ("BTN1", "--")];
+        let screen = asking(&rows);
+        assert_eq!(screen.prompt(320.0, measure), "Press key for: Left arm");
+        assert_eq!(
+            screen.row_texts(304.0, measure),
+            ["Left arm: D", "BTN1: --"]
+        );
+    }
+
+    #[test]
+    fn a_long_name_shortens_the_question_before_itself() {
+        let prompt = |name| asking(&[(name, "--")]).prompt(128.0, measure);
+        assert_eq!(prompt("SELECT"), "Press key for: SELECT");
+        assert_eq!(prompt("Left arm"), "Key: Left arm");
+        assert_eq!(prompt("Left shoulder button"), "Key: Left shoulde…");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_its_row_and_the_binding_stays() {
+        let rows = [
+            ("Pick up the lantern", "Backslash"),
+            ("SELECT", "Backslash"),
+        ];
+        let texts = asking(&rows).row_texts(96.0, measure);
+        assert_eq!(texts, ["Pick…: Backslash", "SELECT: Backslash"]);
+    }
+
+    #[test]
+    fn cutting_a_name_counts_characters_not_bytes() {
+        assert_eq!(shorten("éééé", 18.0, measure), "éé…");
+        assert_eq!(shorten("éééé", 1.0, measure), "");
     }
 
     #[test]

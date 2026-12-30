@@ -9,8 +9,9 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { REPO, ROOT } from "./lib/engine.mjs";
-import { applySubmission, approvedCommit, problemList, readSubmission, report, sourceLinks } from "./lib/submission.mjs";
+import { applySubmission, commitToAccept, problemList, readSubmission, report, sourceLinks } from "./lib/submission.mjs";
 import { confirm, git, withCheckout } from "./lib/maintain.mjs";
 
 const API = `repos/${new URL(REPO).pathname.slice(1)}`;
@@ -72,18 +73,20 @@ async function accept(issue) {
     comment(issue, `This game wasn't accepted: ${why}`);
     api("DELETE", `issues/${issue}/labels/accept-game`);
   };
-  // The issue as it was when the label was added: a check that ran since
-  // then may have passed something nobody read.
-  const { issue: labelled } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  const text = labelled.body ?? "";
-  const checked = checkComment(issue);
-  const { commit, problem } = checked?.updated_at > labelled.updated_at ? { problem: "it was checked again after the label was added" } : approvedCommit(checked?.body, text);
+  // The issue as it was when the label was added.
+  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  const text = event.issue.body ?? "";
+  const { commit, problem } = await commitToAccept(event, () => checkComment(issue), () => sleep(5000));
   if (problem) return refuse(`${problem}. Read the check's comment, and add the label again when it passes.`);
   await withCheckout("main", (dir) => {
     const { problems, game } = readSubmission(text, { root: dir, commit });
     if (!game) return refuse(`the check doesn't pass any more.\n\n${problemList(problems)}`);
     try {
-      console.log(propose(issue, game, dir).html_url);
+      const pull = propose(issue, game, dir);
+      // GitHub holds back the checks of a pull request that a workflow opened,
+      // until someone approves them. It does run what a workflow starts by name.
+      api("POST", "actions/workflows/ci.yml/dispatches", { ref: pull.head.ref });
+      console.log(pull.html_url);
     } catch (e) {
       if (!/not permitted to create or approve pull requests/.test(e.stderr)) throw e;
       refuse(`GitHub Actions can't open pull requests here. Turn on "Allow GitHub Actions to create and approve pull requests" in the [organization's settings](https://github.com/organizations/nekomata-engine/settings/actions), then in the [repository's](${REPO}/settings/actions), and add the label again.`);

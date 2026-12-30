@@ -16,7 +16,7 @@ A merge to `main` publishes the site.
 
 ## Steps the maintainer takes
 
-Reading a submitted game's code, the `accept-game` label, "Approve and run workflows" and the merge are the maintainer's decisions: hand over the link and say which one is next. A stranger's game is built, exported or started only once its code has been read, because its `_config` runs with full access to the computer.
+Reading a submitted game's code, the `accept-game` label (which builds the game in CI) and the merge are the maintainer's decisions: hand over the link and say which one is next. A stranger's game is built, exported or started only once its code has been read, because its `_config` runs with full access to the computer.
 
 ## Text
 

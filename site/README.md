@@ -71,16 +71,19 @@ that its author opened.
    safe.
 3. **Accept it**: add the `accept-game` label to the issue. That opens a pull
    request with the submodule and its `item.json`, at the commit that was
-   checked. If the author edited the issue since then, nothing is opened and a
-   comment says why. `just add-game 123` does it for issue 123 from your
-   computer. It takes the commit that the form's tag is at now, and shows you
-   that commit and the `item.json` before it opens anything.
-4. **Run the checks**: press "Approve and run workflows" on the pull request.
-   GitHub asks for it because a workflow opened it, or because it's the
-   author's first one. A pull request from `just add-game` doesn't need it.
-5. **Play it** from start to end: `just try-game 456` builds pull request 456
+   checked, and starts its checks, which build the game. If the author edited the
+   issue since then, nothing is opened and a comment says why. For an issue that
+   you sent yourself, the label waits for a check that is still running.
+   `just add-game 123` does it for issue 123 from your computer. It takes the
+   commit that the form's tag is at now, and shows you that commit and the
+   `item.json` before it opens anything.
+
+   GitHub still shows "Approve and run workflows" on the pull request: leave it,
+   because it would run the same checks a second time. Only the first pull request
+   that an author opened themselves needs it.
+4. **Play it** from start to end: `just try-game 456` builds pull request 456
    in a temporary folder and opens the game.
-6. **Merge it.** That publishes the game and closes the issue.
+5. **Merge it.** That publishes the game and closes the issue.
 
 Only these pull requests move a game to another commit. `ci ok` fails on any
 other branch of this repository that adds a game or changes its `source`

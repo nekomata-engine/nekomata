@@ -10,8 +10,11 @@ const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: 
 
 /** Whether this is CI on a pull request that changes `path`. */
 function inThisPullRequest(path) {
-  if (process.env.GITHUB_EVENT_NAME !== "pull_request") return false;
-  // CI checks out the merge commit: its first parent is the base.
+  const { GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: branch } = process.env;
+  // community-game.yml starts CI by hand on the branch of its pull request.
+  if (event !== "pull_request" && !branch?.startsWith("community-game/")) return false;
+  // CI checks out the merge commit, whose first parent is the base. The branch
+  // of an accepted game is one commit on top of it.
   return git("diff", "--name-only", "HEAD^1", "HEAD", "--", path).trim() !== "";
 }
 

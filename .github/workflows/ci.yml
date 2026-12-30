@@ -50,6 +50,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           case "$EVENT" in
             # Only trust HEAD^1 when HEAD really is the two-parent merge
@@ -61,7 +62,12 @@ jobs:
                 base=""
               fi ;;
             push) base="$PUSH_BEFORE" ;;
-            *) base="" ;;
+            # community-game.yml starts CI by hand on the branch of a game it
+            # accepted, which is one commit on top of main.
+            *) case "$BRANCH" in
+                 community-game/*) base=$(git rev-parse HEAD^1) ;;
+                 *) base="" ;;
+               esac ;;
           esac
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "No usable base commit; running everything."

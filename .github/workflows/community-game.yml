@@ -3,7 +3,7 @@ name: Community game
 # Handles issues from the "Share a game" form (site/submission.mjs). A new or
 # edited one is checked, and a comment says what the check found. The
 # `accept-game` label, which only people with triage access can add, opens
-# the pull request that adds the game.
+# the pull request that adds the game and starts its checks.
 #
 # An issue's text is a stranger's: the script reads it through the API, and
 # only the issue's number is ever put in a command here. The game's files are
@@ -58,6 +58,7 @@ jobs:
     concurrency:
       group: community-game-accept-${{ github.event.issue.number }}
     permissions:
+      actions: write
       contents: write
       issues: write
       pull-requests: write

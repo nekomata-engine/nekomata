@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { FIELDS, UPDATE, applySubmission, approvedCommit, readSubmission, report } from "../lib/submission.mjs";
+import { FIELDS, UPDATE, applySubmission, approvedCommit, commitToAccept, readSubmission, report } from "../lib/submission.mjs";
 
 // A checkout of this repository, and an author's repository that stands in
 // for https://example.com/hop, both in a temporary folder.
@@ -200,6 +200,30 @@ test("an issue can't be accepted without a passing check of its current text", (
   assert.match(approvedCommit(passed, issue({ Title: "Other" })).problem, /changed since/);
   const missing = { Folder: "src" };
   assert.match(approvedCommit(report(read(missing), issue(missing)), issue(missing)).problem, /has problems/);
+});
+
+test("the label accepts what the maintainer read, or waits for the check of their own game", async () => {
+  const labelled = (sender) => ({ sender: { login: sender }, issue: { body: issue(), user: { login: "author" }, updated_at: "2026-01-01T00:00:10Z" } });
+  const passed = (time) => ({ body: report(read(), issue()), updated_at: `2026-01-01T00:00:${time}Z` });
+  const stale = { ...passed("05"), body: report(read(), issue({ Title: "Other" })) };
+  // The check's comments as each look finds them, and how often it waited.
+  const accept = async (sender, comments) => {
+    let waits = 0;
+    const result = await commitToAccept(labelled(sender), () => comments[Math.min(waits, comments.length - 1)], async () => { waits++; }, 3);
+    return { ...result, waits };
+  };
+  const { commit } = read().game;
+
+  assert.deepEqual(await accept("maintainer", [passed("05")]), { commit, waits: 0 });
+  assert.match((await accept("maintainer", [passed("12")])).problem, /checked again after/);
+  assert.match((await accept("maintainer", [stale])).problem, /changed since/);
+  assert.equal((await accept("maintainer", [undefined, passed("12")])).waits, 0);
+
+  assert.deepEqual(await accept("author", [passed("12")]), { commit, waits: 0 });
+  assert.deepEqual(await accept("author", [undefined, stale, passed("12")]), { commit, waits: 2 });
+  assert.match((await accept("author", [stale])).problem, /changed since/);
+  const missing = { ...passed("12"), body: report(read({ Folder: "src" }), issue()) };
+  assert.deepEqual(await accept("author", [missing]), { problem: "its check has problems", waits: 0 });
 });
 
 test("what an author types can't pass for a check or mention anyone in its comment", () => {

@@ -191,6 +191,24 @@ const fingerprint = (text) => createHash("sha256").update(text.replaceAll("\r\n"
 // The first line of a check's comment. Accepting reads it back.
 const MARK = /^<!-- community-game (\{.*\}) -->$/;
 
+/** The commit to accept for the event that added the label, or why there is none.
+    `findCheck` gets the check's comment and `wait` gives a running check time.
+
+    A check that ran after the label may have passed a commit that the maintainer
+    never read, so it doesn't count, unless the maintainer sent the game: then it
+    is their own code, and the label waits for the check. */
+export async function commitToAccept({ issue, sender }, findCheck, wait, tries = 24) {
+  const text = issue.body ?? "";
+  const own = sender.login === issue.user.login;
+  for (;;) {
+    const checked = findCheck();
+    const verdict = approvedCommit(checked?.body, text);
+    if (own && verdict.unchecked && --tries > 0) await wait();
+    else if (!own && checked?.updated_at > issue.updated_at) return { problem: "it was checked again after the label was added" };
+    else return verdict;
+  }
+}
+
 /** Where to read a game's source at its commit, and what changed in it. */
 export function sourceLinks({ repo, commit, before }) {
   const base = repo.replace(/\.git$/, "");
@@ -227,12 +245,12 @@ ${JSON.stringify(game.item, null, 2)}
 }
 
 /** The commit a check's comment approved for an issue that still says `text`,
-    or why there is none. */
+    or why there is none. `unchecked` says that a check of `text` can still come. */
 export function approvedCommit(comment, text) {
   const mark = comment?.split(/\r?\n/)[0].match(MARK)?.[1];
-  if (!mark) return { problem: "it hasn't been checked yet" };
+  if (!mark) return { problem: "it hasn't been checked yet", unchecked: true };
   const checked = JSON.parse(mark);
-  if (checked.text !== fingerprint(text)) return { problem: "it changed since it was checked" };
+  if (checked.text !== fingerprint(text)) return { problem: "it changed since it was checked", unchecked: true };
   if (!checked.commit) return { problem: "its check has problems" };
   return { commit: checked.commit };
 }

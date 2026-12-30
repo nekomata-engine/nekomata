@@ -9,6 +9,7 @@
     "physics"
   ],
   "engine": "4.3.0",
+  "follow_releases": true,
   "controls": {
     "keyboard": [
       [

@@ -1,10 +1,11 @@
 //! Reads `_config().default_keys` and `default_pad` into the
 //! [`DefaultBindings`] a game starts its players on. A mistake is reported
 //! and skipped, so the rest of the layout still applies.
+//! [`action_table`] is shared with [`crate::shown_actions`].
 
 use crate::bindings::{Bindings, DefaultBindings, PerAction};
 use crate::config::describe;
-use crate::input::{ACTION_BTN1, ACTION_BTN2, ACTION_COUNT, ACTION_NAMES, GamepadFamily};
+use crate::input::{ACTION_COUNT, ACTION_NAMES, GamepadFamily, MENU_ACTIONS};
 use crate::keymap::{self, Keymap};
 use crate::pad_map::{self, PadMap};
 use mlua::prelude::*;
@@ -109,10 +110,10 @@ pub(crate) fn action_table(
     Some(actions)
 }
 
-/// `layout`'s keys that name no action, sorted so the messages come in the
+/// `actions`' keys that name no action, sorted so the messages come in the
 /// same order every run.
-fn unknown_actions(layout: &LuaTable) -> Vec<String> {
-    let mut unknown: Vec<String> = layout
+fn unknown_actions(actions: &LuaTable) -> Vec<String> {
+    let mut unknown: Vec<String> = actions
         .pairs::<LuaValue, LuaValue>()
         .flatten()
         .filter(|(name, _)| match name {
@@ -129,7 +130,7 @@ fn unknown_actions(layout: &LuaTable) -> Vec<String> {
 /// menu confirms and goes back with them. Both families' buttons are
 /// checked, because the Nintendo swap changes whose button is taken.
 fn report_unbound(game: &DefaultBindings, report: &mut dyn FnMut(String)) {
-    let menu_actions = [ACTION_BTN1, ACTION_BTN2].map(|a| (a, ACTION_NAMES[a as usize - 1]));
+    let menu_actions = MENU_ACTIONS.map(|a| (a, ACTION_NAMES[a as usize - 1]));
     const WHY: &str = "the pause menu confirms with BTN1 and goes back with BTN2";
     let bindings = Bindings::resolve(game, &Keymap::default(), &PadMap::default());
 

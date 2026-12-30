@@ -6,13 +6,9 @@
 use crate::bindings::PerAction;
 use crate::config::describe;
 use crate::default_bindings::action_table;
-use crate::input::ACTION_NAMES;
+use crate::input::{ACTION_NAMES, MENU_ACTIONS};
 use mlua::prelude::*;
 use std::borrow::Cow;
-
-/// Always shown: the pause menu confirms with one and goes back with the
-/// other.
-const MENU_ACTIONS: [&str; 2] = ["BTN1", "BTN2"];
 
 /// The actions Configure Keys, Configure Gamepad and the Input Tester
 /// show. Actions are counted from 0 here, as in [`ACTION_NAMES`].
@@ -41,9 +37,9 @@ impl ShownActions {
             return own;
         };
         let mut names = own.names;
-        for (slot, action) in names.iter_mut().zip(ACTION_NAMES) {
+        for (id, (slot, action)) in (1u32..).zip(names.iter_mut().zip(ACTION_NAMES)) {
             match given.get::<LuaValue>(action).unwrap_or(LuaValue::Nil) {
-                LuaValue::Nil if MENU_ACTIONS.contains(&action) => {}
+                LuaValue::Nil if MENU_ACTIONS.contains(&id) => {}
                 LuaValue::Nil => *slot = None,
                 // The game means the action to be shown, so a bad name
                 // leaves it its own.
@@ -66,6 +62,22 @@ impl ShownActions {
             .iter()
             .enumerate()
             .filter_map(|(i, name)| Some((i, name.as_deref()?)))
+    }
+
+    /// The actions a game with `action_names = { names }` shows.
+    #[cfg(test)]
+    pub fn named(names: &str) -> Self {
+        let lua = Lua::new();
+        let tbl = lua
+            .load(format!("return {{ action_names = {{ {names} }} }}"))
+            .eval()
+            .unwrap();
+        Self::read(&tbl, &mut |mistake| panic!("{mistake}"))
+    }
+
+    /// Where `action` comes among the actions shown.
+    pub fn position(&self, action: usize) -> usize {
+        self.names[..action].iter().flatten().count()
     }
 
     pub fn shows(&self, action: usize) -> bool {

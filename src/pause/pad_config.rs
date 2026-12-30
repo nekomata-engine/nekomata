@@ -99,11 +99,6 @@ impl PauseMenu {
                 (name, bound)
             })
             .collect();
-        let focus = self
-            .actions
-            .iter()
-            .position(|(i, _)| i == state.action_index)
-            .unwrap_or(0);
         // Guide is silently refused by the capture; the footer
         // documents the useful gestures rather than the rejected ones.
         // A stick click (L3 or R3) undoes like BKSP, and Start on the
@@ -112,7 +107,7 @@ impl PauseMenu {
             ask: "Press button for",
             short_ask: "Button",
             rows: &rows,
-            focus,
+            focus: self.actions.position(state.action_index),
             footer: "ESC CANCEL  -  BKSP/L3 UNDO  -  DEL/START RESET",
             stacked: &["ESC CANCEL", "BKSP/L3 UNDO", "DEL/START RESET"],
         };

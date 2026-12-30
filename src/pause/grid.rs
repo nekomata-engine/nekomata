@@ -120,7 +120,7 @@ impl CaptureScreen<'_> {
     fn prompt(&self, width: f32, measure: impl Fn(&str) -> f32) -> String {
         let name = self.rows[self.focus].0;
         let full = format!("{}: {name}", self.ask);
-        if measure(&full) <= width - 8.0 {
+        if measure(&full) <= width {
             full
         } else {
             let room = width - 16.0;
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn a_long_name_shortens_the_question_before_itself() {
         let prompt = |name| asking(&[(name, "--")]).prompt(128.0, measure);
-        assert_eq!(prompt("RIGHT"), "Press key for: RIGHT");
+        assert_eq!(prompt("SELECT"), "Press key for: SELECT");
         assert_eq!(prompt("Left arm"), "Key: Left arm");
         assert_eq!(prompt("Left shoulder button"), "Key: Left shoulde…");
     }

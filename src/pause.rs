@@ -1593,16 +1593,6 @@ mod tests {
         assert_eq!(m.view, View::Top);
     }
 
-    /// The actions a game's `action_names = { fields }` shows.
-    fn named(fields: &str) -> ShownActions {
-        let lua = mlua::Lua::new();
-        let tbl = lua
-            .load(format!("return {{ action_names = {{ {fields} }} }}"))
-            .eval()
-            .unwrap();
-        ShownActions::read(&tbl, &mut |mistake| panic!("{mistake}"))
-    }
-
     /// The keymap a finished Configure Keys emitted.
     fn set_keymap(action: Option<PauseAction>) -> Keymap {
         match action {
@@ -1615,7 +1605,7 @@ mod tests {
     fn configure_keys_asks_only_for_the_actions_the_game_named() {
         use crate::bindings::per_action;
         use KeyboardKey::*;
-        let mut m = PauseMenu::new(named(r#"L1 = "Left arm", R1 = "Right arm""#));
+        let mut m = PauseMenu::new(ShownActions::named(r#"L1 = "Left arm", R1 = "Right arm""#));
         let s = Settings::default();
         // A hidden action's remap survives a capture that leaves its key.
         let k = Keymap {
@@ -1643,7 +1633,7 @@ mod tests {
     fn configure_gamepad_asks_only_for_the_actions_the_game_named() {
         use crate::bindings::per_action;
         use GamepadButton::*;
-        let mut m = PauseMenu::new(named(r#"L1 = "Left arm""#));
+        let mut m = PauseMenu::new(ShownActions::named(r#"L1 = "Left arm""#));
         let s = Settings::default();
         let k = Keymap::default();
         // The hidden action's button is free to take.
@@ -1677,7 +1667,7 @@ mod tests {
         use crate::bindings::per_action;
         use KeyboardKey::*;
         // LEFT, BTN1, BTN2 and SELECT show, with gaps between them.
-        let mut m = PauseMenu::new(named(r#"LEFT = "Walk", SELECT = "Map""#));
+        let mut m = PauseMenu::new(ShownActions::named(r#"LEFT = "Walk", SELECT = "Map""#));
         let s = Settings::default();
         let k = Keymap {
             overrides: per_action(&[(ACTION_L1, KEY_Z)]),
@@ -1715,7 +1705,7 @@ mod tests {
         };
 
         // Z is the hidden L1's, X the shown BTN2's.
-        let mut m = PauseMenu::new(named(""));
+        let mut m = PauseMenu::new(ShownActions::named(""));
         open_to_key_config(&mut m, &s, &k);
         assert_eq!(capture(&mut m, &s, &k, KEY_X), None);
         assert_eq!(capture(&mut m, &s, &k, KEY_Z), None);
@@ -1726,7 +1716,7 @@ mod tests {
         );
 
         // Undone, the key goes back to the hidden action.
-        let mut m = PauseMenu::new(named(""));
+        let mut m = PauseMenu::new(ShownActions::named(""));
         open_to_key_config(&mut m, &s, &k);
         capture(&mut m, &s, &k, KEY_Z);
         backspace(&mut m, &s, &k);

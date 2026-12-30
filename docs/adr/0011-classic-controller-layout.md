@@ -154,3 +154,9 @@ engine's names, which say nothing about the game.
   is worked with them.
 - **A hidden action's remap never refuses a key.** It gives the key up when
   a capture that took it is finished.
+- **A name too long for the screen is cut** with an ellipsis rather than
+  refused: what fits depends on the game's resolution. The key or button
+  beside it always shows whole.
+- **The capture still goes through every shown action.** Picking one from
+  the list to change it alone would help every game, but changes how the
+  screens work, so it is left for a ticket of its own.

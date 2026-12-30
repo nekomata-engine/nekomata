@@ -59,8 +59,9 @@ struct TesterLayout {
 
 impl TesterLayout {
     /// Lays `rows` out in the fewest blocks that show every row, if they
-    /// fit across `width`; otherwise in one block (rows past the bottom are
-    /// cut). Names too long for either are shortened.
+    /// fit across `width`, with names shortened where that is enough;
+    /// otherwise in one block (rows past the bottom are cut), its names
+    /// shortened to fit.
     fn fit(
         rows: &mut [TesterRow],
         rows_fit: usize,
@@ -68,13 +69,18 @@ impl TesterLayout {
         measure: impl Fn(&str) -> f32,
     ) -> Self {
         let min_name = min_name_width(&measure);
-        let mut grid = ListGrid::new(rows.len(), rows_fit, usize::MAX, 0);
-        let mut layout = Self::measured(grid, rows, &measure);
-        if layout.name_room(width) < min_name {
-            grid = ListGrid::new(rows.len(), rows_fit, 1, 0);
-            // One block as wide as its widest rows, the cut ones included.
+        let grid = ListGrid::new(rows.len(), rows_fit, usize::MAX, 0);
+        let mut layout = Self {
+            grid,
+            blocks: rows
+                .chunks(grid.rows)
+                .map(|block| column_widths(block, &measure))
+                .collect(),
+        };
+        if layout.width() > width && layout.name_room(width) < min_name {
             layout = Self {
-                grid,
+                grid: ListGrid::new(rows.len(), rows_fit, 1, 0),
+                // As wide as the widest rows, the cut ones included.
                 blocks: vec![column_widths(rows, &measure)],
             };
         }
@@ -89,14 +95,6 @@ impl TesterLayout {
             block[0] = block[0].min(room);
         }
         layout
-    }
-
-    fn measured(grid: ListGrid, rows: &[TesterRow], measure: impl Fn(&str) -> f32) -> Self {
-        let blocks = rows
-            .chunks(grid.rows)
-            .map(|block| column_widths(block, &measure))
-            .collect();
-        Self { grid, blocks }
     }
 
     fn block_width([name, key, buttons]: &[f32; 3]) -> f32 {
@@ -232,15 +230,8 @@ mod tests {
         text.chars().count() as f32 * 6.0
     }
 
-    /// The table of a game with the engine's bindings, whose `_config()`
-    /// has `action_names = names`.
-    fn rows(names: &str) -> Vec<TesterRow> {
-        let lua = mlua::Lua::new();
-        let tbl = lua
-            .load(format!("return {{ action_names = {names} }}"))
-            .eval()
-            .unwrap();
-        let actions = ShownActions::read(&tbl, &mut |mistake| panic!("{mistake}"));
+    /// The table of a game with the engine's bindings.
+    fn rows(actions: ShownActions) -> Vec<TesterRow> {
         tester_rows(&actions, &Bindings::default(), GamepadFamily::Xbox)
     }
 
@@ -256,7 +247,7 @@ mod tests {
     #[test]
     fn the_tester_lists_the_named_actions_with_their_own_bindings() {
         assert_eq!(
-            rows(r#"{ BTN1 = "Jump", LEFT = "Walk left" }"#),
+            rows(ShownActions::named(r#"BTN1 = "Jump", LEFT = "Walk left""#)),
             [
                 row(0, "Walk left", "A", "Left"),
                 row(4, "Jump", "J", "A"),
@@ -267,13 +258,27 @@ mod tests {
 
     #[test]
     fn a_game_without_names_keeps_its_layout_at_every_width() {
-        for (width, blocks) in [(304.0, 2), (144.0, 1), (60.0, 1)] {
-            let mut rows = rows("nil");
+        for (width, blocks) in [(304.0, 2), (184.0, 2), (144.0, 1), (60.0, 1)] {
+            let mut rows = rows(ShownActions::default());
             let layout = TesterLayout::fit(&mut rows, 8, width, measure);
             assert_eq!(layout.blocks.len(), blocks, "{width}");
             let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
             assert_eq!(names, ACTION_NAMES, "{width}");
         }
+    }
+
+    /// Six actions in a 160x90 game: two blocks fit, though they leave less
+    /// room than an engine name takes.
+    #[test]
+    fn short_names_keep_blocks_that_fit() {
+        let mut rows = rows(ShownActions::named(
+            r#"LEFT = "Left", RIGHT = "Right", BTN1 = "Jump", BTN2 = "Run", BTN3 = "Hit",
+               BTN4 = "Use""#,
+        ));
+        let layout = TesterLayout::fit(&mut rows, 3, 144.0, measure);
+        assert_eq!(layout.blocks.len(), 2);
+        assert!(layout.grid.shows_all());
+        assert_eq!(rows[1].name, "Right");
     }
 
     #[test]
@@ -282,7 +287,7 @@ mod tests {
             .iter()
             .map(|action| format!("{action} = 'Reach for the lantern'"))
             .collect();
-        let mut rows = rows(&format!("{{ {} }}", named.join(", ")));
+        let mut rows = rows(ShownActions::named(&named.join(", ")));
         let layout = TesterLayout::fit(&mut rows, 8, 304.0, measure);
         assert!(layout.grid.shows_all());
         assert!(layout.width() <= 304.0, "{}", layout.width());

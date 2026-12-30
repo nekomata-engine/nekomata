@@ -294,6 +294,10 @@ pub fn engine_button(action: u32, family: GamepadFamily) -> Option<GamepadButton
     }
 }
 
+/// The actions the pause menu can't do without: it confirms with the first
+/// and goes back with the second.
+pub const MENU_ACTIONS: [u32; 2] = [ACTION_BTN1, ACTION_BTN2];
+
 /// Names for `ACTION_*`, indexed by `action - 1`: the Lua constant
 /// names (`input.BTN1`, ...), registered from this table, and what the
 /// pause menu's Input views call an action the game doesn't name.

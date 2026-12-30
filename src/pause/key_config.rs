@@ -133,16 +133,11 @@ impl PauseMenu {
                 (name, bound)
             })
             .collect();
-        let focus = self
-            .actions
-            .iter()
-            .position(|(i, _)| i == state.action_index)
-            .unwrap_or(0);
         let screen = CaptureScreen {
             ask: "Press key for",
             short_ask: "Key",
             rows: &rows,
-            focus,
+            focus: self.actions.position(state.action_index),
             footer: "ESC CANCEL  -  BKSP UNDO  -  DEL RESET",
             stacked: &["ESC CANCEL", "BKSP UNDO", "DEL RESET"],
         };

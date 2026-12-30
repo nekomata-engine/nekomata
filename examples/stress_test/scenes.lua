@@ -9,6 +9,8 @@
 --               limit
 --   enter(data)           optional: called once, before the first set_load
 --   set_load(data, load)  the load changed, up or down
+--   holds_load(data)      optional: whether all of the load is still there.
+--                         Only for a load that the engine may drop
 --   update(data)          one frame of work. It isn't told how long the last
 --                         frame took: every frame does the same work, however
 --                         late it is

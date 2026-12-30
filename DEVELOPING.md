@@ -378,7 +378,7 @@ and no audio device:
   every 60 ms), then 16 voices of two parts looping a stereo sample
   (filtered, LFOs on the loop's length and start), then 16 voices of
   string, modal and drums struck once and fading to silence. The voice
-  limit, 32, is higher; the voices past the budget aren't measured here
+  limit, 128, is higher; the voices past the budget aren't measured here
   (`just bench-headroom`, below, does).
   Every voice sends half its sound to the reverb and half to the delay: the
   busy voices play in the default space, the decaying ones in the space with

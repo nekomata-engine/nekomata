@@ -1,7 +1,7 @@
 //! The voice budget check (`just bench-voices`): whether the mixer renders
 //! its budget, [`VOICE_BUDGET`] voices of two parts (ADR 0021), faster than
 //! real time with a safe margin. The budget is what every target promises
-//! dropout-free; the voice limit, `MAX_VOICES` (ADR 0033), is higher, and
+//! dropout-free; the voice limit, `MAX_VOICES` (ADR 0046), is higher, and
 //! the voices past the budget aren't promised for the dearest model on a
 //! slow core. It renders the engine as the audio callback does, one buffer
 //! at a time, and times each buffer against the buffer's duration.
@@ -45,7 +45,7 @@ use crate::synth::SAMPLE_RATE;
 /// The voice budget (ADR 0021): how many voices of two parts, of any
 /// model, every target plays without dropouts, slow phone cores included.
 /// Fewer than the voice limit, `MAX_VOICES`.
-pub(crate) const VOICE_BUDGET: usize = 16;
+pub(crate) use super::allowance::VOICE_BUDGET;
 
 /// The sampled scenario's sample: its name, its rate (not the mixer's, so
 /// the voices resample it) and its length, a second.

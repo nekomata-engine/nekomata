@@ -89,8 +89,9 @@ failure was a passing one, and it grows by half again.
   that number.
 - **"reached its cap"**: the load got to the most there is and still passed. The
   number is the engine's or the scene's cap, not the machine's limit. The voices
-  scene probably ends this way on desktop and Android, where sound is mixed on a
-  thread of its own.
+  scene ends this way on a machine that mixes all the voices the engine plays.
+  On one that can't, the engine drops some, and the limit is the last load whose
+  voices all kept sounding.
 - **The display warning**, "this display or browser doesn't hold 60 fps": the
   game was too slow with nothing but the readout on the screen, on a second try
   too. Every limit after it is meaningless. Look for a display set below 60 Hz, battery saving or a

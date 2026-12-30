@@ -46,7 +46,7 @@ way a `.wav` file plays.**
   transpose. It leaves `sfx.stop`, `sfx.stop_all`, `sfx.is_playing` and
   calls with a computed name as they are, and lists each with its file
   and line.
-- **A voice limit of 32.** File sounds lose their own pools (8 voices per
+- **A voice limit of 32** (128 since ADR 0046)**.** File sounds lose their own pools (8 voices per
   file) and share the synth's, so the **voice limit** (`MAX_VOICES`, the
   most voices that sound at once) goes from 16 to 32. The **voice budget**
   stays ADR 0021's 16 voices of two parts, of any model, dropout-free on

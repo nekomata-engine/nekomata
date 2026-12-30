@@ -7,6 +7,61 @@ not edit by hand. The commits left out are in `git log`.
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.4.0] - 2026-12-30
+
+### Highlights
+
+**Nekomata can draw 3D.** It's still a 2D engine, but your game can now have a low-poly 3D scene, in the style of the Super Nintendo (Super Famicom) or the first PlayStation, with sprites and text over it.
+
+![Three 3D scenes in pixel art: a spaceship flies through a yellow ring and between two towers, a red kart passes a blue one in a curve, and a walk through a stone temple with fires and an iron gate](https://raw.githubusercontent.com/nekomata-engine/nekomata/f0b9e7924578d811277c3b97c0d834e95f4ffe11/docs/images/3d.gif)
+
+These scenes use poly3d, a Lua library in one file that is coming to the website.
+
+- **Simple 3D:** your game can now draw 3D scenes, such as a space flight, a kart race or a walk through a temple, in the style of the Super Nintendo (Super Famicom) or the first PlayStation. `gfx.tri_batch` draws thousands of textured or flat triangles at once, and near ones hide far ones. Textures can repeat, and a batch can be see-through or fade into fog. It works on desktop, web and Android, and the new cube example shows how to start.
+- **More voices:** the synth plays up to 128 voices at once, up from 32. When a device can't keep up, the quietest ones fade out instead of the sound breaking up.
+- **Checked and released on GitHub:** `nekomata init --github` adds a workflow that checks your game on every pull request, and releases each new version you merge.
+- **Easier to share:** `nekomata share` prints a link to the form that puts a game on the website, with your game's details filled in.
+- **Website games that follow their releases:** once your game is on the website, a new release on GitHub asks for the update by itself, so you don't fill in the form again.
+- **Clearer controls screens:** a game can give its actions their own names in the remapping screens, such as Jump, and hide the ones it doesn't use.
+
+### Sound and songs
+
+- the synth plays up to 128 voices at once, up from 32, or as many as the device keeps up with
+
+### Graphics and palette
+
+- `gfx.tri_batch` draws textured or flat 3D triangles, near ones hiding far ones, with textures that repeat, alpha and fog
+
+### Input
+
+- a game can name its actions in the remapping screens and hide the ones it doesn't use
+
+### Lua API
+
+- `neko.VERSION` holds the version of the engine that runs the game
+
+### Command line and export
+
+- `nekomata share` prints a link to the website's form with your game filled in
+- `nekomata init --github` adds a workflow that checks your game on GitHub and releases its new versions
+
+### Platforms
+
+- phones play more voices, with the sound kept off their slow cores
+
+### Examples
+
+- the stress_test example finds how many sprites, voices, triangles and more a game can have at 60 fps
+- the cube example shows `gfx.tri_batch` at its simplest, and the demoscene example is redone with it
+
+### Website
+
+- a game on the website can follow its releases on GitHub, so an update needs no form
+
+### Other
+
+- nekomata has a new cat, which is also the icon of a game that doesn't set its own
+
 ## [4.3.0] - 2026-12-28
 
 ### Highlights

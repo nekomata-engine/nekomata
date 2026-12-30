@@ -11,7 +11,12 @@
 # unpinned: lines over the slow-core budget are marked but don't change
 # the exit status. Usage:
 #
-#   scripts/bench_android.sh
+#   scripts/bench_android.sh [--headroom]
+#
+# --headroom counts how many voices stay within each budget instead, past
+# the voice limit: in 480-frame buffers wherever the scheduler runs it,
+# then in 192-frame buffers on the slowest cores. It passes or fails
+# nothing.
 #
 # Needs adb, the NDK and the device ABI's Rust target (DEVELOPING.md
 # "Android Build Notes"). An emulator runs x86_64 on the host's CPU, so
@@ -23,6 +28,13 @@ root="$(cd "$here/.." && pwd)"
 # shellcheck source=android_env.sh
 source "$here/android_env.sh"
 cd "$root"
+
+features=synth-bench
+case "${1:-}" in
+  "") ;;
+  --headroom) features=voice-headroom ;;
+  *) echo "usage: scripts/bench_android.sh [--headroom]" >&2; exit 2 ;;
+esac
 
 adb wait-for-device
 # A booting emulator's apps still compete for the CPU.
@@ -38,7 +50,7 @@ env \
   "CC_${lower}=$clang" \
   "CXX_${lower}=${clang}++" \
   "AR_${lower}=$ANDROID_LLVM/bin/llvm-ar" \
-  cargo build --release --target "$target" --features synth-bench --bin nekomata-synth-bench
+  cargo build --release --target "$target" --features "$features" --bin nekomata-synth-bench
 
 remote=/data/local/tmp/nekomata-synth-bench
 adb push "target/$target/release/nekomata-synth-bench" "$remote" >/dev/null
@@ -57,7 +69,11 @@ run_on_device() {
 # The gate: the Plaits benchmark and the voice budget in 480-frame buffers,
 # wherever the scheduler puts a steady load (a fast core).
 status=0
-run_on_device "$remote" || status=$?
+if [ "$features" = voice-headroom ]; then
+  run_on_device "$remote --headroom" || status=$?
+else
+  run_on_device "$remote" || status=$?
+fi
 
 # The slowest cores: the CPUs sharing the lowest cpuinfo_max_freq, read on
 # the device, since phones differ. A CPU with no cpufreq counts as 0.
@@ -80,8 +96,12 @@ if [ "$lowest" -ge 1000 ]; then max="max $((lowest / 1000)) MHz"
 elif [ "$lowest" -gt 0 ]; then max="max $lowest kHz"
 else max="no cpufreq"; fi
 echo
-echo "[bench-android] Slow cores (the slow-core gate, ADR 0021): CPUs $slow (mask $mask), \
+echo "[bench-android] Slow cores (the slow-core budget, ADR 0021): CPUs $slow (mask $mask), \
 $max, 192-frame buffers; $where"
+if [ "$features" = voice-headroom ]; then
+  run_on_device "taskset $mask $remote --frames 192 --slow-core --headroom" || status=$?
+  exit "$status"
+fi
 run_on_device "taskset $mask $remote --frames 192 --slow-core --voices-only" || status=$?
 
 # Unpinned in the same short buffers: a per-burst cost shows apart from

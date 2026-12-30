@@ -67,8 +67,13 @@ pub enum Bus {
 /// the mixer steals the quietest voice. 32 leaves room for sound effects
 /// from samples beside a song (ADR 0033); only the voice budget, 16 of
 /// them (ADR 0021, `voice_budget::VOICE_BUDGET`), is promised dropout-free
-/// whatever they play.
-pub const MAX_VOICES: usize = 32;
+/// whatever they play. The `voice-headroom` feature raises it for the
+/// benchmark that measures how many a machine could play, never for a game.
+pub const MAX_VOICES: usize = if cfg!(feature = "voice-headroom") {
+    1024
+} else {
+    32
+};
 
 /// Songs the mixer can play at once, each in its own slot. Playing
 /// another fails rather than stopping one (ADR 0028).

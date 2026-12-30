@@ -378,7 +378,8 @@ and no audio device:
   every 60 ms), then 16 voices of two parts looping a stereo sample
   (filtered, LFOs on the loop's length and start), then 16 voices of
   string, modal and drums struck once and fading to silence. The voice
-  limit, 32, is higher; the voices past the budget aren't measured.
+  limit, 32, is higher; the voices past the budget aren't measured here
+  (`just bench-headroom`, below, does).
   Every voice sends half its sound to the reverb and half to the delay: the
   busy voices play in the default space, the decaying ones in the space with
   the longest tails (the reverb's longest decay, the delay's longest time
@@ -425,6 +426,19 @@ don't build there), which exits non-zero over budget:
   measures what a player hears; measure on one before a release. A headless
   emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot
   -no-boot-anim -gpu swiftshader_indirect`.
+
+`just bench-headroom` answers another question: how many voices a machine
+could play, past the voice limit. It builds the same program with the
+`voice-headroom` feature, whose voice pool holds 1,024, and climbs until the
+mixer leaves its budget, for a light voice (one part of `VA`, no sends) and
+for the heaviest: two parts of `VA`, `STRING` or `FM2`, or two looping
+samples, set as in the voice budget check. `just bench-headroom web` runs it
+under node, and `just bench-headroom android` on the phone: first in
+480-frame buffers against half of real time, then in 192-frame buffers on the
+slowest cores against the slow-core budget. It prints every count it tried
+and then the most voices of each sound, to about 3%, and never fails.
+`--model NAME` counts one model's heavy voices. Close other programs first:
+the count reads the machine as busy as it is.
 
 ### Measuring how much a game can do
 

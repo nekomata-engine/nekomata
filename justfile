@@ -44,9 +44,9 @@ site:
 add-game issue:
     cd site && npm ci --silent && node submission.mjs add {{ issue }}
 
-# Play the community game of a pull request before merging it. Builds the site in a temporary checkout; read the game's code first.
-try-game pr:
-    cd site && npm ci --silent && node try-game.mjs {{ pr }}
+# Play a community game before accepting its issue or merging its pull request. Builds the site in a temporary checkout; read the game's code first.
+try-game number:
+    cd site && npm ci --silent && node try-game.mjs {{ number }}
 
 # Regenerate every picture of the nekomata cat (icon, card logos, vector and 3D files, example sprite tiles) from scripts/cat_design.py. Requires Pillow; output is deterministic.
 cat-art:

@@ -1,0 +1,39 @@
+name: Community game releases
+
+# Looks for new releases of the community games with `follow_releases` in
+# their item.json. Each one gets the issue its developer would have sent with
+# the "Share a game" form, checked like any other (community-game.yml). A
+# person still accepts it.
+#
+# A game's files are read, never run.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  releases:
+    if: github.repository == 'nekomata-engine/nekomata'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: community-game-releases
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      - run: node submission.mjs releases
+        working-directory: site
+        env:
+          GH_TOKEN: ${{ github.token }}

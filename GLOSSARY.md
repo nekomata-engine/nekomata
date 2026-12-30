@@ -304,6 +304,12 @@ details, no specs.
 - **Pinned engine** — the engine release a **community game** names and
   keeps running on after newer ones come out. It changes only when the
   author asks.
+- **Submission** — a request to list a **community game**, or a new version
+  of one, made as an issue.
+  _Avoid_: request, entry.
+- **Acceptance** — the maintainer's decision to publish a **submission**, at
+  the exact commit that was checked.
+  _Avoid_: approval, merge (the step that follows it).
 
 ## Code editors
 

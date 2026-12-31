@@ -15,7 +15,7 @@ use std::fmt;
 /// Why a step's `slide` is refused (ADR 0025), after the track and step
 /// that carry it: `song.compile` and the song editor's reader say it.
 pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides into a note now; \
-     run `nekomata migrate` to rewrite a project's files (see NEKOMATA_MANUAL.md, \
+     run `nekomata migrate` to rewrite a project's files (see manual/migrating.md, \
      \"Migrating from the step slide\")";
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

@@ -17,7 +17,7 @@ games in VS Code:
   timer, a state machine, a song and more.
 
 It starts the engine's language server, `nekomata lsp`.
-[Nekomata in your code editor](https://github.com/nekomata-engine/nekomata/blob/main/NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+[Code editors](https://github.com/nekomata-engine/nekomata/blob/main/manual/code-editors.md)
 in the manual says how each of these works.
 
 Completion and docs for Nekomata's API come from the **Lua** extension

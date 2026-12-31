@@ -80,6 +80,8 @@ mod input;
 mod left_out;
 mod lua_limit;
 mod lua_vm;
+#[cfg(all(test, desktop))]
+mod manual_tests;
 mod modulator;
 mod mouse_grab;
 mod msg;

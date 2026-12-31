@@ -128,11 +128,11 @@ pub const RETIRED_WAVEFORMS: [(&str, i32); 5] = [
 /// retired step slide (ADR 0025). A part's own `slide_ms` stays.
 pub const STEP_SLIDE_MS_RETIRED: &str = "`slide_ms` beside `parts` timed the retired step slide; \
      a `PSL` step command times its glide now. Run `nekomata migrate` in the project to move its \
-     files over, or delete the key (see NEKOMATA_MANUAL.md, \"Migrating from the step slide\")";
+     files over, or delete the key (see manual/migrating.md, \"Migrating from the step slide\")";
 
 /// What to do about a sound written before instruments.
 pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn its patch files \
-     into instrument files, and give each part a `model` (see NEKOMATA_MANUAL.md, \"Migrating \
+     into instrument files, and give each part a `model` (see manual/migrating.md, \"Migrating \
      from patches\")";
 
 /// An instrument's options from the Lua API, each field optional; resolved

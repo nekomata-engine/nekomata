@@ -1,6 +1,6 @@
 -- Live reload (`nekomata dev`) re-runs your files on every save and keeps
--- the game running. A few rules keep it working (the manual's "Writing
--- Reload-Friendly Scripts" has the details):
+-- the game running. A few rules keep it working (manual/live-reload.md
+-- has the details):
 --
 -- * Mutable state goes in `State`, a global set up in `_init`. That
 --   includes caches and counters inside modules: a `local` re-binds on

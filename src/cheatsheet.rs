@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The file with the cheatsheet: its first code block under the heading
 /// "Cheatsheet" (of any level) is the generated part.
-const CHEATSHEET_FILE: &str = "NEKOMATA_MANUAL.md";
+const CHEATSHEET_FILE: &str = "manual/cheatsheet.md";
 
 /// The longest note, in characters: it stands on the line of its function.
 const NOTE_LIMIT: usize = 100;

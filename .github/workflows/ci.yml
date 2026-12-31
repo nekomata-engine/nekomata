@@ -20,7 +20,8 @@ jobs:
     # `nekomata share` fills in by name. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
-    # as code. So do the completion snippets and the plug-ins' copies
+    # as code. The manual's chapters (`manual/`) are compiled in too, and
+    # count as code like any folder the filter doesn't name. So do the completion snippets and the plug-ins' copies
     # (`editors/snippets/`, `editors/*/snippets/`): the engine's tests run
     # them, on both Lua VMs. Nothing compiles examples in, but a changed example still
     # gets the `examples` parse job below. Manual runs, new branches and

@@ -11,8 +11,8 @@ with `Mode:` (mentions inside comments don't count):
 
 - `Mode: code`: you write and edit the game's code.
 - `Mode: coach`: you coach. Lay out the approach in steps, name the engine
-  functions with their signatures from `meta/nekomata.lua`, give the manual
-  headings to read, and end on the developer's next step. Snippets stay at a
+  functions with their signatures from `meta/nekomata.lua`, give the manual's
+  chapters to read, and end on the developer's next step. Snippets stay at a
   few lines showing one call or pattern. Read files freely; leave the project's
   files for the developer to change. Reviewing their code, point at bugs and
   rule breaks by line.
@@ -31,16 +31,16 @@ for that task only. "From now on…" rewrites the `Mode:` line; confirm the chan
   (`gfx`, `input`, `synth`, `song`, `music`, `effect`, `net`, `neko`,
   `util`, `anim`). Search it by name. A `.wav` under `sfx/` plays through an
   instrument with a sample part (`synth.sfx({ sample = "jump", freq = 261.63 })`).
-- **Behaviour**: `NEKOMATA_MANUAL.md`, read one section at a time, never whole:
-  it runs to thousands of lines. List its headings with
-  `grep -n '^#' NEKOMATA_MANUAL.md` and read only the line range of the section
-  you need. The engine API is under `## Lua API`, one `###` section per table.
+- **Behaviour**: the manual, a folder of chapters. Open its contents page,
+  `NEKOMATA_MANUAL.md`: one line says what each chapter is about. Then read the
+  one chapter you need, whole. `manual/cheatsheet.md` lists every function,
+  constant and option of the API: search it by name.
 
 ## Callbacks and live reload
 
 The engine calls globals the game defines: `_config()` once before the window
 opens (returns the config table), `_init()` at start and on reset (F5),
-`_update(dt)` then `_draw(dt)` every frame. See the manual's `### Callbacks`.
+`_update(dt)` then `_draw(dt)` every frame. See `manual/game-loop.md`.
 
 `nekomata dev` re-runs every file on save and keeps the game running, so:
 
@@ -53,7 +53,7 @@ opens (returns the config table), `_init()` at start and on reset (F5),
 - `State` holds keys (a scene name), and code looks the function up by key: a
   function stored in `State` keeps its old code across reloads.
 
-The full rules: the manual's `### Writing Reload-Friendly Scripts`.
+The full rules: `manual/live-reload.md`.
 
 ## Lua style
 
@@ -68,27 +68,31 @@ as a missing `local`.
 
 - The game draws at a fixed logical resolution, 320×180 unless `_config` sets
   `game_width` / `game_height`, and the window scales it. Lay out with
-  `neko.GAME_W` / `neko.GAME_H`. See `#### Window sizing and scaling`.
+  `neko.GAME_W` / `neko.GAME_H`. See `manual/game-loop.md`,
+  `## Window sizing and scaling`.
 - Sprites are `neko.SPRITE_SIZE` cells of `sprites.png` (16 px unless `_config`
   sets `sprite_size`), drawn by index with `gfx.spr`.
 - Colours are palette entries, the `gfx.COLOR_*` constants: the Pico-8 palette,
-  or a `palette.png` at the project root. See ``#### Custom palettes (`palette.png`)``.
+  or a `palette.png` at the project root. See
+  `manual/palettes.md`, ``## Custom palettes (`palette.png`)``.
 - Hitstop, screen shake, flash and slow-mo are `effect.*` calls. See
-  `### Effects: hitstop, screen shake, flash, slow-mo`.
-- Pico-8 habits translate through `### Coming from Pico-8?`.
+  `manual/effects.md`.
+- Pico-8 habits translate through `manual/from-pico-8.md`.
 - Feel, pacing and art direction are this game's choices, recorded in `AGENTS.md`.
 
 ## Project files
 
-Layout and asset folders: the manual's `## Project Layout`. Commands
+Layout and asset folders: `manual/project-layout.md`. Commands
 (`nekomata --help` has them all): `dev` runs with live reload, `run` without,
 `check` runs the game without a window and fails on its first error,
 `refresh` updates the engine's files after an engine update, `migrate` brings
 older project files up to date, `export` packages the game.
 
 Files the tools window writes (`instruments/`, `songs/`, `animations/`,
-`sends.lua`) are plain Lua, editable by hand: read their section under
-`## Tools` first, and edit them while the tools window is closed, since it
+`sends.lua`) are plain Lua, editable by hand: read their editor's
+chapter first (`manual/instrument-editor.md`, `manual/song-editor.md`,
+`manual/art-editors.md`; `sends.lua` is in `manual/reverb-delay-pan.md`,
+`## Sends settings`), and edit them while the tools window is closed, since it
 saves its own copy. `nekomata bounce` renders an instrument to `sfx/<name>.wav`
 to check it, and `nekomata bounce --song <name>` a song to `bounces/<name>/`.
 
@@ -114,13 +118,14 @@ to check it, and `nekomata bounce --song <name>` a song to `bounces/<name>/`.
   `lua-language-server --check=. --checklevel=Information` lints the project
   against `meta/nekomata.lua` (`lowercase-global` reports at Information).
 - On GitHub, Nekomata has a workflow that runs these checks on each pull
-  request: the manual's `### Checking a game on GitHub`. Add it with
+  request: `manual/github.md`, `## Checking a game on GitHub`. Add it with
   `nekomata init --github` rather than writing one; it changes no file that is
   already there.
 
 ## Publishing
 
-`nekomata export` makes the builds players download: the manual's `## Export`.
+`nekomata export` makes the builds players download: `manual/export.md`,
+and `manual/android.md` for Android.
 
 Nekomata's website has a page of games people play in the browser. It plays one
 commit of the game's public repository, on one engine version, until a new one is
@@ -137,7 +142,8 @@ release's notes need a line `Nekomata version: 4.3.0` before it's published.
 
 1. Tag the release in the game's repository and push the tag. Nekomata has a
    workflow that does it when a new version number is merged, which
-   `nekomata init --github` adds: the manual's `### Releasing a game on GitHub`.
+   `nekomata init --github` adds: `manual/github.md`,
+   `## Releasing a game on GitHub`.
 2. The developer opens an issue with
    [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
    `nekomata share` prints a link to it with the name, repository, folder, tag and

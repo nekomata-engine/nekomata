@@ -289,7 +289,7 @@ export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   });
 }
 
-export function cheatsheetPage({ cheatsheet, groups, version }) {
+export function cheatsheetPage({ cheatsheet, cheatsheetIntro, groups, version }) {
   return page({
     title: "Cheatsheet",
     description: "All the functions and constants of the Nekomata Lua API.",
@@ -300,6 +300,7 @@ export function cheatsheetPage({ cheatsheet, groups, version }) {
   ${sidebar(groups, "cheatsheet")}
   <article class="sheet">
     <h1 id="cheatsheet">Cheatsheet</h1>
+    ${cheatsheetIntro && html`<div class="prose">${cheatsheetIntro}</div>`}
     <label class="search">Find a function <input type="search" id="sheet-search" placeholder="shake, spr, camera…" autocomplete="off"></label>
     <p id="sheet-none" hidden>No results.</p>
     ${cheatsheet.map((g) => html`<section><h2>${g.title}</h2><dl>

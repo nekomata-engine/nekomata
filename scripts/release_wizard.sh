@@ -320,8 +320,10 @@ bump_on_release() {
     [[ "$(git log -1 --format=%s)" == "chore: start "*-dev ]]
 }
 
+# LATEST_RELEASE_FILE: the chapter of the manual with the "Latest release" line.
+LATEST_RELEASE_FILE=manual/getting-started.md
 # RELEASE_FILES: what stage 9 edits before the release commit.
-RELEASE_FILES=(Cargo.toml Cargo.lock NEKOMATA_MANUAL.md CHANGELOG.md)
+RELEASE_FILES=(Cargo.toml Cargo.lock "$LATEST_RELEASE_FILE" CHANGELOG.md)
 
 # leftover_release_edits: the working tree holds only stage 9's uncommitted
 # edits for this version, from a run that stopped before the release commit.
@@ -665,7 +667,7 @@ else
   say "Steps 9, 11 and 12: bump Cargo.toml, the manual's \"Latest release\" line"
   say "and generate the $TAG section of CHANGELOG.md."
   [[ "$(cargo_version)" == "$VERSION" ]] || set_cargo_version "$VERSION"
-  run perl -pi -e "s/^Latest release: \\*\\*v[^*]*\\*\\*/Latest release: **$TAG**/" NEKOMATA_MANUAL.md
+  run perl -pi -e "s/^Latest release: \\*\\*v[^*]*\\*\\*/Latest release: **$TAG**/" "$LATEST_RELEASE_FILE"
   run just changelog --tag "$TAG"
   changelog_section > "$NOTES_FILE"
   if [[ ! -s "$NOTES_FILE" ]]; then
@@ -677,8 +679,8 @@ else
   say "The new changelog section:"
   sed 's/^/    /' "$NOTES_FILE"
   say ""
-  if ! grep -q "Latest release: \*\*$TAG\*\*" NEKOMATA_MANUAL.md; then
-    warn "NEKOMATA_MANUAL.md's \"Latest release\" line wasn't updated: edit it by hand before committing."
+  if ! grep -q "Latest release: \*\*$TAG\*\*" "$LATEST_RELEASE_FILE"; then
+    warn "$LATEST_RELEASE_FILE's \"Latest release\" line wasn't updated: edit it by hand before committing."
   fi
   note "Answer y to commit; anything else stops here, and a re-run comes back to this stage."
   confirm_or_stop "Commit these as 'chore(release): $TAG'?" "nothing was committed; the edits are still in the working tree"

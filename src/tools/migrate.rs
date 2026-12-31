@@ -1370,7 +1370,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     if !report.pattern_callers.is_empty() {
         eprintln!(
             "Play the songs instead: `song.play(song.compile(require(\"songs.<name>\")))`, \
-             and `song.position(s, track)` for `pattern.step` (see NEKOMATA_MANUAL.md, \
+             and `song.position(s, track)` for `pattern.step` (see manual/migrating.md, \
              \"Migrating from patterns\"). The pattern files stay until your game plays \
              songs; delete patterns/ then."
         );
@@ -1390,7 +1390,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     if !report.hop_songs.is_empty() {
         eprintln!(
             "A HOP no longer jumps within its phrase: HOPxx plays the next phrase from its \
-             step xx, and HOPFF silences the track until its row ends (see NEKOMATA_MANUAL.md, \
+             step xx, and HOPFF silences the track until its row ends (see manual/migrating.md, \
              \"Migrating from the in-phrase HOP\")."
         );
     }
@@ -1410,7 +1410,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         eprintln!(
             "Play each sound effect as its instrument: `synth.sfx(require(\"instruments.<name>\"))` \
              returns an id for `synth.stop(id)` and `synth.is_playing(id)` (see \
-             NEKOMATA_MANUAL.md, \"Migrating from file sound effects\")."
+             manual/migrating.md, \"Migrating from file sound effects\")."
         );
     }
     for (path, rows) in &report.uneven_rows {
@@ -1429,7 +1429,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         eprintln!(
             "Rows line up in time now: a row lasts as long as its longest chain, and a \
              shorter chain repeats and is cut off at the row's end, where each track used \
-             to wrap on its own length (see NEKOMATA_MANUAL.md, \"Migrating from `loop`\")."
+             to wrap on its own length (see manual/migrating.md, \"Migrating from `loop`\")."
         );
     }
     for path in &report.stopping_songs {
@@ -1443,7 +1443,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         eprintln!(
             "A song file with no `loop` used to loop, and stops after its last row now. \
              Migrate leaves these as they are: give the row to loop back from \
-             `loop_back = true` where one should loop (see NEKOMATA_MANUAL.md, \
+             `loop_back = true` where one should loop (see manual/migrating.md, \
              \"Migrating from `loop`\")."
         );
     }
@@ -1472,7 +1472,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
          song.compile tables) aren't migrated: give each part a `model`, glide with a \
          `PSL` step command instead of `slide`, write each pattern as a song, and give a \
          song's last row `loop_back = true` instead of its `loop = true` (see \
-         NEKOMATA_MANUAL.md, \"Migrating from patches\", \"Migrating from the step \
+         manual/migrating.md, \"Migrating from patches\", \"Migrating from the step \
          slide\", \"Migrating from patterns\" and \"Migrating from `loop`\")."
     );
     let problems = report.skipped.len()

@@ -15,7 +15,7 @@ Lua. In a Nekomata project it gives you:
 - [completion snippets](#completion-snippets).
 
 It starts the engine's language server, `nekomata lsp`, for the first four.
-[Nekomata in your code editor](https://github.com/nekomata-engine/nekomata/blob/main/NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+[Code editors](https://github.com/nekomata-engine/nekomata/blob/main/manual/code-editors.md)
 in the manual describes each one.
 
 ## Install
@@ -123,7 +123,7 @@ vim.g.nekomata = {
 
 Type `neko` in a Lua file to insert a callback, a timer, a state machine, a song
 and more.
-[Completion snippets](https://github.com/nekomata-engine/nekomata/blob/main/NEKOMATA_MANUAL.md#completion-snippets)
+[Completion snippets](https://github.com/nekomata-engine/nekomata/blob/main/manual/code-editors.md#completion-snippets)
 in the manual lists them.
 
 Neovim doesn't load snippet files by itself. Your snippet plug-in does, with one

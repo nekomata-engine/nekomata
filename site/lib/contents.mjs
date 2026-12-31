@@ -44,8 +44,9 @@ function readGroups(tokens, problems) {
  * of each chapter's name to its text. The rest is the site's own: `extras`
  * maps a chapter to its `games` and `visual` (chapters.mjs), and `addresses`
  * and `moves` are the old addresses (addresses.mjs). Returns what
- * `parseManual` does, with `moved` (moved.mjs) and `unknown`, the names in
- * `extras` that no chapter has.
+ * `parseManual` does, with `moved` (moved.mjs), `unknown`, the names in
+ * `extras` that no chapter has, and `cheatsheetIntro`, what the cheatsheet's
+ * chapter says above its list.
  */
 export function parseChapters(contents, files, { extras = {}, addresses = {}, moves = {} } = {}) {
   const marked = new Marked();
@@ -99,13 +100,17 @@ export function parseChapters(contents, files, { extras = {}, addresses = {}, mo
   }
 
   const sheet = listed.get("cheatsheet");
+  from = "manual/cheatsheet.md";
   const code = sheet?.tokens.find((t) => t.type === "code");
+  // What stands above the list says how to read it.
+  const intro = sheet?.tokens.slice(0, sheet.tokens.indexOf(code)).filter((t) => t.type !== "html") ?? [];
   if (sheet && !code) problems.push("manual/cheatsheet.md needs its list in a code block");
   if (problems.length) throw new Error(`the manual has mistakes:\n  ${[...new Set(problems)].join("\n  ")}`);
   return {
     groups,
     chapters,
     cheatsheet: code ? parseCheatsheet(code.text) : [],
+    cheatsheetIntro: raw(marked.parser(intro).trim()),
     moved: findMoved(chapters, addresses, moves),
     unknown: Object.keys(extras).filter((slug) => !listed.has(slug)),
   };

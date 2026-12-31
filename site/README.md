@@ -81,8 +81,8 @@ A chapter is a file directly in `manual/`. Its name is its address:
 its sections are `##` headings, which the page lists at its top. Only the line
 that says which version wrote the file goes before the `#` heading: the site
 leaves out anything there. The site shows the title from the contents page.
-`manual/cheatsheet.md` has its list in one code block, which becomes the
-cheatsheet's page.
+`manual/cheatsheet.md` has its list in one code block. The cheatsheet's page shows
+that list, under the text that is above it in the file.
 
 Links between chapters are relative: `samples.md#slices` from another chapter,
 `../NEKOMATA_MANUAL.md` for the contents page.

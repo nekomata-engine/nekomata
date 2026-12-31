@@ -2417,7 +2417,7 @@ function neko.measure_text(text, scale, spacing) end
 ---Saves a Lua table as JSON. Saves are per-game, namespaced by `game_id`
 ---from `_config()`. One file per game; nest your own structure inside
 ---(settings, run state, unlocks).
----@param t table   table to serialize. functions, userdata, NaN, and cycles error
+---@param t table   table to serialize. Functions and userdata error; NaN and infinite numbers don't come back as numbers; a table that contains itself crashes the game
 function neko.save(t) end
 
 ---Reads the saved table back, or `nil` on the first run (no save file).
@@ -2447,7 +2447,9 @@ function neko.read_text(path) end
 
 ---Turns a Lua table into a JSON string, with the same shape rules as
 ---`neko.save`. It is pretty-printed. Keys must be all strings or a dense
----`1..n` integer array; functions, userdata, NaN, and cycles raise an error.
+---`1..n` integer array; functions and userdata raise an error. NaN and
+---infinite numbers become `null`, and a table that contains itself crashes the
+---game.
 ---Useful for devtools overlays, structured logs, and any place you want JSON
 ---without going through the save file. Pair with `neko.read_json` for a
 ---read/encode story; `neko.dump` is the cycle-tolerant pretty-printer for

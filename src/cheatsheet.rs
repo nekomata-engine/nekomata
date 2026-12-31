@@ -94,6 +94,51 @@ fn cheatsheet(meta: &str) -> Result<String, String> {
     }
 }
 
+/// A function that a meta file declares.
+pub(crate) struct Function {
+    /// As declared: `gfx.clear`, or `Timer:update` for a method.
+    pub(crate) name: String,
+    /// The function that returns a method's object, such as `util.timer`.
+    pub(crate) made_by: Option<String>,
+}
+
+/// Every function of a meta file, in its order.
+pub(crate) fn functions(meta: &str) -> Vec<Function> {
+    let mut problems = Vec::new();
+    let groups = parse(meta, &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let items = || groups.iter().flat_map(|g| &g.items);
+    let made_by = |name: &str| {
+        let (object, _) = name.split_once(':')?;
+        let class = items().find_map(|item| match item {
+            Item::Class(c) if matches!(&c.owner, Owner::Object(local) if local == object) => {
+                Some(&c.name)
+            }
+            _ => None,
+        })?;
+        items().find_map(|item| match item {
+            Item::Function { name, returns, .. } => returns
+                .iter()
+                .any(|r| {
+                    classes_in(&r.ty, "")
+                        .iter()
+                        .any(|(found, _)| found == class)
+                })
+                .then(|| name.clone()),
+            _ => None,
+        })
+    };
+    items()
+        .filter_map(|item| match item {
+            Item::Function { name, .. } => Some(Function {
+                name: name.clone(),
+                made_by: made_by(name),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 fn parse(meta: &str, problems: &mut Vec<String>) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut tables: BTreeMap<String, String> = BTreeMap::new();

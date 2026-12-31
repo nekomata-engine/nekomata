@@ -226,10 +226,16 @@ that works on your desktop then also works on every platform except Linux x64
 and Windows x64:
 
 - `bit` is LuaJIT's [BitOp](https://bitop.luajit.org/api.html) library on both
-  VMs: `bit.tobit`, `tohex`, `bnot`, `band`, `bor`, `bxor`, `lshift`,
-  `rshift`, `arshift`, `rol`, `ror` and `bswap`. Every operation works on 32-bit
-  integers and returns a signed 32-bit result, so
+  VMs. Every operation works on 32-bit integers and returns a signed 32-bit result, so
   `bit.lshift(1, 31) == -2147483648` on both. `require("bit")` returns it too.
+  - `bit.band(x, ...)`, `bit.bor(x, ...)`, `bit.bxor(x, ...)`: and, or, and exclusive or
+    of all arguments. `bit.bnot(x)`: not.
+  - `bit.lshift(x, n)`, `bit.rshift(x, n)`: shift by `n` bits. `bit.arshift(x, n)`: shift
+    right and keep the sign.
+  - `bit.rol(x, n)`, `bit.ror(x, n)`: rotate left or right by `n` bits.
+  - `bit.tobit(x)`: `x` as a signed 32-bit integer. `bit.bswap(x)`: `x` with its bytes in
+    the opposite order. `bit.tohex(x, n?)`: `x` as text in base 16, with `n` digits
+    (default 8).
 - `table.unpack` is available. Use it instead of `unpack`.
 - `unpack`, `setfenv`, `jit` and `ffi` are gone, and `require("ffi")` fails.
   They exist on only one of the two VMs. There's no FFI. LuaJIT's extension

@@ -238,6 +238,49 @@ fn missing(manual: &BTreeMap<&str, Page>, text: &str) -> Vec<String> {
     missing
 }
 
+/// Whether `text` has `name` as a whole: `util.vec_dist` isn't in
+/// `util.vec_dist_sq`.
+fn names(text: &str, name: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        // A method stands after its object, whatever a chapter calls that.
+        let starts = before.is_some_and(is_name) == name.starts_with(':') && before != Some('.');
+        starts && !text[at + name.len()..].starts_with(is_name)
+    })
+}
+
+/// The functions of a meta file that no chapter but the cheatsheet has. An
+/// example alone doesn't count. A method, `Timer:update`, is there as
+/// `t:update` in the section that has `util.timer`, which makes its object.
+fn undocumented(meta: &str, chapters: &[(&str, &str)]) -> Vec<String> {
+    let sections: Vec<String> = chapters
+        .iter()
+        .filter(|(rel, _)| *rel != "manual/cheatsheet.md")
+        .flat_map(|(_, text)| {
+            let text = prose(text).collect::<Vec<_>>().join("\n");
+            let sections: Vec<String> = text.split("\n## ").map(str::to_string).collect();
+            sections
+        })
+        .collect();
+    crate::cheatsheet::functions(meta)
+        .into_iter()
+        .filter(|f| {
+            let has = |section: &String| match (f.name.split_once(':'), &f.made_by) {
+                (Some((_, method)), Some(made_by)) => {
+                    names(section, made_by) && names(section, &format!(":{method}"))
+                }
+                _ => names(section, &f.name),
+            };
+            !sections.iter().any(has)
+        })
+        .map(|f| match f.made_by {
+            Some(made_by) => format!("{} (in a section with {made_by})", f.name),
+            None => f.name,
+        })
+        .collect()
+}
+
 /// The files at `path`: itself, or those in the folder with `extension`.
 fn files_at(path: &Path, extension: &str) -> Vec<PathBuf> {
     if path.is_file() {
@@ -324,6 +367,40 @@ fn every_chapter_and_heading_an_engine_message_or_a_document_names_exists() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn every_function_of_the_api_is_in_a_chapter_other_than_the_cheatsheet() {
+    let meta = Path::new(env!("CARGO_MANIFEST_DIR")).join("meta/nekomata.lua");
+    let meta = std::fs::read_to_string(meta).unwrap().replace('\r', "");
+    let missing = undocumented(&meta, MANUAL_CHAPTERS);
+    assert!(
+        missing.is_empty(),
+        "describe these in the text of a chapter in manual/: {missing:#?}"
+    );
+}
+
+#[test]
+fn a_function_counts_as_documented_only_where_a_reader_can_learn_it() {
+    let meta = "-- ## A\n\n---A.\nfunction a.b() end\n\n---A timer.\n---@class N.Timer\n\
+                local Timer = {}\n\n---Makes one.\n---@param s number\n---@return N.Timer\n\
+                function a.timer(s) end\n\n---Runs it.\nfunction Timer:update() end\n";
+    let missing = |rel, text| undocumented(meta, &[(rel, text)]);
+    let timer = "Timer:update (in a section with a.timer)";
+    let all = "`a.b()`, `a.timer(s)` and `t:update()`.";
+    assert_eq!(missing("manual/a.md", all), Vec::<String>::new());
+    assert_eq!(
+        missing("manual/cheatsheet.md", all),
+        ["a.b", "a.timer", timer]
+    );
+    assert_eq!(
+        missing("manual/a.md", "```lua\na.b()\n```\na.b_c, x.a.b, a.timer"),
+        ["a.b", timer]
+    );
+    assert_eq!(
+        missing("manual/a.md", "a.b, a.timer\n\n## Other\n\nt:update()"),
+        [timer]
+    );
 }
 
 #[test]

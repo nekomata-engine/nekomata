@@ -1,6 +1,111 @@
 ---@meta
 -- Nekomata API stubs for lua-language-server.
 -- Declarations only; this file is never executed by the runtime.
+--
+-- In the order you need things while building a game. A line that starts
+-- with `-- ## ` is the title of the group below it, up to the next title.
+-- Keep a blank line on both sides of it, or code editors show it in the
+-- hover text of the declaration below.
+
+-- ## Callbacks
+
+---Called once when the game starts. Use for loading assets and initializing state.
+function _init() end
+
+---Called every frame to update game state. Runs before _draw.
+---@param dt number  delta-time: seconds since last frame
+function _update(dt) end
+
+---Called every frame to render. Runs after _update.
+---@param dt number  delta-time: seconds since last frame
+function _draw(dt) end
+
+-- ## Config
+
+---Optional. Returns engine config read once before the window opens.
+---Omit if the defaults are fine.
+---@return Nekomata.Config?
+function _config() end
+
+---Config table returned by `_config()`. All fields optional except
+---`game_id`, which is only required if you call `neko.save` /
+---`neko.load`. Missing fields fall back to engine defaults.
+---@class Nekomata.Config
+---@field name? string  display name. Window title, macOS .app bundle directory, and (slugged) archive/binary names on `nekomata export` (default: project directory name)
+---@field pixel_perfect? boolean false (default) = any scale that fits the window while preserving aspect ratio; true = integer scale only with letterbox bars
+---@field game_id? string  reverse-DNS identifier (e.g. "com.you.mygame"), required for save/load
+---@field icon? integer  1-based tile index into sprites.png to use as the window icon (same indexing as gfx.spr); omit for the default Nekomata cat icon
+---@field game_width? number  game render width in pixels (default 320). Tested range 160..640
+---@field game_height? number  game render height in pixels (default 180). Tested range 90..360
+---@field sprite_size? integer  side length, in pixels, of one cell in sprites.png (default 16). Drives gfx.spr indexing, the sheet editor's grid, and the window-icon slicer. sprites.png must be a multiple of this value on both axes. Keep sprites.png within 8192px on each axis: GPUs cap texture size (often 8192 on web and older hardware), and sprites past the limit render as black squares. Lay many frames out as a grid of rows, not one very wide row; the engine warns at load when a sheet is too large.
+---@field pause_menu? boolean  true (default) = engine handles Esc/P/Enter/Start, and Back on Android, to open the built-in pause overlay; false = those keys flow through to user code so games can roll their own menu. With it off you also give up keyboard remap UI, the Input Tester, and gamepad-driven menu nav. `neko.menu_item` registrations no longer render. Suitable for keyboard-driven prototypes.
+---@field initial_fullscreen? boolean  false (default) = launch windowed; true = launch fullscreen on a player's first run. Only the default: once the player toggles fullscreen, their saved choice wins.
+---@field pause_on_focus_lost? boolean  true (default) = `_update` stops while the window is unfocused, resuming on refocus; `_draw` keeps running and audio keeps playing. false = keep updating in the background (e.g. idle games). Either way the gamepad is ignored while unfocused.
+---@field network? boolean  false (default); true = network access: the game may open connections with `net.connect`
+---@field max_fps? integer  the frame cap: the most frames per second the game runs, a positive whole number (default 60). No uncapped value. `dt` stays the real frame time, so game speed doesn't depend on it. Applied on every platform. On web, frames run on a subset of the display's refreshes, so where the refresh rate isn't a multiple of the cap (144 Hz at 60) frames show for an uneven number of refreshes, a slight judder; a display slower than the cap runs at its own rate
+---@field default_keys? Nekomata.DefaultKeys  the keys players start with, e.g. `{ BTN1 = "K", BTN2 = "L" }`: an action's name to a key's. An action left out keeps the engine's key, unless another action takes it here. The player's own remaps win, and resetting them returns to these. A mistake is reported and skipped (default: the engine's keys)
+---@field default_pad? Nekomata.DefaultPad  the gamepad buttons players start with, e.g. `{ L2 = "R2", R2 = "L2" }`, as `default_keys` for keys. Buttons are named by their place on the pad, so an action listed here fires from the same place on every pad, with no Nintendo swap (default: the engine's buttons)
+---@field action_names? Nekomata.ActionNames  what the game calls its actions, e.g. `{ L1 = "Left arm", BTN1 = "Start" }`: Configure Keys, Configure Gamepad and the Input Tester show these names, and only the actions listed here. BTN1 and BTN2 always show, because the pause menu uses them. Everywhere else an action keeps its own name. A mistake is reported and skipped (default: all 13 actions, under their own names)
+---@field touch_buttons? integer[]  input actions (`input.LEFT` … `input.SELECT`) to show as on-screen touch buttons: a d-pad bottom-left (or a stick, see `touch_stick`), the BTN1–4 face diamond bottom-right (BTN1 south, BTN2 east, BTN3 north, BTN4 west), L1/R1 in the top corners with L2/R2 just inside them, and SELECT left of the pause button, pressing actions like a gamepad. They show from the first frame on Android and in a browser whose main pointer is a finger, and in other browsers from the first touch. A finger that lands on a button is absent from `input.touch` and the mouse. An image named `touch_<ACTION>` (e.g. `touch_BTN1`) replaces that button's default look, stretched to fit. With the pause menu on, a pause button sits top-centre and opens it like Esc (skin: `touch_PAUSE`); the overlay d-pad and BTN1/BTN2 navigate the menu, and without a d-pad the player taps its rows. Missing or empty = no overlay
+---@field touch_stick? boolean|"left"|"right"|"both"  analog sticks on the touch overlay (default false). "left" = one for moving: it feeds `input.stick(1)`, holds LEFT, RIGHT, UP and DOWN as a gamepad's left stick does, and takes the d-pad's place, so directions in `touch_buttons` get no button. "right", or true = one for aiming: it feeds `input.stick(2)`. "both" = both. A finger landing in a stick's half of the screen, off every button, becomes its centre, and its drag reads through the pad's radial deadzone, full tilt about an eighth of the short side away. While held, it wins over any other source. One finger per stick; it's absent from `input.touch` and the mouse and presses no button. The sticks rest, and don't start, while the pause menu is open. Skins: `touch_STICK` (base) and `touch_KNOB`; the left one also shows faintly at rest. With a stick, the overlay and its pause button appear even without `touch_buttons`
+---@field android_version_code? integer  Android only: the APK's version code, a whole number from 1 to 2100000000 that must go up with every release so Android installs it as an update (default 1)
+---@field android_version_name? string  Android only: the version players see, e.g. "1.2.0" (default "1.0")
+---@field lua_vm? "lua55"|"luajit"  the Lua VM the game runs on. "lua55" (default) = Lua 5.5 everywhere; "luajit" = LuaJIT on Linux x64 and Windows x64 (`nekomata run`/`dev` hand the game to the `nekomata-jit` next to them), Lua 5.5 everywhere else, so the game must run on both
+---@field export_exclude? string[]  files and folders `nekomata export` leaves out of the game, e.g. `{ "tests", "tests.lua" }`: paths from the project's folder with `/` separators, a folder with everything under it. No wildcards. Development still sees them (default: nothing left out)
+---@field orientation? "landscape"|"portrait"|"sensor"  Android only: which way the screen faces. "landscape" (default) = either landscape direction, "portrait" = upright portrait, "sensor" = whichever way the phone is held. The app always runs full-screen, with the status and navigation bars hidden
+
+---@class Nekomata.DefaultKeys
+---@field LEFT? Nekomata.Key
+---@field RIGHT? Nekomata.Key
+---@field UP? Nekomata.Key
+---@field DOWN? Nekomata.Key
+---@field BTN1? Nekomata.Key
+---@field BTN2? Nekomata.Key
+---@field BTN3? Nekomata.Key
+---@field BTN4? Nekomata.Key
+---@field L1? Nekomata.Key
+---@field L2? Nekomata.Key
+---@field R1? Nekomata.Key
+---@field R2? Nekomata.Key
+---@field SELECT? Nekomata.Key
+
+---@class Nekomata.DefaultPad
+---@field LEFT? Nekomata.PadButton
+---@field RIGHT? Nekomata.PadButton
+---@field UP? Nekomata.PadButton
+---@field DOWN? Nekomata.PadButton
+---@field BTN1? Nekomata.PadButton
+---@field BTN2? Nekomata.PadButton
+---@field BTN3? Nekomata.PadButton
+---@field BTN4? Nekomata.PadButton
+---@field L1? Nekomata.PadButton
+---@field L2? Nekomata.PadButton
+---@field R1? Nekomata.PadButton
+---@field R2? Nekomata.PadButton
+---@field SELECT? Nekomata.PadButton
+
+---@class Nekomata.ActionNames
+---@field LEFT? string
+---@field RIGHT? string
+---@field UP? string
+---@field DOWN? string
+---@field BTN1? string
+---@field BTN2? string
+---@field BTN3? string
+---@field BTN4? string
+---@field L1? string
+---@field L2? string
+---@field R1? string
+---@field R2? string
+---@field SELECT? string
+
+---A key `_config().default_keys` can name: every key a player can bind.
+---@alias Nekomata.Key "A"|"B"|"C"|"D"|"E"|"F"|"G"|"H"|"I"|"J"|"K"|"L"|"M"|"N"|"O"|"P"|"Q"|"R"|"S"|"T"|"U"|"V"|"W"|"X"|"Y"|"Z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"Left"|"Right"|"Up"|"Down"|"Space"|"Tab"|"Period"|"Comma"|"Slash"|"Apostrophe"|"Semicolon"|"Minus"|"Equal"|"LeftBracket"|"RightBracket"|"Backslash"|"Backtick"|"Insert"|"Home"|"End"|"PageUp"|"PageDown"
+
+---A gamepad button `_config().default_pad` can name, by its place on the pad: every button a player can bind.
+---@alias Nekomata.PadButton "DpadLeft"|"DpadRight"|"DpadUp"|"DpadDown"|"FaceDown"|"FaceRight"|"FaceUp"|"FaceLeft"|"L1"|"L2"|"R1"|"R2"|"Select"
+
+-- ## Graphics: colors
 
 ---Palette slot indices `1..16`, matching `gfx.spr` and Lua array
 ---convention. The RGB at each slot is the default Pico-8 palette
@@ -27,10 +132,14 @@
 ---@field COLOR_PEACH        integer  16
 gfx = {}
 
+-- ## Graphics: screen
+
 ---Clears the screen to the given color. Fills the whole screen whatever
 ---the Camera (`gfx.camera`).
 ---@param color integer  a gfx.COLOR_* constant
 function gfx.clear(color) end
+
+-- ## Graphics: camera
 
 ---Sets the Camera: the world position drawn at the screen's top-left.
 ---Every drawing call after it in this `_draw` is shifted by it, so a
@@ -63,6 +172,114 @@ function gfx.clear(color) end
 ---@return integer prev_y  the previous whole-pixel Camera y
 function gfx.camera(x, y) end
 
+-- ## Graphics: shapes
+
+---Sets a single pixel.
+---@param x     number  x in game-space pixels
+---@param y     number  y in game-space pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.px(x, y, color, alpha) end
+
+---Draws a line from (x1, y1) to (x2, y2).
+---@param x1    number  start x in game-space pixels
+---@param y1    number  start y in game-space pixels
+---@param x2    number  end x in game-space pixels
+---@param y2    number  end y in game-space pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.line(x1, y1, x2, y2, color, alpha) end
+
+---Extended `line`: line with a thickness param.
+---@param x1        number   start x in game-space pixels
+---@param y1        number   start y in game-space pixels
+---@param x2        number   end x in game-space pixels
+---@param y2        number   end y in game-space pixels
+---@param thickness number   stroke thickness in pixels
+---@param color     integer  a gfx.COLOR_* constant
+---@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
+function gfx.line_ex(x1, y1, x2, y2, thickness, color, alpha) end
+
+---Draws a rectangle outline.
+---@param x     number  left edge in game-space pixels
+---@param y     number  top edge in game-space pixels
+---@param w     number  width in pixels
+---@param h     number  height in pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.rect(x, y, w, h, color, alpha) end
+
+---Draws a filled rectangle.
+---@param x     number  left edge in game-space pixels
+---@param y     number  top edge in game-space pixels
+---@param w     number  width in pixels
+---@param h     number  height in pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.rect_fill(x, y, w, h, color, alpha) end
+
+---Extended `rect`: rectangle outline with a thickness param.
+---@param x         number   left edge in game-space pixels
+---@param y         number   top edge in game-space pixels
+---@param w         number   width in pixels
+---@param h         number   height in pixels
+---@param thickness number   stroke thickness in pixels
+---@param color     integer  a gfx.COLOR_* constant
+---@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
+function gfx.rect_ex(x, y, w, h, thickness, color, alpha) end
+
+---Draws a circle outline centered at (x, y).
+---@param x     number  center x in game-space pixels
+---@param y     number  center y in game-space pixels
+---@param r     number  radius in pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.circ(x, y, r, color, alpha) end
+
+---Draws a filled circle centered at (x, y).
+---@param x     number  center x in game-space pixels
+---@param y     number  center y in game-space pixels
+---@param r     number  radius in pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
+function gfx.circ_fill(x, y, r, color, alpha) end
+
+---Extended `circ`: circle outline with a thickness param. Stroke is
+---centered on the nominal radius so concentric `circ_ex` calls at
+---radii `r`, `r-1`, `r-2`, ... draw flush rings with no gaps.
+---@param x         number   center x in game-space pixels
+---@param y         number   center y in game-space pixels
+---@param r         number   radius in pixels
+---@param thickness number   stroke thickness in pixels
+---@param color     integer  a gfx.COLOR_* constant
+---@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
+function gfx.circ_ex(x, y, r, thickness, color, alpha) end
+
+---Draws a triangle outline from three points.
+---@param x1    number   first vertex x in game-space pixels
+---@param y1    number   first vertex y in game-space pixels
+---@param x2    number   second vertex x in game-space pixels
+---@param y2    number   second vertex y in game-space pixels
+---@param x3    number   third vertex x in game-space pixels
+---@param y3    number   third vertex y in game-space pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number   opacity in `0..1`; omit or `1.0` for opaque
+function gfx.tri(x1, y1, x2, y2, x3, y3, color, alpha) end
+
+---Draws a filled triangle from three points. Vertex order doesn't
+---matter; winding is corrected internally.
+---@param x1    number   first vertex x in game-space pixels
+---@param y1    number   first vertex y in game-space pixels
+---@param x2    number   second vertex x in game-space pixels
+---@param y2    number   second vertex y in game-space pixels
+---@param x3    number   third vertex x in game-space pixels
+---@param y3    number   third vertex y in game-space pixels
+---@param color integer  a gfx.COLOR_* constant
+---@param alpha? number   opacity in `0..1`; omit or `1.0` for opaque
+function gfx.tri_fill(x1, y1, x2, y2, x3, y3, color, alpha) end
+
+-- ## Graphics: text
+
 ---Draws text at (x, y) in the given color. Uses the bundled monogram
 ---font at its 16px design size (a 5×7 pixel font with 16px line height).
 ---`text` can be any value: numbers, booleans and nil render as `tostring`
@@ -90,137 +307,7 @@ function gfx.text(text, x, y, color, alpha) end
 ---@param spacing  number   letter spacing in font pixels, added after each glyph and multiplied by `scale`; `0` for none, negative tightens. Integers stay crisp
 function gfx.text_ex(text, x, y, scale, rotation, color, alpha, spacing) end
 
-
----Draws a rectangle outline.
----@param x     number  left edge in game-space pixels
----@param y     number  top edge in game-space pixels
----@param w     number  width in pixels
----@param h     number  height in pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.rect(x, y, w, h, color, alpha) end
-
----Draws a filled rectangle.
----@param x     number  left edge in game-space pixels
----@param y     number  top edge in game-space pixels
----@param w     number  width in pixels
----@param h     number  height in pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.rect_fill(x, y, w, h, color, alpha) end
-
----Draws a circle outline centered at (x, y).
----@param x     number  center x in game-space pixels
----@param y     number  center y in game-space pixels
----@param r     number  radius in pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.circ(x, y, r, color, alpha) end
-
----Draws a filled circle centered at (x, y).
----@param x     number  center x in game-space pixels
----@param y     number  center y in game-space pixels
----@param r     number  radius in pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.circ_fill(x, y, r, color, alpha) end
-
----Draws a line from (x1, y1) to (x2, y2).
----@param x1    number  start x in game-space pixels
----@param y1    number  start y in game-space pixels
----@param x2    number  end x in game-space pixels
----@param y2    number  end y in game-space pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.line(x1, y1, x2, y2, color, alpha) end
-
----Extended `rect`: rectangle outline with a thickness param.
----@param x         number   left edge in game-space pixels
----@param y         number   top edge in game-space pixels
----@param w         number   width in pixels
----@param h         number   height in pixels
----@param thickness number   stroke thickness in pixels
----@param color     integer  a gfx.COLOR_* constant
----@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
-function gfx.rect_ex(x, y, w, h, thickness, color, alpha) end
-
----Extended `circ`: circle outline with a thickness param. Stroke is
----centered on the nominal radius so concentric `circ_ex` calls at
----radii `r`, `r-1`, `r-2`, ... draw flush rings with no gaps.
----@param x         number   center x in game-space pixels
----@param y         number   center y in game-space pixels
----@param r         number   radius in pixels
----@param thickness number   stroke thickness in pixels
----@param color     integer  a gfx.COLOR_* constant
----@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
-function gfx.circ_ex(x, y, r, thickness, color, alpha) end
-
----Extended `line`: line with a thickness param.
----@param x1        number   start x in game-space pixels
----@param y1        number   start y in game-space pixels
----@param x2        number   end x in game-space pixels
----@param y2        number   end y in game-space pixels
----@param thickness number   stroke thickness in pixels
----@param color     integer  a gfx.COLOR_* constant
----@param alpha?    number   opacity in `0..1`; omit or `1.0` for opaque
-function gfx.line_ex(x1, y1, x2, y2, thickness, color, alpha) end
-
----Draws a triangle outline from three points.
----@param x1    number   first vertex x in game-space pixels
----@param y1    number   first vertex y in game-space pixels
----@param x2    number   second vertex x in game-space pixels
----@param y2    number   second vertex y in game-space pixels
----@param x3    number   third vertex x in game-space pixels
----@param y3    number   third vertex y in game-space pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number   opacity in `0..1`; omit or `1.0` for opaque
-function gfx.tri(x1, y1, x2, y2, x3, y3, color, alpha) end
-
----Draws a filled triangle from three points. Vertex order doesn't
----matter; winding is corrected internally.
----@param x1    number   first vertex x in game-space pixels
----@param y1    number   first vertex y in game-space pixels
----@param x2    number   second vertex x in game-space pixels
----@param y2    number   second vertex y in game-space pixels
----@param x3    number   third vertex x in game-space pixels
----@param y3    number   third vertex y in game-space pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number   opacity in `0..1`; omit or `1.0` for opaque
-function gfx.tri_fill(x1, y1, x2, y2, x3, y3, color, alpha) end
-
----Sets a single pixel.
----@param x     number  x in game-space pixels
----@param y     number  y in game-space pixels
----@param color integer  a gfx.COLOR_* constant
----@param alpha? number  opacity in `0..1`; omit or `1.0` for opaque
-function gfx.px(x, y, color, alpha) end
-
----Reads a pixel from the most recently rendered frame. Returns the
----RGB channels of the color at `(x, y)` plus the 1-based palette
----slot when the color is an exact match for an active palette entry
----(e.g. anything drawn with a `gfx.COLOR_*` constant). Returns four
----`nil`s for off-screen coordinates, on the very first frame
----before any drawing has happened, and for a game's first-ever call
----when it comes from `_draw` (capture starts on first use).
----
----Reads reflect the previous frame's finished image, so in-progress
----draws inside the current `_draw` aren't visible. Common uses:
----collision-by-color, fog-of-war reveals, water reflections, palette
----swap effects.
----
----`x, y` are unshifted screen pixels, like `input.mouse()`: the Camera
----(`gfx.camera`) doesn't move them.
----
----PERFORMANCE: expensive, especially on web. Once a game calls this,
----the engine copies every frame back from the GPU. If you only need
----to sample your own sprite art, use `gfx.get_spr_px`, which is cheap.
----@param x number  x in game-space pixels (0 = left edge)
----@param y number  y in game-space pixels (0 = top edge)
----@return integer? r              red channel, 0..255
----@return integer? g              green channel, 0..255
----@return integer? b              blue channel, 0..255
----@return integer? palette_index  1-based palette slot, or nil if off-palette
-function gfx.get_px(x, y) end
+-- ## Graphics: sprites
 
 ---Draws a 16×16 sprite from the loaded sheet at (x, y). The sheet is
 ---`sprites.png` next to the game's main .lua; indices run left-to-right,
@@ -230,15 +317,6 @@ function gfx.get_px(x, y) end
 ---@param y     number   destination top edge in game-space pixels
 ---@param alpha? number   opacity in `0..1`; omit or `1.0` for opaque
 function gfx.spr(index, x, y, alpha) end
-
----Sprite batch: draws the sprite at `index` once per point of
----`positions`, a flat `{x1, y1, x2, y2, ...}` table of top-left corners
----in game-space pixels, rounded as `gfx.spr` rounds them. One call
----instead of one `gfx.spr` per copy. An empty table draws nothing; an
----odd number of values, or a value that isn't a number, raises an error.
----@param index     integer   one-based sprite index (1 = top-left cell); out of range draws nothing
----@param positions number[]  flat list of x, y pairs
-function gfx.spr_batch(index, positions) end
 
 ---Extended `spr`: draws a sprite with required flip flags, rotation,
 ---tint, and alpha. Rotation pivots around the center of the sprite;
@@ -253,6 +331,15 @@ function gfx.spr_batch(index, positions) end
 ---@param alpha    number   opacity in `0..1`; `1.0` is opaque
 function gfx.spr_ex(index, x, y, flip_x, flip_y, rotation, tint, alpha) end
 
+---Sprite batch: draws the sprite at `index` once per point of
+---`positions`, a flat `{x1, y1, x2, y2, ...}` table of top-left corners
+---in game-space pixels, rounded as `gfx.spr` rounds them. One call
+---instead of one `gfx.spr` per copy. An empty table draws nothing; an
+---odd number of values, or a value that isn't a number, raises an error.
+---@param index     integer   one-based sprite index (1 = top-left cell); out of range draws nothing
+---@param positions number[]  flat list of x, y pairs
+function gfx.spr_batch(index, positions) end
+
 ---Extended sprite batch: `gfx.spr_batch` with `gfx.spr_ex`'s flip,
 ---rotation, tint and alpha, shared by every copy in the call. Each copy
 ---rotates around its own centre; each point is the top-left of its
@@ -265,69 +352,6 @@ function gfx.spr_ex(index, x, y, flip_x, flip_y, rotation, tint, alpha) end
 ---@param tint      integer   palette color to multiply over the sprite; `gfx.COLOR_TRUE_WHITE` for none
 ---@param alpha     number    opacity in `0..1`; `1.0` is opaque
 function gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alpha) end
-
----A rectangle of the sprite sheet or an image, in whole pixels.
----@class Nekomata.TriBatchRect
----@field x number  left edge
----@field y number  top edge
----@field w number  width, 1 or more
----@field h number  height, 1 or more
-
----@class Nekomata.TriBatchFog
----@field color integer  palette color that things fade into
----@field from  number   distance where the fog starts, 0 or more
----@field to    number   distance from which only the fog's color is left; more than `from`
-
----@class Nekomata.TriBatchOptions
----@field sheet? boolean  `true` takes the texture from `sprites.png`
----@field image? string   takes the texture from this image, `images/<name>.png`; a missing one draws nothing
----@field rect?  Nekomata.TriBatchRect  the part of the sheet or image that is the texture, such as one cell; `u, v` count from its corner. One that leaves the picture draws nothing
----@field alpha? number   opacity in `0..1`, opaque by default; below 1 the batch hides nothing, so draw it after the solid ones
----@field fog?   Nekomata.TriBatchFog  fades into a color with distance
-
----Triangle batch: draws many triangles in one call, flat or textured,
----with correct perspective, each hiding what is farther away. The game
----does the 3D maths and passes where each corner lands on screen.
----
----`triangles` is one flat table with 16 numbers per triangle:
----`x, y, distance, u, v` for each of its three corners, then a palette
----color. `x, y` are game-space pixels, not rounded; `distance` is how far
----the corner is from the viewer, above 0, and whatever is nearer than 1
----is cut away; `u, v` are pixels of the texture, which repeats past its
----edges, and are unused without one. The color fills a flat triangle and tints a textured one:
----`gfx.COLOR_TRUE_WHITE` for no tint. Corners go in any order, and both
----sides are drawn.
----
----Fully transparent pixels draw nothing and hide nothing. All the
----batches of a `_draw` hide each other; 2D drawing covers what was drawn
----before it. An empty table draws nothing; a wrong number of values, one
----that isn't a number, a distance that isn't above 0, or a wrong or
----incomplete option raises an error.
----@param triangles number[]             16 numbers per triangle; reuse one table across frames
----@param options?  Nekomata.TriBatchOptions  the texture (`sheet` or `image`, not both; flat triangles without one), and the `rect`, `alpha` and `fog` of the whole batch
-function gfx.tri_batch(triangles, options) end
-
----Reads a pixel from `sprites.png`. `index` selects a sprite cell
----(1-based, same shape as `gfx.spr`); `(x, y)` is the offset inside
----the cell, with `(0, 0)` as that cell's top-left. Returns RGB plus
----the 1-based palette slot for exact RGB matches; returns four
----`nil`s for an out-of-range index, out-of-cell coordinates, a
----project with no `sprites.png`, or a fully transparent pixel
----(`gfx.spr` draws alpha-keyed, so a transparent pixel reads as
----"nothing here" rather than as its backing RGB).
----
----Unlike `gfx.get_px`, sprite reads are deterministic and unaffected
----by draw order: handy for pixel-perfect sprite collision and for
----data-baked levels where you paint the layout into the sheet and
----read it back at startup to spawn entities.
----@param index integer  one-based sprite index (1 = top-left cell)
----@param x     number   0-based x inside the cell, in pixels
----@param y     number   0-based y inside the cell, in pixels
----@return integer? r              red channel, 0..255
----@return integer? g              green channel, 0..255
----@return integer? b              blue channel, 0..255
----@return integer? palette_index  1-based palette slot, or nil if off-palette
-function gfx.get_spr_px(index, x, y) end
 
 ---Draws an arbitrary (sx, sy, sw, sh) rectangle from `sprites.png` at
 ---(dx, dy) at its original size. `s*` args index into the source sheet
@@ -361,6 +385,8 @@ function gfx.sspr(sx, sy, sw, sh, dx, dy, alpha) end
 ---@param tint     integer  palette color to multiply over the sprite; `gfx.COLOR_TRUE_WHITE` for none
 ---@param alpha    number   opacity in `0..1`; `1.0` is opaque
 function gfx.sspr_ex(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y, rotation, tint, alpha) end
+
+-- ## Graphics: images
 
 ---Draws the image `images/<name>.png` whole, at its native size, with
 ---its top-left at (x, y). `images/title.png` is the image `"title"`.
@@ -428,6 +454,102 @@ function gfx.img_size(name) end
 ---@return boolean
 function gfx.has_img(name) end
 
+-- ## Graphics: reading pixels
+
+---Reads a pixel from `sprites.png`. `index` selects a sprite cell
+---(1-based, same shape as `gfx.spr`); `(x, y)` is the offset inside
+---the cell, with `(0, 0)` as that cell's top-left. Returns RGB plus
+---the 1-based palette slot for exact RGB matches; returns four
+---`nil`s for an out-of-range index, out-of-cell coordinates, a
+---project with no `sprites.png`, or a fully transparent pixel
+---(`gfx.spr` draws alpha-keyed, so a transparent pixel reads as
+---"nothing here" rather than as its backing RGB).
+---
+---Unlike `gfx.get_px`, sprite reads are deterministic and unaffected
+---by draw order: handy for pixel-perfect sprite collision and for
+---data-baked levels where you paint the layout into the sheet and
+---read it back at startup to spawn entities.
+---@param index integer  one-based sprite index (1 = top-left cell)
+---@param x     number   0-based x inside the cell, in pixels
+---@param y     number   0-based y inside the cell, in pixels
+---@return integer? r              red channel, 0..255
+---@return integer? g              green channel, 0..255
+---@return integer? b              blue channel, 0..255
+---@return integer? palette_index  1-based palette slot, or nil if off-palette
+function gfx.get_spr_px(index, x, y) end
+
+---Reads a pixel from the most recently rendered frame. Returns the
+---RGB channels of the color at `(x, y)` plus the 1-based palette
+---slot when the color is an exact match for an active palette entry
+---(e.g. anything drawn with a `gfx.COLOR_*` constant). Returns four
+---`nil`s for off-screen coordinates, on the very first frame
+---before any drawing has happened, and for a game's first-ever call
+---when it comes from `_draw` (capture starts on first use).
+---
+---Reads reflect the previous frame's finished image, so in-progress
+---draws inside the current `_draw` aren't visible. Common uses:
+---collision-by-color, fog-of-war reveals, water reflections, palette
+---swap effects.
+---
+---`x, y` are unshifted screen pixels, like `input.mouse()`: the Camera
+---(`gfx.camera`) doesn't move them.
+---
+---PERFORMANCE: expensive, especially on web. Once a game calls this,
+---the engine copies every frame back from the GPU. If you only need
+---to sample your own sprite art, use `gfx.get_spr_px`, which is cheap.
+---@param x number  x in game-space pixels (0 = left edge)
+---@param y number  y in game-space pixels (0 = top edge)
+---@return integer? r              red channel, 0..255
+---@return integer? g              green channel, 0..255
+---@return integer? b              blue channel, 0..255
+---@return integer? palette_index  1-based palette slot, or nil if off-palette
+function gfx.get_px(x, y) end
+
+-- ## Graphics: 3D
+
+---A rectangle of the sprite sheet or an image, in whole pixels.
+---@class Nekomata.TriBatchRect
+---@field x number  left edge
+---@field y number  top edge
+---@field w number  width, 1 or more
+---@field h number  height, 1 or more
+
+---@class Nekomata.TriBatchFog
+---@field color integer  palette color that things fade into
+---@field from  number   distance where the fog starts, 0 or more
+---@field to    number   distance from which only the fog's color is left; more than `from`
+
+---@class Nekomata.TriBatchOptions
+---@field sheet? boolean  `true` takes the texture from `sprites.png`
+---@field image? string   takes the texture from this image, `images/<name>.png`; a missing one draws nothing
+---@field rect?  Nekomata.TriBatchRect  the part of the sheet or image that is the texture, such as one cell; `u, v` count from its corner. One that leaves the picture draws nothing
+---@field alpha? number   opacity in `0..1`, opaque by default; below 1 the batch hides nothing, so draw it after the solid ones
+---@field fog?   Nekomata.TriBatchFog  fades into a color with distance
+
+---Triangle batch: draws many triangles in one call, flat or textured,
+---with correct perspective, each hiding what is farther away. The game
+---does the 3D maths and passes where each corner lands on screen.
+---
+---`triangles` is one flat table with 16 numbers per triangle:
+---`x, y, distance, u, v` for each of its three corners, then a palette
+---color. `x, y` are game-space pixels, not rounded; `distance` is how far
+---the corner is from the viewer, above 0, and whatever is nearer than 1
+---is cut away; `u, v` are pixels of the texture, which repeats past its
+---edges, and are unused without one. The color fills a flat triangle and tints a textured one:
+---`gfx.COLOR_TRUE_WHITE` for no tint. Corners go in any order, and both
+---sides are drawn.
+---
+---Fully transparent pixels draw nothing and hide nothing. All the
+---batches of a `_draw` hide each other; 2D drawing covers what was drawn
+---before it. An empty table draws nothing; a wrong number of values, one
+---that isn't a number, a distance that isn't above 0, or a wrong or
+---incomplete option raises an error.
+---@param triangles number[]             16 numbers per triangle; reuse one table across frames
+---@param options?  Nekomata.TriBatchOptions  the texture (`sheet` or `image`, not both; flat triangles without one), and the `rect`, `alpha` and `fog` of the whole batch
+function gfx.tri_batch(triangles, options) end
+
+-- ## Graphics: shaders
+
 ---Activates a post-process fragment shader. Loads `shaders/<name>.fs`
 ---(and optional `<name>.vs`) and runs it as the final pass when the
 ---game render target is blitted to the window. Pass nil to clear.
@@ -444,6 +566,208 @@ function gfx.shader_set(name) end
 ---@param name  string                                    uniform name as declared in the shader source
 ---@param value number|number[]                           float, or {x, y} / {x, y, z} / {x, y, z, w}
 function gfx.shader_uniform(name, value) end
+
+-- ## Effects
+
+---Engine-level juice primitives: hitstop, screen shake, flash, and
+---slow-motion. Each call sets per-session state that decays once per
+---frame. Stacking rule across all four: longer duration wins; for
+---the magnitude param, the latest call wins. Spam-calling is safe.
+effect = {}
+
+---Freezes the game's `_update` loop for `time` seconds. `_draw` keeps
+---running so the world stays on-screen. The classic juice trick for
+---weighty hits: pair with `effect.screen_shake` and `effect.flash` on
+---impact. If a longer hitstop is already in flight, this call is a
+---no-op (longer wins).
+---@param time number  seconds to freeze update
+function effect.hitstop(time) end
+
+---Shakes the rendered view for `time` seconds with up to `intensity`
+---game-pixel offset. Magnitude decays linearly to zero across the
+---duration. The shake is applied to the RT-to-screen blit, so
+---overlays drawn outside the world (error, REC indicator) stay
+---stable.
+---@param time      number  seconds to shake
+---@param intensity number  maximum offset in game pixels (try 2-6)
+function effect.screen_shake(time, intensity) end
+
+---Flashes a full-screen overlay of palette color `color` over the
+---rendered view for `time` seconds. Alpha decays linearly from
+---opaque to transparent. White on hits, red on damage, etc.
+---@param time  number   seconds the flash is visible
+---@param color integer  a gfx.COLOR_* constant
+function effect.flash(time, color) end
+
+---Scales the `dt` passed to `_update` for `time` seconds. `scale=0.5`
+---is half-speed; `scale=0` freezes update (use `effect.hitstop` for
+---that explicitly); `scale>1` plays faster. Wall-clock decay is
+---unaffected; the slow_mo timer itself counts down at real time.
+---@param time  number  seconds the scale is applied
+---@param scale number  dt multiplier; 0..1 for slow, >1 for fast
+function effect.slow_mo(time, scale) end
+
+---Cancels every active effect immediately (hitstop, screen_shake,
+---flash, slow_mo). Useful on game-over, scene transitions, or
+---anywhere lingering juice would clash with the new state. Reset and
+---F5 / Ctrl+R already call this internally; this is the manual
+---escape hatch.
+function effect.stop() end
+
+-- ## Animation: frames and events
+
+---Animation playback mode: `"loop"` wraps forever; `"once"` plays one
+---pass and holds its last animation frame.
+---@alias Nekomata.AnimationMode "loop"|"once"
+
+---One step of an animation: a sprite index held for `ms` milliseconds.
+---@class Nekomata.AnimationFrame
+---@field spr integer  1-based sprite index, as `gfx.spr` takes
+---@field ms integer  how long the frame shows, in milliseconds (at least 1)
+---@field event? string  animation event fired as the frame starts
+
+---An animation: an ordered list of animation frames and how it plays
+---past its last one. Animation files under `animations/` return a table
+---of these by name (ADR 0015).
+---@class Nekomata.Animation
+---@field mode Nekomata.AnimationMode
+---@field frames Nekomata.AnimationFrame[]
+
+---Animation playback. Pure functions of time: they keep no state, so
+---many sprites can share one animation, each offset by its own phase.
+---Drive `t` from a clock summed from `dt`, not `neko.elapsed`, so
+---animations respect slow-mo, hitstop and the pause menu.
+---@class Nekomata.Anim
+anim = {}
+
+---Returns the sprite index of the animation frame showing at `t`
+---seconds. A `"loop"` animation wraps, negative `t` included; a
+---`"once"` animation holds its last frame from its end onward. Returns
+---nil for an animation with no frames.
+---@param a Nekomata.Animation
+---@param t number  seconds since the animation started
+---@return integer? spr
+function anim.frame(a, t) end
+
+---Returns the animation events of frames whose start falls in the
+---half-open range `[t0, t1)` seconds, in time order. A `"loop"`
+---animation reports every cycle the range spans; a `"once"` animation
+---only its first pass. An empty or backward range returns `{}`. Passing
+---consecutive ranges (`t_prev, t`) reports each event exactly once.
+---An animation with no events returns `{}` over any range. Raises an
+---error if the range spans more than 10000 cycles of a `"loop"`
+---animation with events (a 1 ms cycle still allows a 10 s range).
+---@param a Nekomata.Animation
+---@param t0 number  range start, seconds (inclusive)
+---@param t1 number  range end, seconds (exclusive)
+---@return string[] events
+function anim.events(a, t0, t1) end
+
+-- ## Animation: players
+
+---An animation player: plays one animation at a time from a set of
+---animations by name, on its own clock advanced by the `dt` you give
+---`update`. Keep it in `State`: it holds only plain fields and looks the
+---animation up by name on every call, so it survives live reload and a
+---re-saved animation file takes effect without F5.
+---@class Nekomata.AnimationPlayer
+---@field name string?  the animation playing, nil before the first `play`
+---@field t number  seconds since the animation started
+---@field speed number  clock multiplier (default 1); 0 freezes, 2 doubles
+local AnimationPlayer = {}
+
+---Returns an animation player for `set`, a table of animations by name,
+---usually an animation file: `anim.player(require("animations.hero"))`.
+---Nothing plays until the first `play`.
+---@param set table<string, Nekomata.Animation>
+---@return Nekomata.AnimationPlayer
+function anim.player(set) end
+
+---Plays animation `name` from `set`. Playing the animation already
+---playing does nothing unless `restart` is true; a new name or a restart
+---starts from its first frame, and the next `update` reports that
+---frame's animation event. Raises an error naming `name` and listing the
+---animations that exist if `set` has no such animation.
+---@param name string
+---@param restart? boolean
+function AnimationPlayer:play(name, restart) end
+
+---Advances the clock by `dt * speed` seconds and returns the animation
+---events crossed, in time order. Pass the game's `dt`, so slow-mo,
+---hitstop and the pause menu slow or stop the animation too. Raises the
+---`anim.events` error if one update spans more than 10000 cycles of a
+---`"loop"` animation with events.
+---@param dt number  seconds
+---@return string[] events
+function AnimationPlayer:update(dt) end
+
+---The sprite index showing now, or nil before the first `play`.
+---@return integer? spr
+function AnimationPlayer:spr() end
+
+---True once a `"once"` animation has reached its end (it then holds its
+---last frame). Always false for a `"loop"` animation. Given `name`, true
+---only when `name` is the current animation, so `p:done("attack")` is
+---`p.name == "attack" and p:done()`. Raises the `play` error if `set`
+---has no animation `name`.
+---@param name? string
+---@return boolean
+function AnimationPlayer:done(name) end
+
+---True from a `play` until a `"once"` animation reaches its end; a
+---`"loop"` animation plays on, and `speed = 0` does not end it. False
+---before the first `play`. Given `name`, true only when `name` is the
+---current animation, so `not p:playing("attack")` holds input until an
+---attack ends. Raises the `play` error if `set` has no animation `name`.
+---@param name? string
+---@return boolean
+function AnimationPlayer:playing(name) end
+
+-- ## Music files
+
+---@class Nekomata.Music
+music = {}
+
+---Plays a music track once and stops at the end. Names are file stems
+---from the `music/` directory next to the game's main .lua (e.g.
+---`music/intro.ogg` → "intro"). Recognized extensions: ogg, mp3, wav,
+---flac. Stops the currently-playing track first if there is one.
+---Unknown names silently no-op. Callable from `_init` so a title
+---track can start the moment the window opens.
+---@param name string  file stem under `music/`
+function music.play(name) end
+
+---Plays a music track and loops it forever. Stops the currently-
+---playing track first. Callable from `_init`.
+---@param name string  file stem under `music/`
+function music.loop(name) end
+
+---Stops whatever music is currently playing. No-op when nothing is.
+function music.stop() end
+
+---Plays a music track with initial volume / pitch / pan / loop
+---settings. Replaces the simple `play` and `loop` for cases that need
+---configuration; subsequent `music.mutate` calls modulate from these
+---initial values.
+---@param name    string   file stem under `music/`
+---@param volume  number   `0..1` multiplier on the pause-menu music volume; `1.0` = identity
+---@param pitch   number   pitch multiplier; `1.0` = identity
+---@param pan     number   stereo pan; `-1` left, `0` center, `1` right
+---@param looping boolean  `true` plays in a loop, `false` plays once
+function music.play_ex(name, volume, pitch, pan, looping) end
+
+---Modulates the currently-playing music's volume / pitch / pan in
+---place. Replace semantics — each call sets the absolute current
+---values. No-op when nothing is playing. Common uses: ducking volume
+---during dialogue, pitch-warping during hitstun, fading on death.
+---Track the params in your own game state if you want tweens; the
+---engine doesn't expose getters by design.
+---@param volume number  `0..1` multiplier on the pause-menu music volume
+---@param pitch  number  pitch multiplier; `1.0` = identity
+---@param pan    number  stereo pan; `-1` left, `0` center, `1` right
+function music.mutate(volume, pitch, pan) end
+
+-- ## Synth: play and stop
 
 ---Sound API, generated and mixed on the audio thread (low-latency, immune to
 ---frame stalls). A voice can fire a one-shot effect or sustain like a music
@@ -657,125 +981,6 @@ function gfx.shader_uniform(name, value) end
 ---@field NOTCH    integer  3
 synth = {}
 
-synth.AHD = 0
-synth.ADSR = 1
-synth.DRUM = 2
----An envelope `hold` that never ends (`math.huge` ms): a pitch ramp that
----stays where it got to, and saves as such in an instrument file.
-synth.FOREVER = math.huge
-synth.LEVEL = 0
-synth.PITCH = 1
-synth.HARMONICS = 2
-synth.TIMBRE = 3
-synth.MORPH = 4
-synth.CUTOFF = 5
-synth.RESONANCE = 6
-synth.AUX = 7
-synth.DEGRADE = 8
-synth.START = 9
-synth.LOOP_START = 10
-synth.LENGTH = 11
-synth.PAN = 12
----A sample part's play modes (`play_mode`).
-synth.FORWARD = 0
-synth.REVERSE = 1
-synth.FORWARD_LOOP = 2
-synth.REVERSE_LOOP = 3
-synth.PING_PONG = 4
-synth.REVERSE_PING_PONG = 5
-synth.LFO_TRIANGLE = 0
-synth.LFO_SINE = 1
-synth.LFO_RAMP_UP = 2
-synth.LFO_RAMP_DOWN = 3
-synth.LFO_SQUARE = 4
-synth.SYNC_4_1 = 0
-synth.SYNC_2_1 = 1
-synth.SYNC_1_1 = 2
-synth.SYNC_1_2 = 3
-synth.SYNC_1_4 = 4
-synth.SYNC_1_8 = 5
-synth.SYNC_1_16 = 6
-synth.SYNC_1_32 = 7
-synth.SYNC_1_4T = 8
-synth.SYNC_1_8T = 9
-synth.SYNC_1_16T = 10
-synth.VA = 0
-synth.WAVESHAPING = 1
-synth.FM2 = 2
-synth.FORMANT = 3
-synth.ADDITIVE = 4
-synth.WAVETABLE = 5
-synth.CHORDS = 6
-synth.SPEECH = 7
-synth.SWARM = 8
-synth.FILTERED_NOISE = 9
-synth.PARTICLE = 10
-synth.STRING = 11
-synth.MODAL = 12
-synth.BASS_DRUM = 13
-synth.SNARE = 14
-synth.HI_HAT = 15
-synth.VA_VCF = 16
-synth.PHASE_DISTORTION = 17
-synth.WAVE_TERRAIN = 19
-synth.STRING_MACHINE = 20
-synth.CHIPTUNE = 21
-synth.RIDE = 22
-synth.SIX_OP = 18
-synth.LOWPASS = 0
-synth.HIGHPASS = 1
-synth.BANDPASS = 2
-synth.NOTCH = 3
-
----One part of an instrument: its model, its tone, its envelope and slide,
----and where it sits against the note. See `synth.sfx` for the sound fields.
----@class Nekomata.SynthPart
----@field model?     integer  a `synth.*` model (default VA)
----@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model, at its recorded speed on C4, in its `play_mode` over the stretch `start`, `loop_start` and `length` choose; not beside `model`
----@field play_mode? integer  a sample part's `synth.FORWARD/REVERSE/FORWARD_LOOP/REVERSE_LOOP/PING_PONG/REVERSE_PING_PONG` (default FORWARD): a looping mode loops until the level modulator releases the part, one that doesn't ends the part at the stretch's end
----@field start?     number   where a sample part's stretch starts, `0..1` of the sample (default 0)
----@field loop_start? number  where a looping mode's loop starts, `0..1` of the sample (default 0); one before `start` loops from `start`
----@field length?    number   how long the stretch is from `start`, `0..1` of the sample (default 1); it stops at the sample's end
----@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
----@field degrade?   number   the part's lo-fi crunch `0..1` (default 0, off), of a model or a sample: lowers its sample rate, holding each frame for up to 64 mixer samples (a sample isn't interpolated above 0)
----@field harmonics? number   model control `0..1` (default 0.5)
----@field timbre?    number   model control `0..1` (default 0.5)
----@field morph?     number   model control `0..1` (default 0.5)
----@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
----@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote or a factory word copied into the project (see `synth.sfx`)
----@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
----@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
----@field resonance? number   filter resonance `0..1` (default 0)
----@field amp?       number   the part's level `0..8` (default 1); above 1 makes up a quiet model
----@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
----@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
----@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
----@field gate_color? number  low-pass gate colour `0..1` (default 0.5)
----@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
----@field attack?    number   ms
----@field hold?      number   ms
----@field decay?     number   ms
----@field sustain?   number   ADSR level `0..1` (default 1)
----@field release?   number   ms
----@field slide?     number   pitch bend in semitones, reached over `slide_ms`
----@field slide_ms?  number   slide window in ms (defaults to `decay`)
----@field transpose? number   semitones from the note (default 0)
----@field detune?    number   cents from the note (default 0)
----@field pin?       number   a fixed pitch in Hz, played whatever the note
----@field delay?     number   ms after the note-on before the part starts
----@field pan?       number   `-1..1`, in a `parts` entry: how far the part sits left or right of the instrument's `pan` (default 0). The two and a `synth.set_pan` add up, clamped to `-1..1`
----@field mods?      { shape?: integer, lfo?: integer, rate?: number, sync?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators (envelopes, or LFOs with `lfo` set), replacing the flat envelope and slide
-
----An instrument: up to two parts sounding together as one voice. Without
----`parts`, the table's own part fields make its one part.
----@class Nekomata.SynthOpts: Nekomata.SynthPart
----@field freq?   number  the note in Hz (default 440)
----@field volume? number  `0..1` over every part (default 1)
----@field reverb? number  `0..1`: how much of the voice feeds the synth's shared reverb, after its volume and bus slider (default 0, dry)
----@field delay_send? number  `0..1`: how much of the voice feeds the synth's shared delay, after its volume and bus slider (default 0, dry). Not a part's `delay`, its start offset
----@field pan? number  `-1..1`: where the instrument sits, `-1` hard left, `1` hard right (default 0, the centre); each part in `parts` adds its own `pan`. `synth.set_pan` moves a voice from it
----@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
-
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers, and `.wav` files through
 ---a sample part); the voice rides the pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
@@ -848,6 +1053,9 @@ function synth.music(opts) end
 ---@param id integer  an id returned by `synth.sfx` or `synth.music`
 function synth.stop(id) end
 
+---Releases every active synth voice.
+function synth.stop_all() end
+
 ---Whether the voice with this `id` still sounds: true from the call that
 ---started it until it runs out, is stolen, or a `synth.stop` has released it
 ---to silence (the release tail still counts). False for an unknown id. There
@@ -856,8 +1064,7 @@ function synth.stop(id) end
 ---@return boolean
 function synth.is_playing(id) end
 
----Releases every active synth voice.
-function synth.stop_all() end
+-- ## Synth: change a playing voice
 
 ---Live-updates the frequency of a sounding voice. The pitch moves at once
 ---but click-free (the oscillator phase is continuous), so call it every frame
@@ -885,6 +1092,8 @@ function synth.set_volume(id, volume) end
 ---@param pan number   `-1..1`: `-1` hard left, `0` the instrument's own place, `1` hard right
 function synth.set_pan(id, pan) end
 
+-- ## Synth: spaces
+
 ---Switches the reverb and the delay to the space `name`, the settings in
 ---`sends/<name>.lua`; with no name, back to the default space, `sends.lua`.
 ---The switch applies at once and tails already ringing ring on. Raises an
@@ -892,58 +1101,167 @@ function synth.set_pan(id, pan) end
 ---@param name? string  a space's file name, without `sends/` and `.lua`
 function synth.space(name) end
 
----@class Nekomata.Music
-music = {}
+-- ## Synth: notes to frequencies
 
----Plays a music track once and stops at the end. Names are file stems
----from the `music/` directory next to the game's main .lua (e.g.
----`music/intro.ogg` → "intro"). Recognized extensions: ogg, mp3, wav,
----flac. Stops the currently-playing track first if there is one.
----Unknown names silently no-op. Callable from `_init` so a title
----track can start the moment the window opens.
----@param name string  file stem under `music/`
-function music.play(name) end
+---Parses a scientific-pitch note name to frequency in Hz (A4 = 440).
+---Accepts a letter `A`-`G` (any case), optional accidental `#`/`b`, and
+---an octave digit (`"A3"`, `"C#4"`, `"Db4"`). The rest token `"-"` or
+---`nil` returns 0. Errors on a bad letter, missing octave, or double
+---accidental — same token grammar `song.compile` parses.
+---@param name string  a note name like `"A3"`, or `"-"` for a rest
+---@return number freq  frequency in Hz, or 0 for a rest
+function util.note(name) end
 
----Plays a music track and loops it forever. Stops the currently-
----playing track first. Callable from `_init`.
----@param name string  file stem under `music/`
-function music.loop(name) end
+---MIDI note number to frequency in Hz, 12-tone equal temperament with
+---A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps
+---to 0. The pitch math behind step strings, exposed for hand-
+---rolled scheduling.
+---@param midi? number  MIDI note number (default 69)
+---@return number freq  frequency in Hz
+function util.midi_to_freq(midi) end
 
----Stops whatever music is currently playing. No-op when nothing is.
-function music.stop() end
+-- ## Synth: instrument options
 
----Plays a music track with initial volume / pitch / pan / loop
----settings. Replaces the simple `play` and `loop` for cases that need
----configuration; subsequent `music.mutate` calls modulate from these
----initial values.
----@param name    string   file stem under `music/`
----@param volume  number   `0..1` multiplier on the pause-menu music volume; `1.0` = identity
----@param pitch   number   pitch multiplier; `1.0` = identity
----@param pan     number   stereo pan; `-1` left, `0` center, `1` right
----@param looping boolean  `true` plays in a loop, `false` plays once
-function music.play_ex(name, volume, pitch, pan, looping) end
+---An instrument: up to two parts sounding together as one voice. Without
+---`parts`, the table's own part fields make its one part.
+---@class Nekomata.SynthOpts: Nekomata.SynthPart
+---@field freq?   number  the note in Hz (default 440)
+---@field volume? number  `0..1` over every part (default 1)
+---@field reverb? number  `0..1`: how much of the voice feeds the synth's shared reverb, after its volume and bus slider (default 0, dry)
+---@field delay_send? number  `0..1`: how much of the voice feeds the synth's shared delay, after its volume and bus slider (default 0, dry). Not a part's `delay`, its start offset
+---@field pan? number  `-1..1`: where the instrument sits, `-1` hard left, `1` hard right (default 0, the centre); each part in `parts` adds its own `pan`. `synth.set_pan` moves a voice from it
+---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 
----Modulates the currently-playing music's volume / pitch / pan in
----place. Replace semantics — each call sets the absolute current
----values. No-op when nothing is playing. Common uses: ducking volume
----during dialogue, pitch-warping during hitstun, fading on death.
----Track the params in your own game state if you want tweens; the
----engine doesn't expose getters by design.
----@param volume number  `0..1` multiplier on the pause-menu music volume
----@param pitch  number  pitch multiplier; `1.0` = identity
----@param pan    number  stereo pan; `-1` left, `0` center, `1` right
-function music.mutate(volume, pitch, pan) end
+---One part of an instrument: its model, its tone, its envelope and slide,
+---and where it sits against the note. See `synth.sfx` for the sound fields.
+---@class Nekomata.SynthPart
+---@field model?     integer  a `synth.*` model (default VA)
+---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model, at its recorded speed on C4, in its `play_mode` over the stretch `start`, `loop_start` and `length` choose; not beside `model`
+---@field play_mode? integer  a sample part's `synth.FORWARD/REVERSE/FORWARD_LOOP/REVERSE_LOOP/PING_PONG/REVERSE_PING_PONG` (default FORWARD): a looping mode loops until the level modulator releases the part, one that doesn't ends the part at the stretch's end
+---@field start?     number   where a sample part's stretch starts, `0..1` of the sample (default 0)
+---@field loop_start? number  where a looping mode's loop starts, `0..1` of the sample (default 0); one before `start` loops from `start`
+---@field length?    number   how long the stretch is from `start`, `0..1` of the sample (default 1); it stops at the sample's end
+---@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
+---@field degrade?   number   the part's lo-fi crunch `0..1` (default 0, off), of a model or a sample: lowers its sample rate, holding each frame for up to 64 mixer samples (a sample isn't interpolated above 0)
+---@field harmonics? number   model control `0..1` (default 0.5)
+---@field timbre?    number   model control `0..1` (default 0.5)
+---@field morph?     number   model control `0..1` (default 0.5)
+---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
+---@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote or a factory word copied into the project (see `synth.sfx`)
+---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
+---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
+---@field resonance? number   filter resonance `0..1` (default 0)
+---@field amp?       number   the part's level `0..8` (default 1); above 1 makes up a quiet model
+---@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
+---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
+---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
+---@field gate_color? number  low-pass gate colour `0..1` (default 0.5)
+---@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
+---@field attack?    number   ms
+---@field hold?      number   ms
+---@field decay?     number   ms
+---@field sustain?   number   ADSR level `0..1` (default 1)
+---@field release?   number   ms
+---@field slide?     number   pitch bend in semitones, reached over `slide_ms`
+---@field slide_ms?  number   slide window in ms (defaults to `decay`)
+---@field transpose? number   semitones from the note (default 0)
+---@field detune?    number   cents from the note (default 0)
+---@field pin?       number   a fixed pitch in Hz, played whatever the note
+---@field delay?     number   ms after the note-on before the part starts
+---@field pan?       number   `-1..1`, in a `parts` entry: how far the part sits left or right of the instrument's `pan` (default 0). The two and a `synth.set_pan` add up, clamped to `-1..1`
+---@field mods?      { shape?: integer, lfo?: integer, rate?: number, sync?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators (envelopes, or LFOs with `lfo` set), replacing the flat envelope and slide
 
----One step of a phrase's token array, as a table. The note goes
----in `note` or first (`{ "A3", volume = 0.8 }`).
----@class Nekomata.Step
----@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
----@field [1]? string  the note, written first instead of as `note`
----@field volume? number  step volume, 0 to 1
----@field cmd? string  step command in the first command column: type and two hex digits, `"KIL03"`
----@field cmd2? string  step command in the second command column
----@field cmd3? string  step command in the third command column
----@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
+-- ## Synth: models
+
+synth.VA = 0
+synth.WAVESHAPING = 1
+synth.FM2 = 2
+synth.FORMANT = 3
+synth.ADDITIVE = 4
+synth.WAVETABLE = 5
+synth.CHORDS = 6
+synth.SPEECH = 7
+synth.SWARM = 8
+synth.FILTERED_NOISE = 9
+synth.PARTICLE = 10
+synth.STRING = 11
+synth.MODAL = 12
+synth.BASS_DRUM = 13
+synth.SNARE = 14
+synth.HI_HAT = 15
+synth.VA_VCF = 16
+synth.PHASE_DISTORTION = 17
+synth.WAVE_TERRAIN = 19
+synth.STRING_MACHINE = 20
+synth.CHIPTUNE = 21
+synth.RIDE = 22
+synth.SIX_OP = 18
+
+-- ## Synth: filters
+
+synth.LOWPASS = 0
+synth.HIGHPASS = 1
+synth.BANDPASS = 2
+synth.NOTCH = 3
+
+-- ## Synth: envelope shapes
+
+synth.AHD = 0
+synth.ADSR = 1
+synth.DRUM = 2
+---An envelope `hold` that never ends (`math.huge` ms): a pitch ramp that
+---stays where it got to, and saves as such in an instrument file.
+synth.FOREVER = math.huge
+
+-- ## Synth: sample play modes
+
+---A sample part's play modes (`play_mode`).
+synth.FORWARD = 0
+synth.REVERSE = 1
+synth.FORWARD_LOOP = 2
+synth.REVERSE_LOOP = 3
+synth.PING_PONG = 4
+synth.REVERSE_PING_PONG = 5
+
+-- ## Synth: modulator destinations
+
+synth.LEVEL = 0
+synth.PITCH = 1
+synth.HARMONICS = 2
+synth.TIMBRE = 3
+synth.MORPH = 4
+synth.CUTOFF = 5
+synth.RESONANCE = 6
+synth.AUX = 7
+synth.DEGRADE = 8
+synth.START = 9
+synth.LOOP_START = 10
+synth.LENGTH = 11
+synth.PAN = 12
+
+-- ## Synth: LFO shapes
+
+synth.LFO_TRIANGLE = 0
+synth.LFO_SINE = 1
+synth.LFO_RAMP_UP = 2
+synth.LFO_RAMP_DOWN = 3
+synth.LFO_SQUARE = 4
+
+-- ## Synth: LFO beat divisions
+
+synth.SYNC_4_1 = 0
+synth.SYNC_2_1 = 1
+synth.SYNC_1_1 = 2
+synth.SYNC_1_2 = 3
+synth.SYNC_1_4 = 4
+synth.SYNC_1_8 = 5
+synth.SYNC_1_16 = 6
+synth.SYNC_1_32 = 7
+synth.SYNC_1_4T = 8
+synth.SYNC_1_8T = 9
+synth.SYNC_1_16T = 10
+
+-- ## Songs: write and compile
 
 ---**Songs** (ADR 0028, ADR 0036): synth music arranged as rows by up to 8
 ---**tracks**, each **song cell** a **chain** or empty, each chain a list of **phrases**. Every
@@ -958,6 +1276,17 @@ function music.mutate(volume, pitch, pan) end
 ---then `play` the returned handle.
 ---@class Nekomata.Song
 song = {}
+
+---One step of a phrase's token array, as a table. The note goes
+---in `note` or first (`{ "A3", volume = 0.8 }`).
+---@class Nekomata.Step
+---@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
+---@field [1]? string  the note, written first instead of as `note`
+---@field volume? number  step volume, 0 to 1
+---@field cmd? string  step command in the first command column: type and two hex digits, `"KIL03"`
+---@field cmd2? string  step command in the second command column
+---@field cmd3? string  step command in the third command column
+---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
 ---A phrase: one track's steps, with its own step rate and the instrument
 ---it starts on. A step table can name another (`instrument = "bass"`),
@@ -1029,6 +1358,8 @@ song = {}
 ---@return integer handle  pass to `song.play` / `song.jump` / `song.stop` / `song.row` / `song.position`
 function song.compile(data) end
 
+-- ## Songs: play
+
 ---Starts a compiled song at once from `row` (0-based, default 0); a
 ---playing song plays on. Raises on a row the song doesn't have. No-op on
 ---an unknown handle. At most 8 songs play at once: playing another while
@@ -1046,13 +1377,6 @@ function song.play(handle, row) end
 ---@param row integer  the row to play next, 0-based
 function song.jump(handle, row) end
 
----The row a song is on, 0-based, the same for every track: nothing for an
----unknown handle, a song not yet played, or one that has ended. Safe to poll every frame for
----syncing to a section.
----@param handle integer  a handle from `song.compile`
----@return integer? row
-function song.row(handle) end
-
 ---Stops one song, releases its voices and forgets its handle. No-op on an
 ---unknown handle.
 ---@param handle integer  a handle from `song.compile`
@@ -1062,6 +1386,13 @@ function song.stop(handle) end
 ---already call it, and every handle is invalid afterwards. A song also
 ---forgets its handle once it ends, at a `stop` marker or after its last row.
 function song.stop_all() end
+
+---The row a song is on, 0-based, the same for every track: nothing for an
+---unknown handle, a song not yet played, or one that has ended. Safe to poll every frame for
+---syncing to a section.
+---@param handle integer  a handle from `song.compile`
+---@return integer? row
+function song.row(handle) end
 
 ---Where one track of a song is: the song's row, the entry of that row's
 ---chain, and the step of that entry's phrase, all 0-based. Every track
@@ -1075,6 +1406,8 @@ function song.stop_all() end
 ---@return integer? entry
 ---@return integer? step
 function song.position(handle, track) end
+
+-- ## Input: actions
 
 ---Abstract input actions. Each is a union over a keyboard key, gamepad
 ---buttons, and analog-stick directions. Each key and each gamepad button
@@ -1125,12 +1458,267 @@ function song.position(handle, track) end
 ---@field R1               integer
 ---@field R2               integer
 ---@field SELECT           integer
+---@field SOURCE_KEYBOARD  string
+---@field SOURCE_GAMEPAD   string
+input = {}
+
+---Returns true the frame any source bound to `action` first went down.
+---With `player`, only that player's device counts, and a player who
+---hasn't joined (see `input.joined`) reads false.
+---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
+---@return boolean
+function input.pressed(action, player) end
+
+---Returns true while any source bound to `action` is held. `player` works
+---as in `input.pressed`.
+---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
+---@return boolean
+function input.held(action, player) end
+
+---Returns true the frame any source bound to `action` first went up
+---(transitioned from held to released). Mirrors `input.pressed` for the
+---release edge, `player` included.
+---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
+---@return boolean
+function input.released(action, player) end
+
+---Label of the active input source's primary binding for `action` (e.g.
+---"J" on keyboard; "A", "Cross" or "B" for BTN1 on an Xbox, PlayStation
+---or Switch pad, and "LB", "L1" or "L" for L1). Follows the game's
+---`default_keys` and `default_pad`, and any remap the player set in the
+---pause menu. Useful for
+---rendering contextual control prompts. Returns `nil` for unknown
+---actions or when the active source has no binding for `action`. With
+---`player`, labels that player's own device, `nil` until they join.
+---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
+---@return string?
+function input.mapping_for(action, player) end
+
+---The input source that most recently fired any bound action. Returns
+---`input.SOURCE_KEYBOARD` ("keyboard") or `input.SOURCE_GAMEPAD`
+---("gamepad"). Switches only when a *bound* input fires, so menu keys
+---and idle activity don't flip it.
+---
+---With `player`, the kind of device that player joined with, `nil` until
+---they join. A player on the touch overlay reads as the keyboard.
+---@param player? integer  1 to 4; omitted or nil = anyone
+---@return string  one of input.SOURCE_KEYBOARD / input.SOURCE_GAMEPAD; `nil` only for a `player` who hasn't joined
+function input.last_source(player) end
+
+-- ## Input: sticks and triggers
+
+---Analog stick `n` (1 = left, 2 = right) as two values, `x, y`, each in
+----1..1 (x grows right, y grows down, like screen coords). A radial
+---deadzone swallows drift: a resting stick reads exactly `0, 0` and the
+---range past the deadzone is rescaled so small tilts start from zero and
+---full tilt reads length 1. With several pads connected it reads the
+---most recently active one, the same pad that drives the glyphs. The
+---left stick also fires the direction actions as before.
+---
+---Keyboard and touch fallback: when the last source isn't a pad, stick 1
+---reads the held direction actions (WASD or the touch d-pad) and stick 2
+---the held arrow keys, each as ±1 per axis (diagonals normalised to
+---length 1). On touch, `_config()`'s `touch_stick` adds a stick to the
+---overlay for either one (a finger on it wins over any source); without
+---the right one, stick 2 reads `0, 0` there. An arrow
+---key bound to an action, by the player or by the game's `default_keys`,
+---stops feeding stick 2. To tell a real
+---analog pad from the fallback, check
+---`input.last_source() == input.SOURCE_GAMEPAD`.
+---
+---With `player`, reads that player's own device, and `0, 0` until they
+---join.
+---
+---Any `n` other than 1 or 2 raises an argument error.
+---@param n integer  1 (left stick) or 2 (right stick)
+---@param player? integer  1 to 4; omitted or nil = anyone
+---@return number x  -1 (left) .. 1 (right)
+---@return number y  -1 (up) .. 1 (down)
+function input.stick(n, player) end
+
+---Analog trigger `n` (1 = left / L2, 2 = right / R2) as a number in
+---0..1, from released to fully pulled. The `L2` and `R2` actions fire
+---once their trigger reaches 0.5, so a game that only wants buttons never
+---needs this. Pads that report their triggers as buttons read 0 or 1.
+---So does every pad where the platform reports no analog trigger axis
+---(web browsers, Android before the pad's first motion event); there
+---`L2`/`R2` fire at the platform's own press point, not at half pull.
+---With several pads connected it reads the most recently active one, the
+---same pad that drives the glyphs.
+---
+---On a pad it reads the physical trigger, whatever `L2` and `R2` are
+---bound to: `input.trigger(1)` is the left trigger even in a game or for
+---a player that swaps them.
+---
+---Keyboard and touch fallback: when the last source isn't a pad, it
+---reads 1 while the `L2`/`R2` action is held and 0 otherwise.
+---
+---With `player`, reads that player's own device, and 0 until they join.
+---
+---Any `n` other than 1 or 2 raises an argument error.
+---@param n integer  1 (left trigger) or 2 (right trigger)
+---@param player? integer  1 to 4; omitted or nil = anyone
+---@return number  0 (released) .. 1 (fully pulled)
+function input.trigger(n, player) end
+
+-- ## Input: players
+
+---True while a player has a device. A device (the keyboard, the touch
+---overlay, or one gamepad) that belongs to nobody joins the first time it
+---presses an action, as the lowest free player number, and that press
+---already counts as the player's. A gamepad that disconnects frees its
+---number. Presses in the pause menu join nobody. The engine doesn't pause
+---when a player leaves: check this to decide.
+---
+---Any `player` that isn't a whole number from 1 to 4 raises an argument
+---error, here and in every input function that takes one.
+---@param player integer  1 to 4
+---@return boolean
+function input.joined(player) end
+
+---Frees every player number, for the moment a join screen opens. Each
+---device joins again on its next press; a button already held doesn't
+---count. A reset does this too, live reload doesn't.
+function input.clear_players() end
+
+-- ## Input: mouse
+
+---@class Nekomata.Input
 ---@field MOUSE_LEFT       integer
 ---@field MOUSE_RIGHT      integer
 ---@field MOUSE_MIDDLE     integer
+
+---Cursor position in game-space pixels (so it lines up with `gfx.*`
+---coords regardless of window size or pixel-perfect scaling). Returns
+---two values: `x, y`. When the cursor sits over the letterbox bars,
+---the values fall outside `0..neko.GAME_W` / `0..neko.GAME_H` —
+---bounds-check before treating them as in-game coords.
+---@return integer x  game-space x in pixels
+---@return integer y  game-space y in pixels
+function input.mouse() end
+
+---Returns true the frame the given mouse button first went down.
+---@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
+---@return boolean
+function input.mouse_pressed(button) end
+
+---Returns true while the given mouse button is held.
+---@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
+---@return boolean
+function input.mouse_held(button) end
+
+---Returns true the frame the given mouse button first went up
+---(transitioned from held to released).
+---@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
+---@return boolean
+function input.mouse_released(button) end
+
+---True when the cursor is inside the window and over the rectangle at
+---`x, y` sized `w` x `h`, in game-space pixels (the same coords as
+---`input.mouse` and `gfx.*`). Left/top edges are inside, right/bottom
+---edges (`x + w`, `y + h`) are outside. Pass the whole game area,
+---`0, 0, neko.GAME_W, neko.GAME_H`, to check the cursor is over the
+---play area rather than the letterbox bars.
+---@param x number  left edge, game-space pixels
+---@param y number  top edge, game-space pixels
+---@param w number  width in game-space pixels
+---@param h number  height in game-space pixels
+---@return boolean
+function input.mouse_over(x, y, w, h) end
+
+---Per-frame vertical scroll delta. Positive when scrolled up this
+---frame, negative when down, 0 when no scroll. Floats are supported,
+---so trackpad swipes can emit fractional values; match against `> 0`
+---/ `< 0` rather than equality with 1 / -1.
+---@return number
+function input.mouse_scroll() end
+
+---How far the mouse moved this frame, in game-space pixels: positive to
+---the right and down, with fractions. Use it to steer by movement, with
+---the mouse held by `input.set_mouse_grabbed(true)`: unlike
+---`input.mouse()`, it doesn't stop at the sides of the view. To point at
+---something, use `input.mouse()`.
+---
+---Returns `0, 0` while the game isn't being played (the pause menu, a
+---script error, another window in front) and in the first frame after, in
+---the frame the mouse is taken or let go, while a finger touches the
+---screen, on Android, and in `nekomata check`.
+---@return number dx
+---@return number dy
+function input.mouse_delta() end
+
+---Show or hide the OS cursor over the game window. Persists until
+---changed. Callable from `_init` so games can hide the cursor before
+---the first frame draws (e.g. when rendering a custom in-game cursor).
+---@param visible boolean  true to show, false to hide
+function input.set_mouse_visible(visible) end
+
+---Returns true when the OS cursor is currently shown over the window.
+---Reflects the latest `input.set_mouse_visible` call synchronously, so
+---it's safe to use as part of a toggle:
+---`input.set_mouse_visible(not input.mouse_visible())`.
+---@return boolean
+function input.mouse_visible() end
+
+---Keep the mouse inside the game view, or let it go. While it is held, the
+---OS cursor is hidden, and `input.mouse()` still follows the movement but
+---stops at the sides of the view, so draw a cursor of your own.
+---
+---The engine lets go by itself in the pause menu, on a script error and
+---while another window is in front, then takes the mouse again. A reset
+---lets go for good. On the web the browser gives the mouse on the next
+---click or key press, and Esc takes it back and opens the pause menu.
+---@param grabbed boolean  true to hold the mouse, false to let it go
+function input.set_mouse_grabbed(grabbed) end
+
+---Returns true while the mouse is held inside the game view. After
+---`input.set_mouse_grabbed(true)` it turns true on the next frame, or on
+---the web once the browser agrees: until then, ask the player to click.
+---@return boolean
+function input.mouse_grabbed() end
+
+-- ## Input: touch
+
+---@class Nekomata.Input
 ---@field MAX_TOUCHES      integer
----@field SOURCE_KEYBOARD  string
----@field SOURCE_GAMEPAD   string
+
+---Position of touch point `i` in game-space pixels, or `nil` when no
+---finger has that index. Each finger keeps its 1-based index until it
+---lifts, even when another finger lifts first; a new finger takes the
+---lowest free index. On the frame a finger lifts, this still returns
+---where it lifted. Positions use the same letterbox inversion as
+---`input.mouse`, so a touch on the bars falls outside
+---`0..neko.GAME_W` / `0..neko.GAME_H`. Indices outside
+---`1..input.MAX_TOUCHES` read as no touch. Native desktop reports no
+---touch points. Loop `for i = 1, input.MAX_TOUCHES` to visit them all.
+---@param i integer  touch index, 1..input.MAX_TOUCHES
+---@return integer? x  game-space x in pixels, nil when no touch
+---@return integer? y  game-space y in pixels
+function input.touch(i) end
+
+---Returns true only on the frame touch point `i`'s finger lands.
+---@param i integer  touch index, 1..input.MAX_TOUCHES
+---@return boolean
+function input.touch_pressed(i) end
+
+---Returns true while touch point `i` is down.
+---@param i integer  touch index, 1..input.MAX_TOUCHES
+---@return boolean
+function input.touch_held(i) end
+
+---Returns true only on the frame touch point `i`'s finger lifts.
+---`input.touch(i)` still reports the lift position on that frame.
+---@param i integer  touch index, 1..input.MAX_TOUCHES
+---@return boolean
+function input.touch_released(i) end
+
+-- ## Input: keys
+
+---@class Nekomata.Input
 ---@field KEY_A            integer
 ---@field KEY_B            integer
 ---@field KEY_C            integer
@@ -1206,215 +1794,12 @@ function song.position(handle, track) end
 ---@field KEY_COMMA        integer
 ---@field KEY_PERIOD       integer
 ---@field KEY_SLASH        integer
-input = {}
 
----Returns true the frame any source bound to `action` first went down.
----With `player`, only that player's device counts, and a player who
----hasn't joined (see `input.joined`) reads false.
----@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
----@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
+---Returns true the frame the given keyboard key first went down. See
+---`input.key_held` for the bypass-the-keymap caveat.
+---@param key integer  one of the input.KEY_* constants
 ---@return boolean
-function input.pressed(action, player) end
-
----Returns true while any source bound to `action` is held. `player` works
----as in `input.pressed`.
----@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
----@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
----@return boolean
-function input.held(action, player) end
-
----Returns true the frame any source bound to `action` first went up
----(transitioned from held to released). Mirrors `input.pressed` for the
----release edge, `player` included.
----@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
----@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
----@return boolean
-function input.released(action, player) end
-
----Label of the active input source's primary binding for `action` (e.g.
----"J" on keyboard; "A", "Cross" or "B" for BTN1 on an Xbox, PlayStation
----or Switch pad, and "LB", "L1" or "L" for L1). Follows the game's
----`default_keys` and `default_pad`, and any remap the player set in the
----pause menu. Useful for
----rendering contextual control prompts. Returns `nil` for unknown
----actions or when the active source has no binding for `action`. With
----`player`, labels that player's own device, `nil` until they join.
----@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
----@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
----@return string?
-function input.mapping_for(action, player) end
-
----The input source that most recently fired any bound action. Returns
----`input.SOURCE_KEYBOARD` ("keyboard") or `input.SOURCE_GAMEPAD`
----("gamepad"). Switches only when a *bound* input fires, so menu keys
----and idle activity don't flip it.
----
----With `player`, the kind of device that player joined with, `nil` until
----they join. A player on the touch overlay reads as the keyboard.
----@param player? integer  1 to 4; omitted or nil = anyone
----@return string  one of input.SOURCE_KEYBOARD / input.SOURCE_GAMEPAD; `nil` only for a `player` who hasn't joined
-function input.last_source(player) end
-
----True while a player has a device. A device (the keyboard, the touch
----overlay, or one gamepad) that belongs to nobody joins the first time it
----presses an action, as the lowest free player number, and that press
----already counts as the player's. A gamepad that disconnects frees its
----number. Presses in the pause menu join nobody. The engine doesn't pause
----when a player leaves: check this to decide.
----
----Any `player` that isn't a whole number from 1 to 4 raises an argument
----error, here and in every input function that takes one.
----@param player integer  1 to 4
----@return boolean
-function input.joined(player) end
-
----Frees every player number, for the moment a join screen opens. Each
----device joins again on its next press; a button already held doesn't
----count. A reset does this too, live reload doesn't.
-function input.clear_players() end
-
----Analog stick `n` (1 = left, 2 = right) as two values, `x, y`, each in
-----1..1 (x grows right, y grows down, like screen coords). A radial
----deadzone swallows drift: a resting stick reads exactly `0, 0` and the
----range past the deadzone is rescaled so small tilts start from zero and
----full tilt reads length 1. With several pads connected it reads the
----most recently active one, the same pad that drives the glyphs. The
----left stick also fires the direction actions as before.
----
----Keyboard and touch fallback: when the last source isn't a pad, stick 1
----reads the held direction actions (WASD or the touch d-pad) and stick 2
----the held arrow keys, each as ±1 per axis (diagonals normalised to
----length 1). On touch, `_config()`'s `touch_stick` adds a stick to the
----overlay for either one (a finger on it wins over any source); without
----the right one, stick 2 reads `0, 0` there. An arrow
----key bound to an action, by the player or by the game's `default_keys`,
----stops feeding stick 2. To tell a real
----analog pad from the fallback, check
----`input.last_source() == input.SOURCE_GAMEPAD`.
----
----With `player`, reads that player's own device, and `0, 0` until they
----join.
----
----Any `n` other than 1 or 2 raises an argument error.
----@param n integer  1 (left stick) or 2 (right stick)
----@param player? integer  1 to 4; omitted or nil = anyone
----@return number x  -1 (left) .. 1 (right)
----@return number y  -1 (up) .. 1 (down)
-function input.stick(n, player) end
-
----Analog trigger `n` (1 = left / L2, 2 = right / R2) as a number in
----0..1, from released to fully pulled. The `L2` and `R2` actions fire
----once their trigger reaches 0.5, so a game that only wants buttons never
----needs this. Pads that report their triggers as buttons read 0 or 1.
----So does every pad where the platform reports no analog trigger axis
----(web browsers, Android before the pad's first motion event); there
----`L2`/`R2` fire at the platform's own press point, not at half pull.
----With several pads connected it reads the most recently active one, the
----same pad that drives the glyphs.
----
----On a pad it reads the physical trigger, whatever `L2` and `R2` are
----bound to: `input.trigger(1)` is the left trigger even in a game or for
----a player that swaps them.
----
----Keyboard and touch fallback: when the last source isn't a pad, it
----reads 1 while the `L2`/`R2` action is held and 0 otherwise.
----
----With `player`, reads that player's own device, and 0 until they join.
----
----Any `n` other than 1 or 2 raises an argument error.
----@param n integer  1 (left trigger) or 2 (right trigger)
----@param player? integer  1 to 4; omitted or nil = anyone
----@return number  0 (released) .. 1 (fully pulled)
-function input.trigger(n, player) end
-
----Cursor position in game-space pixels (so it lines up with `gfx.*`
----coords regardless of window size or pixel-perfect scaling). Returns
----two values: `x, y`. When the cursor sits over the letterbox bars,
----the values fall outside `0..neko.GAME_W` / `0..neko.GAME_H` —
----bounds-check before treating them as in-game coords.
----@return integer x  game-space x in pixels
----@return integer y  game-space y in pixels
-function input.mouse() end
-
----How far the mouse moved this frame, in game-space pixels: positive to
----the right and down, with fractions. Use it to steer by movement, with
----the mouse held by `input.set_mouse_grabbed(true)`: unlike
----`input.mouse()`, it doesn't stop at the sides of the view. To point at
----something, use `input.mouse()`.
----
----Returns `0, 0` while the game isn't being played (the pause menu, a
----script error, another window in front) and in the first frame after, in
----the frame the mouse is taken or let go, while a finger touches the
----screen, on Android, and in `nekomata check`.
----@return number dx
----@return number dy
-function input.mouse_delta() end
-
----Returns true while the given mouse button is held.
----@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
----@return boolean
-function input.mouse_held(button) end
-
----True when the cursor is inside the window and over the rectangle at
----`x, y` sized `w` x `h`, in game-space pixels (the same coords as
----`input.mouse` and `gfx.*`). Left/top edges are inside, right/bottom
----edges (`x + w`, `y + h`) are outside. Pass the whole game area,
----`0, 0, neko.GAME_W, neko.GAME_H`, to check the cursor is over the
----play area rather than the letterbox bars.
----@param x number  left edge, game-space pixels
----@param y number  top edge, game-space pixels
----@param w number  width in game-space pixels
----@param h number  height in game-space pixels
----@return boolean
-function input.mouse_over(x, y, w, h) end
-
----Returns true the frame the given mouse button first went down.
----@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
----@return boolean
-function input.mouse_pressed(button) end
-
----Returns true the frame the given mouse button first went up
----(transitioned from held to released).
----@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
----@return boolean
-function input.mouse_released(button) end
-
----Per-frame vertical scroll delta. Positive when scrolled up this
----frame, negative when down, 0 when no scroll. Floats are supported,
----so trackpad swipes can emit fractional values; match against `> 0`
----/ `< 0` rather than equality with 1 / -1.
----@return number
-function input.mouse_scroll() end
-
----Position of touch point `i` in game-space pixels, or `nil` when no
----finger has that index. Each finger keeps its 1-based index until it
----lifts, even when another finger lifts first; a new finger takes the
----lowest free index. On the frame a finger lifts, this still returns
----where it lifted. Positions use the same letterbox inversion as
----`input.mouse`, so a touch on the bars falls outside
----`0..neko.GAME_W` / `0..neko.GAME_H`. Indices outside
----`1..input.MAX_TOUCHES` read as no touch. Native desktop reports no
----touch points. Loop `for i = 1, input.MAX_TOUCHES` to visit them all.
----@param i integer  touch index, 1..input.MAX_TOUCHES
----@return integer? x  game-space x in pixels, nil when no touch
----@return integer? y  game-space y in pixels
-function input.touch(i) end
-
----Returns true while touch point `i` is down.
----@param i integer  touch index, 1..input.MAX_TOUCHES
----@return boolean
-function input.touch_held(i) end
-
----Returns true only on the frame touch point `i`'s finger lands.
----@param i integer  touch index, 1..input.MAX_TOUCHES
----@return boolean
-function input.touch_pressed(i) end
-
----Returns true only on the frame touch point `i`'s finger lifts.
----`input.touch(i)` still reports the lift position on that frame.
----@param i integer  touch index, 1..input.MAX_TOUCHES
----@return boolean
-function input.touch_released(i) end
+function input.key_pressed(key) end
 
 ---Returns true while the given keyboard key is held.
 ---
@@ -1427,12 +1812,6 @@ function input.touch_released(i) end
 ---@return boolean
 function input.key_held(key) end
 
----Returns true the frame the given keyboard key first went down. See
----`input.key_held` for the bypass-the-keymap caveat.
----@param key integer  one of the input.KEY_* constants
----@return boolean
-function input.key_pressed(key) end
-
 ---Returns true the frame the given keyboard key first went up
 ---(transitioned from held to released). See `input.key_held` for the
 ---bypass-the-keymap caveat.
@@ -1440,392 +1819,7 @@ function input.key_pressed(key) end
 ---@return boolean
 function input.key_released(key) end
 
----Show or hide the OS cursor over the game window. Persists until
----changed. Callable from `_init` so games can hide the cursor before
----the first frame draws (e.g. when rendering a custom in-game cursor).
----@param visible boolean  true to show, false to hide
-function input.set_mouse_visible(visible) end
-
----Returns true when the OS cursor is currently shown over the window.
----Reflects the latest `input.set_mouse_visible` call synchronously, so
----it's safe to use as part of a toggle:
----`input.set_mouse_visible(not input.mouse_visible())`.
----@return boolean
-function input.mouse_visible() end
-
----Keep the mouse inside the game view, or let it go. While it is held, the
----OS cursor is hidden, and `input.mouse()` still follows the movement but
----stops at the sides of the view, so draw a cursor of your own.
----
----The engine lets go by itself in the pause menu, on a script error and
----while another window is in front, then takes the mouse again. A reset
----lets go for good. On the web the browser gives the mouse on the next
----click or key press, and Esc takes it back and opens the pause menu.
----@param grabbed boolean  true to hold the mouse, false to let it go
-function input.set_mouse_grabbed(grabbed) end
-
----Returns true while the mouse is held inside the game view. After
----`input.set_mouse_grabbed(true)` it turns true on the next frame, or on
----the web once the browser agrees: until then, ask the player to click.
----@return boolean
-function input.mouse_grabbed() end
-
----Engine-level info. The per-domain APIs (`gfx`, `input`) are top-level
----globals, not fields on this table.
----@class Nekomata
----@field GAME_W      number   game render width in pixels
----@field GAME_H      number   game render height in pixels
----@field SPRITE_SIZE integer  side length, in pixels, of one cell in `sprites.png` (drives `gfx.spr` indexing)
----@field PLATFORM    string   build target: "web" | "android" | "macos" | "linux" | "windows" | "unknown"
----@field IS_DEV      boolean  true under `nekomata dev`; false for `nekomata run` and compiled binaries
----@field IS_RELEASE  boolean  inverse of IS_DEV; true for `nekomata run` and compiled binaries
----@field VERSION     string   version of the engine that runs the game, as text: "4.4.0", or "4.4.0-dev" between releases
----@field elapsed     number   wall-clock seconds since session start; updated once per frame before _update
-neko = {}
-
----Measures `text` in the game's font and returns its rendered size
----in pixels, exactly as `gfx.text_ex` draws it at `scale` and
----`spacing`. Returns two values: `width, height`. Available from any
----callback (`_init`, `_update`, `_draw`) — useful for pre-computing
----layout once in `_init` and reusing the result every frame.
----@param text     string   string to measure
----@param scale?   number   font-size multiplier, as in `gfx.text_ex`; defaults to `1`
----@param spacing? number   letter spacing in font pixels, as in `gfx.text_ex`; defaults to `0`
----@return integer width   pixel width
----@return integer height  pixel height (the font's line height times `scale`)
-function neko.measure_text(text, scale, spacing) end
-
----Pretty-prints any Lua value to a string. Tables are recursed with
----sorted keys; arrays render in order; cycles render as `<cycle>`;
----non-serializable values (functions, userdata, threads) render as
----placeholders. Pair with `print(neko.dump(state))` for terminal
----debugging or feed the result into `gfx.text` to draw it on screen.
----@param v any  the value to inspect
----@return string pretty  human-readable Lua-ish source for `v`
-function neko.dump(v) end
-
----Persist a Lua table as JSON. Saves are per-game, namespaced by
----`game_id` from `_config()`. One file per game; nest your own
----structure inside (settings, run state, unlocks).
----@param t table   table to serialize. functions, userdata, NaN, and cycles error
-function neko.save(t) end
-
----Read the persisted save table back. Returns `nil` on first run
----(no save file). Idiomatic call: `state = neko.load() or { ... defaults ... }`.
----@return table?
-function neko.load() end
-
----Reads a JSON file from the project's `data/` dir and returns it
----as a Lua table. `path` is forward-slash-separated and relative to
----`data/` (e.g. `"levels/01.json"`). Bundled by `nekomata export`, so
----the same call works in dev and shipped builds. Live-reload-aware:
----editing any file under `data/` triggers a script reload, so
----top-level `local levels = neko.read_json("levels.json")` picks
----up new bytes without F5.
----@param path string  forward-slash path under `data/`, e.g. `"levels/01.json"`
----@return table
-function neko.read_json(path) end
-
----Reads a text file from the project's `data/` dir as a UTF-8
----string. Same path rules as `neko.read_json` (forward slashes,
----under `data/`, bundled by `nekomata export`). Use this for plain
----text (dialog scripts, CSV grids, hand-rolled formats) and split /
----parse in Lua.
----@param path string  forward-slash path under `data/`, e.g. `"dialog/intro.txt"`
----@return string
-function neko.read_text(path) end
-
----Serializes a Lua table to a pretty-printed JSON string. Shares its
----shape validator with `neko.save`, so the same rules apply: keys
----must be all strings or a dense `1..n` integer array; functions,
----userdata, NaN, and cycles raise an error. Useful for devtools
----overlays, structured logs, and any place you want JSON without
----going through the save file. Pair with `neko.read_json` for a
----read/encode story; `neko.dump` is the cycle-tolerant
----pretty-printer for ad-hoc debugging.
----@param t table   table to serialize
----@return string json  pretty-printed JSON
-function neko.to_json(t) end
-
----Register a custom row on the pause menu's Top view, between
----Continue and Settings. Up to 3 items can be registered; calls past
----the cap raise a Lua error. Registering a label that already exists
----replaces that row's callback and keeps its position, so calling this
----again (for example on every live reload) never adds a duplicate.
----Items auto-clear before each `_init` re-run so registrations in
----`_init` start fresh every reset.
----
----The callback fires when the player picks the row. The menu closes
----after the callback returns; return Lua `true` to keep it open
----(useful for toggles like "Mute").
----@param label string    label drawn on the row
----@param callback fun(): boolean?  called on selection; return true to keep the menu open
-function neko.menu_item(label, callback) end
-
----Wipes every Lua-registered menu item. Rarely needed in practice:
----items auto-clear on `_init` re-run. Call manually if you want to
----swap the registered items mid-game.
-function neko.clear_menu_items() end
-
----Flips fullscreen state and persists to `settings.json`. Same effect
----as the pause-menu Fullscreen row and the Alt+Enter shortcut, so all
----three paths stay in sync. The actual window flip happens at the
----next frame start; this call's return value reflects the new state
----immediately so `if neko.toggle_fullscreen() then ... end` reads
----naturally.
----@return boolean fullscreen  true if fullscreen is now on
-function neko.toggle_fullscreen() end
-
----Returns whether the window is currently fullscreen. Useful for
----rendering a "Fullscreen: On/Off" row in a custom settings menu.
----@return boolean
-function neko.is_fullscreen() end
-
----Terminate the main loop the same way the pause-menu Quit row and
----Shift+Esc do. Intended for custom in-game menus. On web the
----internal flag still flips but the emscripten main loop owns
----lifetime, so the canvas freezes on the last frame rather than
----tearing down the page; gate with `neko.PLATFORM == "web"` if your
----menu shouldn't offer a quit option there.
-function neko.quit() end
-
----Named values shown live in the debug overlay. The backtick key
----toggles the overlay, which shows the frame rate and, in dev mode
----only, one row per key in the order each key was first set. Rows
----clear on reset (F5) and survive live reload.
----@class Nekomata.Debug
-neko.debug = {}
-
----Sets the row for `key`, adding it at the bottom the first time.
----`value` is turned into text the same way `gfx.text` does it, so
----numbers, booleans and nil need no `tostring`. Works in shipped games
----too; the rows just aren't drawn there.
----@param key string
----@param value any
-function neko.debug.set(key, value) end
-
----Returns the text last set for `key`, or nil if it was never set.
----@param key string
----@return string?
-function neko.debug.get(key) end
-
----A key `_config().default_keys` can name: every key a player can bind.
----@alias Nekomata.Key "A"|"B"|"C"|"D"|"E"|"F"|"G"|"H"|"I"|"J"|"K"|"L"|"M"|"N"|"O"|"P"|"Q"|"R"|"S"|"T"|"U"|"V"|"W"|"X"|"Y"|"Z"|"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"Left"|"Right"|"Up"|"Down"|"Space"|"Tab"|"Period"|"Comma"|"Slash"|"Apostrophe"|"Semicolon"|"Minus"|"Equal"|"LeftBracket"|"RightBracket"|"Backslash"|"Backtick"|"Insert"|"Home"|"End"|"PageUp"|"PageDown"
-
----A gamepad button `_config().default_pad` can name, by its place on the pad: every button a player can bind.
----@alias Nekomata.PadButton "DpadLeft"|"DpadRight"|"DpadUp"|"DpadDown"|"FaceDown"|"FaceRight"|"FaceUp"|"FaceLeft"|"L1"|"L2"|"R1"|"R2"|"Select"
-
----@class Nekomata.DefaultKeys
----@field LEFT? Nekomata.Key
----@field RIGHT? Nekomata.Key
----@field UP? Nekomata.Key
----@field DOWN? Nekomata.Key
----@field BTN1? Nekomata.Key
----@field BTN2? Nekomata.Key
----@field BTN3? Nekomata.Key
----@field BTN4? Nekomata.Key
----@field L1? Nekomata.Key
----@field L2? Nekomata.Key
----@field R1? Nekomata.Key
----@field R2? Nekomata.Key
----@field SELECT? Nekomata.Key
-
----@class Nekomata.DefaultPad
----@field LEFT? Nekomata.PadButton
----@field RIGHT? Nekomata.PadButton
----@field UP? Nekomata.PadButton
----@field DOWN? Nekomata.PadButton
----@field BTN1? Nekomata.PadButton
----@field BTN2? Nekomata.PadButton
----@field BTN3? Nekomata.PadButton
----@field BTN4? Nekomata.PadButton
----@field L1? Nekomata.PadButton
----@field L2? Nekomata.PadButton
----@field R1? Nekomata.PadButton
----@field R2? Nekomata.PadButton
----@field SELECT? Nekomata.PadButton
-
----@class Nekomata.ActionNames
----@field LEFT? string
----@field RIGHT? string
----@field UP? string
----@field DOWN? string
----@field BTN1? string
----@field BTN2? string
----@field BTN3? string
----@field BTN4? string
----@field L1? string
----@field L2? string
----@field R1? string
----@field R2? string
----@field SELECT? string
-
----Config table returned by `_config()`. All fields optional except
----`game_id`, which is only required if you call `neko.save` /
----`neko.load`. Missing fields fall back to engine defaults.
----@class Nekomata.Config
----@field name? string  display name. Window title, macOS .app bundle directory, and (slugged) archive/binary names on `nekomata export` (default: project directory name)
----@field pixel_perfect? boolean false (default) = any scale that fits the window while preserving aspect ratio; true = integer scale only with letterbox bars
----@field game_id? string  reverse-DNS identifier (e.g. "com.you.mygame"), required for save/load
----@field icon? integer  1-based tile index into sprites.png to use as the window icon (same indexing as gfx.spr); omit for the default Nekomata cat icon
----@field game_width? number  game render width in pixels (default 320). Tested range 160..640
----@field game_height? number  game render height in pixels (default 180). Tested range 90..360
----@field sprite_size? integer  side length, in pixels, of one cell in sprites.png (default 16). Drives gfx.spr indexing, the sheet editor's grid, and the window-icon slicer. sprites.png must be a multiple of this value on both axes. Keep sprites.png within 8192px on each axis: GPUs cap texture size (often 8192 on web and older hardware), and sprites past the limit render as black squares. Lay many frames out as a grid of rows, not one very wide row; the engine warns at load when a sheet is too large.
----@field pause_menu? boolean  true (default) = engine handles Esc/P/Enter/Start, and Back on Android, to open the built-in pause overlay; false = those keys flow through to user code so games can roll their own menu. With it off you also give up keyboard remap UI, the Input Tester, and gamepad-driven menu nav. `neko.menu_item` registrations no longer render. Suitable for keyboard-driven prototypes.
----@field initial_fullscreen? boolean  false (default) = launch windowed; true = launch fullscreen on a player's first run. Only the default: once the player toggles fullscreen, their saved choice wins.
----@field pause_on_focus_lost? boolean  true (default) = `_update` stops while the window is unfocused, resuming on refocus; `_draw` keeps running and audio keeps playing. false = keep updating in the background (e.g. idle games). Either way the gamepad is ignored while unfocused.
----@field network? boolean  false (default); true = network access: the game may open connections with `net.connect`
----@field max_fps? integer  the frame cap: the most frames per second the game runs, a positive whole number (default 60). No uncapped value. `dt` stays the real frame time, so game speed doesn't depend on it. Applied on every platform. On web, frames run on a subset of the display's refreshes, so where the refresh rate isn't a multiple of the cap (144 Hz at 60) frames show for an uneven number of refreshes, a slight judder; a display slower than the cap runs at its own rate
----@field default_keys? Nekomata.DefaultKeys  the keys players start with, e.g. `{ BTN1 = "K", BTN2 = "L" }`: an action's name to a key's. An action left out keeps the engine's key, unless another action takes it here. The player's own remaps win, and resetting them returns to these. A mistake is reported and skipped (default: the engine's keys)
----@field default_pad? Nekomata.DefaultPad  the gamepad buttons players start with, e.g. `{ L2 = "R2", R2 = "L2" }`, as `default_keys` for keys. Buttons are named by their place on the pad, so an action listed here fires from the same place on every pad, with no Nintendo swap (default: the engine's buttons)
----@field action_names? Nekomata.ActionNames  what the game calls its actions, e.g. `{ L1 = "Left arm", BTN1 = "Start" }`: Configure Keys, Configure Gamepad and the Input Tester show these names, and only the actions listed here. BTN1 and BTN2 always show, because the pause menu uses them. Everywhere else an action keeps its own name. A mistake is reported and skipped (default: all 13 actions, under their own names)
----@field touch_buttons? integer[]  input actions (`input.LEFT` … `input.SELECT`) to show as on-screen touch buttons: a d-pad bottom-left (or a stick, see `touch_stick`), the BTN1–4 face diamond bottom-right (BTN1 south, BTN2 east, BTN3 north, BTN4 west), L1/R1 in the top corners with L2/R2 just inside them, and SELECT left of the pause button, pressing actions like a gamepad. They show from the first frame on Android and in a browser whose main pointer is a finger, and in other browsers from the first touch. A finger that lands on a button is absent from `input.touch` and the mouse. An image named `touch_<ACTION>` (e.g. `touch_BTN1`) replaces that button's default look, stretched to fit. With the pause menu on, a pause button sits top-centre and opens it like Esc (skin: `touch_PAUSE`); the overlay d-pad and BTN1/BTN2 navigate the menu, and without a d-pad the player taps its rows. Missing or empty = no overlay
----@field touch_stick? boolean|"left"|"right"|"both"  analog sticks on the touch overlay (default false). "left" = one for moving: it feeds `input.stick(1)`, holds LEFT, RIGHT, UP and DOWN as a gamepad's left stick does, and takes the d-pad's place, so directions in `touch_buttons` get no button. "right", or true = one for aiming: it feeds `input.stick(2)`. "both" = both. A finger landing in a stick's half of the screen, off every button, becomes its centre, and its drag reads through the pad's radial deadzone, full tilt about an eighth of the short side away. While held, it wins over any other source. One finger per stick; it's absent from `input.touch` and the mouse and presses no button. The sticks rest, and don't start, while the pause menu is open. Skins: `touch_STICK` (base) and `touch_KNOB`; the left one also shows faintly at rest. With a stick, the overlay and its pause button appear even without `touch_buttons`
----@field android_version_code? integer  Android only: the APK's version code, a whole number from 1 to 2100000000 that must go up with every release so Android installs it as an update (default 1)
----@field android_version_name? string  Android only: the version players see, e.g. "1.2.0" (default "1.0")
----@field lua_vm? "lua55"|"luajit"  the Lua VM the game runs on. "lua55" (default) = Lua 5.5 everywhere; "luajit" = LuaJIT on Linux x64 and Windows x64 (`nekomata run`/`dev` hand the game to the `nekomata-jit` next to them), Lua 5.5 everywhere else, so the game must run on both
----@field export_exclude? string[]  files and folders `nekomata export` leaves out of the game, e.g. `{ "tests", "tests.lua" }`: paths from the project's folder with `/` separators, a folder with everything under it. No wildcards. Development still sees them (default: nothing left out)
----@field orientation? "landscape"|"portrait"|"sensor"  Android only: which way the screen faces. "landscape" (default) = either landscape direction, "portrait" = upright portrait, "sensor" = whichever way the phone is held. The app always runs full-screen, with the status and navigation bars hidden
-
----Optional. Returns engine config read once before the window opens.
----Omit if the defaults are fine.
----@return Nekomata.Config?
-function _config() end
-
----Called once when the game starts. Use for loading assets and initializing state.
-function _init() end
-
----Called every frame to update game state. Runs before _draw.
----@param dt number  delta-time: seconds since last frame
-function _update(dt) end
-
----Called every frame to render. Runs after _update.
----@param dt number  delta-time: seconds since last frame
-function _draw(dt) end
-
----@class Nekomata.Vec2
----@field x number
----@field y number
-
----@class Nekomata.Rect
----@field x number
----@field y number
----@field w number
----@field h number
-
----@class Nekomata.Size
----@field w number
----@field h number
-
----@class Nekomata.Circ
----@field x number
----@field y number
----@field r number
-
----Animation playback mode: `"loop"` wraps forever; `"once"` plays one
----pass and holds its last animation frame.
----@alias Nekomata.AnimationMode "loop"|"once"
-
----One step of an animation: a sprite index held for `ms` milliseconds.
----@class Nekomata.AnimationFrame
----@field spr integer  1-based sprite index, as `gfx.spr` takes
----@field ms integer  how long the frame shows, in milliseconds (at least 1)
----@field event? string  animation event fired as the frame starts
-
----An animation: an ordered list of animation frames and how it plays
----past its last one. Animation files under `animations/` return a table
----of these by name (ADR 0015).
----@class Nekomata.Animation
----@field mode Nekomata.AnimationMode
----@field frames Nekomata.AnimationFrame[]
-
----Animation playback. Pure functions of time: they keep no state, so
----many sprites can share one animation, each offset by its own phase.
----Drive `t` from a clock summed from `dt`, not `neko.elapsed`, so
----animations respect slow-mo, hitstop and the pause menu.
----@class Nekomata.Anim
-anim = {}
-
----Returns the sprite index of the animation frame showing at `t`
----seconds. A `"loop"` animation wraps, negative `t` included; a
----`"once"` animation holds its last frame from its end onward. Returns
----nil for an animation with no frames.
----@param a Nekomata.Animation
----@param t number  seconds since the animation started
----@return integer? spr
-function anim.frame(a, t) end
-
----Returns the animation events of frames whose start falls in the
----half-open range `[t0, t1)` seconds, in time order. A `"loop"`
----animation reports every cycle the range spans; a `"once"` animation
----only its first pass. An empty or backward range returns `{}`. Passing
----consecutive ranges (`t_prev, t`) reports each event exactly once.
----An animation with no events returns `{}` over any range. Raises an
----error if the range spans more than 10000 cycles of a `"loop"`
----animation with events (a 1 ms cycle still allows a 10 s range).
----@param a Nekomata.Animation
----@param t0 number  range start, seconds (inclusive)
----@param t1 number  range end, seconds (exclusive)
----@return string[] events
-function anim.events(a, t0, t1) end
-
----An animation player: plays one animation at a time from a set of
----animations by name, on its own clock advanced by the `dt` you give
----`update`. Keep it in `State`: it holds only plain fields and looks the
----animation up by name on every call, so it survives live reload and a
----re-saved animation file takes effect without F5.
----@class Nekomata.AnimationPlayer
----@field name string?  the animation playing, nil before the first `play`
----@field t number  seconds since the animation started
----@field speed number  clock multiplier (default 1); 0 freezes, 2 doubles
-local AnimationPlayer = {}
-
----Returns an animation player for `set`, a table of animations by name,
----usually an animation file: `anim.player(require("animations.hero"))`.
----Nothing plays until the first `play`.
----@param set table<string, Nekomata.Animation>
----@return Nekomata.AnimationPlayer
-function anim.player(set) end
-
----Plays animation `name` from `set`. Playing the animation already
----playing does nothing unless `restart` is true; a new name or a restart
----starts from its first frame, and the next `update` reports that
----frame's animation event. Raises an error naming `name` and listing the
----animations that exist if `set` has no such animation.
----@param name string
----@param restart? boolean
-function AnimationPlayer:play(name, restart) end
-
----Advances the clock by `dt * speed` seconds and returns the animation
----events crossed, in time order. Pass the game's `dt`, so slow-mo,
----hitstop and the pause menu slow or stop the animation too. Raises the
----`anim.events` error if one update spans more than 10000 cycles of a
----`"loop"` animation with events.
----@param dt number  seconds
----@return string[] events
-function AnimationPlayer:update(dt) end
-
----The sprite index showing now, or nil before the first `play`.
----@return integer? spr
-function AnimationPlayer:spr() end
-
----True once a `"once"` animation has reached its end (it then holds its
----last frame). Always false for a `"loop"` animation. Given `name`, true
----only when `name` is the current animation, so `p:done("attack")` is
----`p.name == "attack" and p:done()`. Raises the `play` error if `set`
----has no animation `name`.
----@param name? string
----@return boolean
-function AnimationPlayer:done(name) end
-
----True from a `play` until a `"once"` animation reaches its end; a
----`"loop"` animation plays on, and `speed = 0` does not end it. False
----before the first `play`. Given `name`, true only when `name` is the
----current animation, so `not p:playing("attack")` holds input until an
----attack ends. Raises the `play` error if `set` has no animation `name`.
----@param name? string
----@return boolean
-function AnimationPlayer:playing(name) end
+-- ## Util: math
 
 ---Drop-in math/geometry helpers. Pure Lua, no engine state. Source
 ---lives in `runtime/util.lua` — read it for full implementations or
@@ -1868,6 +1862,21 @@ function util.approach(current, target, max_delta) end
 ---@return number
 function util.lerp(a, b, t) end
 
+---Remaps the value `v` from the range [start_a, end_a] into the
+---range [start_b, end_b]
+---Useful for converting between different value ranges, like
+---from [-1; 1] to [0; 1] or from [0; 1] to [0; 255]
+---Example: `util.remap(128, 0,256, 0,100)` will return 50,
+---because 128 is exactly at half of the range 0 - 256 and the
+---half of the second range (0 - 100) is 50
+---@param v number  value
+---@param start_a number
+---@param end_a number
+---@param start_b number
+---@param end_b number
+---@return number
+function util.remap(v, start_a, end_a, start_b, end_b) end
+
 ---Wraps `v` into `[lo, hi)`. Useful for cyclic values like angles or
 ---looped indexing. Works for negative `v`: `util.wrap(-1, 0, 4) == 3`.
 ---@param v number
@@ -1884,20 +1893,75 @@ function util.wrap(v, lo, hi) end
 ---@return boolean
 function util.flash(t, hz) end
 
----Remaps the value `v` from the range [start_a, end_a] into the
----range [start_b, end_b]
----Useful for converting between different value ranges, like
----from [-1; 1] to [0; 1] or from [0; 1] to [0; 255]
----Example: `util.remap(128, 0,256, 0,100)` will return 50,
----because 128 is exactly at half of the range 0 - 256 and the
----half of the second range (0 - 100) is 50
----@param v number  value
----@param start_a number
----@param end_a number
----@param start_b number
----@param end_b number
+-- ## Util: easing
+
+---Easing curves. Each takes progress `t` in `[0, 1]` and returns the
+---eased progress, mapping 0 to 0 and 1 to 1 exactly, so a tween lands
+---on both ends: `util.lerp(a, b, util.ease.sine_in_out(t))`. `_in`
+---starts slow, `_out` ends slow, `_in_out` does both and passes 0.5 at
+---the halfway point. A plain table: add or override curves by
+---assigning to it.
+---@class Nekomata.Ease
+util.ease = {}
+
+---Sine ease-in: starts slow, ends fast.
+---@param t number  progress in `[0, 1]`
 ---@return number
-function util.remap(v, start_a, end_a, start_b, end_b) end
+function util.ease.sine_in(t) end
+
+---Sine ease-out: starts fast, ends slow.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.sine_out(t) end
+
+---Sine ease-in-out: slow at both ends, 0.5 at `t = 0.5`.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.sine_in_out(t) end
+
+---Circular ease-in: sharper than sine, starts very slow.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.circ_in(t) end
+
+---Circular ease-out: sharper than sine, ends very slow.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.circ_out(t) end
+
+---Circular ease-in-out: slow at both ends, 0.5 at `t = 0.5`.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.circ_in_out(t) end
+
+---Exponential ease-in: barely moves, then rushes to the end.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.expo_in(t) end
+
+---Exponential ease-out: rushes off the start, then settles.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.expo_out(t) end
+
+---Exponential ease-in-out: the sharpest `_in_out`, 0.5 at `t = 0.5`.
+---@param t number  progress in `[0, 1]`
+---@return number
+function util.ease.expo_in_out(t) end
+
+-- ## Util: vectors
+
+---@class Nekomata.Vec2
+---@field x number
+---@field y number
+
+---Builds a vector at `angle` (radians) with magnitude `len`. `len`
+---defaults to 1 for a unit vector. Pair with `math.atan(dy, dx)` to
+---convert any direction into a velocity.
+---@param angle number  radians
+---@param len? number   magnitude (default 1)
+---@return Nekomata.Vec2
+function util.vec_from_angle(angle, len) end
 
 ---Normalizes a `{x, y}` vector to unit length. Returns a new table;
 ---the input is unchanged. A zero vector returns `{x = 0, y = 0}`.
@@ -1919,13 +1983,18 @@ function util.vec_dist(a, b) end
 ---@return number
 function util.vec_dist_sq(a, b) end
 
----Builds a vector at `angle` (radians) with magnitude `len`. `len`
----defaults to 1 for a unit vector. Pair with `math.atan(dy, dx)` to
----convert any direction into a velocity.
----@param angle number  radians
----@param len? number   magnitude (default 1)
----@return Nekomata.Vec2
-function util.vec_from_angle(angle, len) end
+-- ## Util: overlaps
+
+---@class Nekomata.Rect
+---@field x number
+---@field y number
+---@field w number
+---@field h number
+
+---@class Nekomata.Circ
+---@field x number
+---@field y number
+---@field r number
 
 ---True when the `{x, y}` point is inside the rect `{x, y, w, h}`.
 ---Half-open: left/top edges are inside, right/bottom edges are
@@ -1962,6 +2031,74 @@ function util.circ_overlap(a, b) end
 ---@param r Nekomata.Rect
 ---@return boolean
 function util.circ_rect_overlap(c, r) end
+
+-- ## Util: layout
+
+---@class Nekomata.Size
+---@field w number
+---@field h number
+
+---Placement on one axis: at the start (left or top), centred (rounded
+---down to a whole pixel), or at the end (right or bottom).
+---@alias Nekomata.LayoutPlace "start"|"center"|"end"
+
+---@class Nekomata.GridOpts
+---@field gap? number  pixels between cells on both axes, 0 or more; default 0
+---@field gap_x? number  pixels between columns; default `gap`
+---@field gap_y? number  pixels between rows; default `gap`
+
+---Splits `bounds` into `cols * rows` cells with `opts.gap` pixels between
+---them and returns the cell rects in row-major order: cell `(col, row)`
+---is at index `(row - 1) * cols + col`. The cells fill `bounds` exactly;
+---space that doesn't divide evenly goes one pixel at a time, so cells
+---differ by at most a pixel. Gaps that leave the cells no room raise an
+---error. Draws nothing.
+---```lua
+---for i, cell in ipairs(util.grid({ x = 8, y = 8, w = 144, h = 64 }, 4, 2, { gap = 4 })) do
+---  gfx.rect(cell.x, cell.y, cell.w, cell.h, gfx.COLOR_WHITE)
+---end
+---```
+---@param bounds Nekomata.Rect
+---@param cols integer  columns, 1 or more
+---@param rows integer  rows, 1 or more
+---@param opts? Nekomata.GridOpts
+---@return Nekomata.Rect[] cells  new tables, row-major
+function util.grid(bounds, cols, rows, opts) end
+
+---@class Nekomata.StackOpts
+---@field gap? number  pixels between items, 0 or more; default 0
+---@field align? Nekomata.LayoutPlace  where each item sits across the stack; default "start"
+---@field justify? Nekomata.LayoutPlace  where the whole stack sits along `bounds`; default "start"
+
+---Stacks items top to bottom inside `bounds`, `opts.gap` pixels apart,
+---and returns their rects in order. Each entry of `sizes` is a `{w, h}`
+---table, or a bare number: a height that fills the bounds' width; sizes
+---are 0 or more.
+---`opts.align` places each item across (left, centre, right);
+---`opts.justify` places the whole stack down `bounds` (top, centre,
+---bottom). A stack taller than `bounds` overflows it. Draws nothing.
+---```lua
+---local buttons = util.vstack({ x = 0, y = 0, w = neko.GAME_W, h = neko.GAME_H },
+---  { { w = 80, h = 16 }, { w = 80, h = 16 } }, { gap = 4, align = "center", justify = "center" })
+---```
+---@param bounds Nekomata.Rect
+---@param sizes (Nekomata.Size|number)[]
+---@param opts? Nekomata.StackOpts
+---@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
+function util.vstack(bounds, sizes, opts) end
+
+---Stacks items left to right inside `bounds`: `util.vstack` on its side.
+---A bare number in `sizes` is a width that fills the bounds' height;
+---`opts.align` places each item down (top, centre, bottom) and
+---`opts.justify` places the whole stack across (left, centre, right).
+---Draws nothing.
+---@param bounds Nekomata.Rect
+---@param sizes (Nekomata.Size|number)[]
+---@param opts? Nekomata.StackOpts
+---@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
+function util.hstack(bounds, sizes, opts) end
+
+-- ## Util: camera follow
 
 ---A camera follow: moves a camera position toward a target through a
 ---deadzone, with optional smoothing, kept inside level bounds. Keep it in
@@ -2027,6 +2164,8 @@ function CameraFollow:update(tx, ty, dt) end
 ---@param tx number
 ---@param ty number
 function CameraFollow:snap(tx, ty) end
+
+-- ## Util: timers and cooldowns
 
 ---A countdown timer: runs for `duration` seconds and reports the one
 ---`update` where it runs out. Keep it in `State` and advance it in
@@ -2112,6 +2251,8 @@ function Cooldown:ready() end
 ---@param duration? number  seconds, 0 or more
 function Cooldown:reset(duration) end
 
+-- ## Util: stepper
+
 ---A stepper: tells a game whose rules are counted in frames how many
 ---fixed steps to run in each `_update`, so it plays at the same speed on
 ---any display. Keep it in `State`. It holds only plain fields and no
@@ -2147,6 +2288,8 @@ function util.stepper(rate) end
 ---@param dt number  seconds, 0 or more
 ---@return integer steps
 function Stepper:update(dt) end
+
+-- ## Util: state machines
 
 ---One state of a state machine: optional callbacks, each given the
 ---owner first. `update` and `enter` may return a state name to change to.
@@ -2220,181 +2363,160 @@ function StateMachine:draw(owner, ...) end
 ---@return string|nil
 function StateMachine:current(owner) end
 
----Placement on one axis: at the start (left or top), centred (rounded
----down to a whole pixel), or at the end (right or bottom).
----@alias Nekomata.LayoutPlace "start"|"center"|"end"
+-- ## Engine: game and platform
 
----@class Nekomata.GridOpts
----@field gap? number  pixels between cells on both axes, 0 or more; default 0
----@field gap_x? number  pixels between columns; default `gap`
----@field gap_y? number  pixels between rows; default `gap`
+---Engine-level info. The per-domain APIs (`gfx`, `input`) are top-level
+---globals, not fields on this table.
+---@class Nekomata
+---@field GAME_W      number   game render width in pixels
+---@field GAME_H      number   game render height in pixels
+---@field SPRITE_SIZE integer  side length, in pixels, of one cell in `sprites.png` (drives `gfx.spr` indexing)
+---@field PLATFORM    string   build target: "web" | "android" | "macos" | "linux" | "windows" | "unknown"
+---@field IS_DEV      boolean  true under `nekomata dev`; false for `nekomata run` and compiled binaries
+---@field IS_RELEASE  boolean  inverse of IS_DEV; true for `nekomata run` and compiled binaries
+---@field VERSION     string   version of the engine that runs the game, as text: "4.4.0", or "4.4.0-dev" between releases
+---@field elapsed     number   wall-clock seconds since session start; updated once per frame before _update
+neko = {}
 
----@class Nekomata.StackOpts
----@field gap? number  pixels between items, 0 or more; default 0
----@field align? Nekomata.LayoutPlace  where each item sits across the stack; default "start"
----@field justify? Nekomata.LayoutPlace  where the whole stack sits along `bounds`; default "start"
+-- ## Engine: text size
 
----Splits `bounds` into `cols * rows` cells with `opts.gap` pixels between
----them and returns the cell rects in row-major order: cell `(col, row)`
----is at index `(row - 1) * cols + col`. The cells fill `bounds` exactly;
----space that doesn't divide evenly goes one pixel at a time, so cells
----differ by at most a pixel. Gaps that leave the cells no room raise an
----error. Draws nothing.
----```lua
----for i, cell in ipairs(util.grid({ x = 8, y = 8, w = 144, h = 64 }, 4, 2, { gap = 4 })) do
----  gfx.rect(cell.x, cell.y, cell.w, cell.h, gfx.COLOR_WHITE)
----end
----```
----@param bounds Nekomata.Rect
----@param cols integer  columns, 1 or more
----@param rows integer  rows, 1 or more
----@param opts? Nekomata.GridOpts
----@return Nekomata.Rect[] cells  new tables, row-major
-function util.grid(bounds, cols, rows, opts) end
+---Measures `text` in the game's font and returns its rendered size
+---in pixels, exactly as `gfx.text_ex` draws it at `scale` and
+---`spacing`. Returns two values: `width, height`. Available from any
+---callback (`_init`, `_update`, `_draw`) — useful for pre-computing
+---layout once in `_init` and reusing the result every frame.
+---@param text     string   string to measure
+---@param scale?   number   font-size multiplier, as in `gfx.text_ex`; defaults to `1`
+---@param spacing? number   letter spacing in font pixels, as in `gfx.text_ex`; defaults to `0`
+---@return integer width   pixel width
+---@return integer height  pixel height (the font's line height times `scale`)
+function neko.measure_text(text, scale, spacing) end
 
----Stacks items top to bottom inside `bounds`, `opts.gap` pixels apart,
----and returns their rects in order. Each entry of `sizes` is a `{w, h}`
----table, or a bare number: a height that fills the bounds' width; sizes
----are 0 or more.
----`opts.align` places each item across (left, centre, right);
----`opts.justify` places the whole stack down `bounds` (top, centre,
----bottom). A stack taller than `bounds` overflows it. Draws nothing.
----```lua
----local buttons = util.vstack({ x = 0, y = 0, w = neko.GAME_W, h = neko.GAME_H },
----  { { w = 80, h = 16 }, { w = 80, h = 16 } }, { gap = 4, align = "center", justify = "center" })
----```
----@param bounds Nekomata.Rect
----@param sizes (Nekomata.Size|number)[]
----@param opts? Nekomata.StackOpts
----@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
-function util.vstack(bounds, sizes, opts) end
+-- ## Engine: saves
 
----Stacks items left to right inside `bounds`: `util.vstack` on its side.
----A bare number in `sizes` is a width that fills the bounds' height;
----`opts.align` places each item down (top, centre, bottom) and
----`opts.justify` places the whole stack across (left, centre, right).
----Draws nothing.
----@param bounds Nekomata.Rect
----@param sizes (Nekomata.Size|number)[]
----@param opts? Nekomata.StackOpts
----@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
-function util.hstack(bounds, sizes, opts) end
+---Persist a Lua table as JSON. Saves are per-game, namespaced by
+---`game_id` from `_config()`. One file per game; nest your own
+---structure inside (settings, run state, unlocks).
+---@param t table   table to serialize. functions, userdata, NaN, and cycles error
+function neko.save(t) end
 
----MIDI note number to frequency in Hz, 12-tone equal temperament with
----A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps
----to 0. The pitch math behind step strings, exposed for hand-
----rolled scheduling.
----@param midi? number  MIDI note number (default 69)
----@return number freq  frequency in Hz
-function util.midi_to_freq(midi) end
+---Read the persisted save table back. Returns `nil` on first run
+---(no save file). Idiomatic call: `state = neko.load() or { ... defaults ... }`.
+---@return table?
+function neko.load() end
 
----Parses a scientific-pitch note name to frequency in Hz (A4 = 440).
----Accepts a letter `A`-`G` (any case), optional accidental `#`/`b`, and
----an octave digit (`"A3"`, `"C#4"`, `"Db4"`). The rest token `"-"` or
----`nil` returns 0. Errors on a bad letter, missing octave, or double
----accidental — same token grammar `song.compile` parses.
----@param name string  a note name like `"A3"`, or `"-"` for a rest
----@return number freq  frequency in Hz, or 0 for a rest
-function util.note(name) end
+-- ## Engine: game data
 
----Easing curves. Each takes progress `t` in `[0, 1]` and returns the
----eased progress, mapping 0 to 0 and 1 to 1 exactly, so a tween lands
----on both ends: `util.lerp(a, b, util.ease.sine_in_out(t))`. `_in`
----starts slow, `_out` ends slow, `_in_out` does both and passes 0.5 at
----the halfway point. A plain table: add or override curves by
----assigning to it.
----@class Nekomata.Ease
-util.ease = {}
+---Reads a JSON file from the project's `data/` dir and returns it
+---as a Lua table. `path` is forward-slash-separated and relative to
+---`data/` (e.g. `"levels/01.json"`). Bundled by `nekomata export`, so
+---the same call works in dev and shipped builds. Live-reload-aware:
+---editing any file under `data/` triggers a script reload, so
+---top-level `local levels = neko.read_json("levels.json")` picks
+---up new bytes without F5.
+---@param path string  forward-slash path under `data/`, e.g. `"levels/01.json"`
+---@return table
+function neko.read_json(path) end
 
----Sine ease-in: starts slow, ends fast.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.sine_in(t) end
+---Reads a text file from the project's `data/` dir as a UTF-8
+---string. Same path rules as `neko.read_json` (forward slashes,
+---under `data/`, bundled by `nekomata export`). Use this for plain
+---text (dialog scripts, CSV grids, hand-rolled formats) and split /
+---parse in Lua.
+---@param path string  forward-slash path under `data/`, e.g. `"dialog/intro.txt"`
+---@return string
+function neko.read_text(path) end
 
----Sine ease-out: starts fast, ends slow.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.sine_out(t) end
+---Serializes a Lua table to a pretty-printed JSON string. Shares its
+---shape validator with `neko.save`, so the same rules apply: keys
+---must be all strings or a dense `1..n` integer array; functions,
+---userdata, NaN, and cycles raise an error. Useful for devtools
+---overlays, structured logs, and any place you want JSON without
+---going through the save file. Pair with `neko.read_json` for a
+---read/encode story; `neko.dump` is the cycle-tolerant
+---pretty-printer for ad-hoc debugging.
+---@param t table   table to serialize
+---@return string json  pretty-printed JSON
+function neko.to_json(t) end
 
----Sine ease-in-out: slow at both ends, 0.5 at `t = 0.5`.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.sine_in_out(t) end
+-- ## Engine: pause menu
 
----Circular ease-in: sharper than sine, starts very slow.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.circ_in(t) end
+---Register a custom row on the pause menu's Top view, between
+---Continue and Settings. Up to 3 items can be registered; calls past
+---the cap raise a Lua error. Registering a label that already exists
+---replaces that row's callback and keeps its position, so calling this
+---again (for example on every live reload) never adds a duplicate.
+---Items auto-clear before each `_init` re-run so registrations in
+---`_init` start fresh every reset.
+---
+---The callback fires when the player picks the row. The menu closes
+---after the callback returns; return Lua `true` to keep it open
+---(useful for toggles like "Mute").
+---@param label string    label drawn on the row
+---@param callback fun(): boolean?  called on selection; return true to keep the menu open
+function neko.menu_item(label, callback) end
 
----Circular ease-out: sharper than sine, ends very slow.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.circ_out(t) end
+---Wipes every Lua-registered menu item. Rarely needed in practice:
+---items auto-clear on `_init` re-run. Call manually if you want to
+---swap the registered items mid-game.
+function neko.clear_menu_items() end
 
----Circular ease-in-out: slow at both ends, 0.5 at `t = 0.5`.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.circ_in_out(t) end
+-- ## Engine: window
 
----Exponential ease-in: barely moves, then rushes to the end.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.expo_in(t) end
+---Flips fullscreen state and persists to `settings.json`. Same effect
+---as the pause-menu Fullscreen row and the Alt+Enter shortcut, so all
+---three paths stay in sync. The actual window flip happens at the
+---next frame start; this call's return value reflects the new state
+---immediately so `if neko.toggle_fullscreen() then ... end` reads
+---naturally.
+---@return boolean fullscreen  true if fullscreen is now on
+function neko.toggle_fullscreen() end
 
----Exponential ease-out: rushes off the start, then settles.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.expo_out(t) end
+---Returns whether the window is currently fullscreen. Useful for
+---rendering a "Fullscreen: On/Off" row in a custom settings menu.
+---@return boolean
+function neko.is_fullscreen() end
 
----Exponential ease-in-out: the sharpest `_in_out`, 0.5 at `t = 0.5`.
----@param t number  progress in `[0, 1]`
----@return number
-function util.ease.expo_in_out(t) end
+---Terminate the main loop the same way the pause-menu Quit row and
+---Shift+Esc do. Intended for custom in-game menus. On web the
+---internal flag still flips but the emscripten main loop owns
+---lifetime, so the canvas freezes on the last frame rather than
+---tearing down the page; gate with `neko.PLATFORM == "web"` if your
+---menu shouldn't offer a quit option there.
+function neko.quit() end
 
----Engine-level juice primitives: hitstop, screen shake, flash, and
----slow-motion. Each call sets per-session state that decays once per
----frame. Stacking rule across all four: longer duration wins; for
----the magnitude param, the latest call wins. Spam-calling is safe.
-effect = {}
+-- ## Engine: debugging
 
----Freezes the game's `_update` loop for `time` seconds. `_draw` keeps
----running so the world stays on-screen. The classic juice trick for
----weighty hits: pair with `effect.screen_shake` and `effect.flash` on
----impact. If a longer hitstop is already in flight, this call is a
----no-op (longer wins).
----@param time number  seconds to freeze update
-function effect.hitstop(time) end
+---Pretty-prints any Lua value to a string. Tables are recursed with
+---sorted keys; arrays render in order; cycles render as `<cycle>`;
+---non-serializable values (functions, userdata, threads) render as
+---placeholders. Pair with `print(neko.dump(state))` for terminal
+---debugging or feed the result into `gfx.text` to draw it on screen.
+---@param v any  the value to inspect
+---@return string pretty  human-readable Lua-ish source for `v`
+function neko.dump(v) end
 
----Shakes the rendered view for `time` seconds with up to `intensity`
----game-pixel offset. Magnitude decays linearly to zero across the
----duration. The shake is applied to the RT-to-screen blit, so
----overlays drawn outside the world (error, REC indicator) stay
----stable.
----@param time      number  seconds to shake
----@param intensity number  maximum offset in game pixels (try 2-6)
-function effect.screen_shake(time, intensity) end
+---Named values shown live in the debug overlay. The backtick key
+---toggles the overlay, which shows the frame rate and, in dev mode
+---only, one row per key in the order each key was first set. Rows
+---clear on reset (F5) and survive live reload.
+---@class Nekomata.Debug
+neko.debug = {}
 
----Flashes a full-screen overlay of palette color `color` over the
----rendered view for `time` seconds. Alpha decays linearly from
----opaque to transparent. White on hits, red on damage, etc.
----@param time  number   seconds the flash is visible
----@param color integer  a gfx.COLOR_* constant
-function effect.flash(time, color) end
+---Sets the row for `key`, adding it at the bottom the first time.
+---`value` is turned into text the same way `gfx.text` does it, so
+---numbers, booleans and nil need no `tostring`. Works in shipped games
+---too; the rows just aren't drawn there.
+---@param key string
+---@param value any
+function neko.debug.set(key, value) end
 
----Scales the `dt` passed to `_update` for `time` seconds. `scale=0.5`
----is half-speed; `scale=0` freezes update (use `effect.hitstop` for
----that explicitly); `scale>1` plays faster. Wall-clock decay is
----unaffected; the slow_mo timer itself counts down at real time.
----@param time  number  seconds the scale is applied
----@param scale number  dt multiplier; 0..1 for slow, >1 for fast
-function effect.slow_mo(time, scale) end
+---Returns the text last set for `key`, or nil if it was never set.
+---@param key string
+---@return string?
+function neko.debug.get(key) end
 
----Cancels every active effect immediately (hitstop, screen_shake,
----flash, slow_mo). Useful on game-over, scene transitions, or
----anywhere lingering juice would clash with the new state. Reset and
----F5 / Ctrl+R already call this internally; this is the manual
----escape hatch.
-function effect.stop() end
+-- ## Connections
 
 ---Connections: outgoing WebSocket links to a server, on every platform. The
 ---game must declare network access with `network = true` in `_config`.
@@ -2450,6 +2572,8 @@ function Connection:send_binary(s) end
 ---@param reason? string  at most 123 bytes of UTF-8; without a code, sent with 1000
 function Connection:close(code, reason) end
 
+-- ## Connections: events
+
 ---@alias Nekomata.ConnectionEvent
 ---| Nekomata.OpenEvent
 ---| Nekomata.MessageEvent
@@ -2477,29 +2601,14 @@ function Connection:close(code, reason) end
 ---@field type "error"
 ---@field message string
 
+-- ## Bit operations
+
 ---LuaJIT's BitOp library. **Only in games that declare
 ---`lua_vm = "luajit"`**, on both Lua VMs (native on LuaJIT, the engine's
 ---own on Lua 5.5, same results). Every operation works on 32-bit
 ---integers and returns a signed 32-bit result. A `lua55` game has no
 ---`bit`; it uses Lua 5.5's `&`, `|`, `~`, `<<`, `>>` operators instead.
 bit = {}
-
----Normalizes `x` to a signed 32-bit integer (wraps modulo 2^32).
----@param x number
----@return integer
-function bit.tobit(x) end
-
----`x` as a hex string of `n` digits (default 8); negative `n` gives
----uppercase digits.
----@param x number
----@param n? integer
----@return string
-function bit.tohex(x, n) end
-
----Bitwise not.
----@param x number
----@return integer
-function bit.bnot(x) end
 
 ---Bitwise and of every argument.
 ---@param x number
@@ -2518,6 +2627,11 @@ function bit.bor(x, ...) end
 ---@param ... number
 ---@return integer
 function bit.bxor(x, ...) end
+
+---Bitwise not.
+---@param x number
+---@return integer
+function bit.bnot(x) end
 
 ---Logical left shift by `n` (only the low 5 bits of `n` count).
 ---@param x number
@@ -2548,6 +2662,18 @@ function bit.rol(x, n) end
 ---@param n number
 ---@return integer
 function bit.ror(x, n) end
+
+---Normalizes `x` to a signed 32-bit integer (wraps modulo 2^32).
+---@param x number
+---@return integer
+function bit.tobit(x) end
+
+---`x` as a hex string of `n` digits (default 8); negative `n` gives
+---uppercase digits.
+---@param x number
+---@param n? integer
+---@return string
+function bit.tohex(x, n) end
 
 ---Swaps the byte order of a 32-bit value.
 ---@param x number

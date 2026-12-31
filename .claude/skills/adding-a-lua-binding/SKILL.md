@@ -12,7 +12,7 @@ A *binding* is a Rust callback or value that user Lua reaches through an engine 
 3. **Test it headless**, named for what the game sees:
    - A binding a game calls from `_init` or `_update`: in `src/game.rs`'s tests, build a `Game` and run Lua through `game.frame().lua`, as `reset_clears_menu_items_and_effects` does with `effect.hitstop` (audio bindings take `lock_engine_for_test` first).
    - A `_draw`-time binding, or a bad argument raised at the game's line: in `src/session.rs`'s tests, as `a_bad_synth_table_is_a_catchable_error_at_the_games_line` does.
-4. **Mirror it in `meta/nekomata.lua`.** `meta/README.md` maps each kind of Rust change to its annotation. Done when the `---@param` / `---@return` lines match the Rust signature, optional arguments included.
+4. **Mirror it in `meta/nekomata.lua`.** `meta/README.md` maps each kind of Rust change to its annotation. Put it in the group it belongs to (`-- ## ` titles). Done when the `---@param` / `---@return` lines match the Rust signature, optional arguments included.
 5. **Document it in `NEKOMATA_MANUAL.md`**, under the table's `### \`<table>\`` section of `## Lua API`, and in its Cheatsheet when the table lists its functions there.
 6. **Offer its asset names.** When a parameter names an image, a music track or a sample, add the function to `asset_named_after` in `src/lsp/completion.rs`, a line to `tests/lsp/completion.rs`, and its row in the manual's "Asset names" table. A unit test there fails for a `gfx` or `music` function that takes a string first and is in neither list.
 7. **Use the glossary's words** (`GLOSSARY.md`) in the binding's name, its doc comment, the meta entry and the manual.

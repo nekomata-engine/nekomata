@@ -1088,8 +1088,10 @@ Supported fields:
   `BTN1`–`BTN4` face diamond bottom-right (`BTN1` south, `BTN2` east, `BTN3`
   north, `BTN4` west), `L1`/`R1` in the top corners with `L2`/`R2` just inside
   them, and `SELECT` left of the pause button, all sized from the window's
-  short side. The overlay stays hidden until the first touch, then stays for
-  the run (native desktop never shows it). A button press reads through
+  short side. On Android, and in a browser whose main pointer is a finger (a
+  phone or tablet), the overlay shows from the first frame. In any other
+  browser, a laptop with a touch screen included, it stays hidden until the
+  first touch, then stays for the run. Native desktop never shows it. A button press reads through
   `input.held` / `pressed` / `released` like a gamepad press. A finger that lands
   on a button belongs to the overlay until it lifts: it's absent from
   `input.touch` and doesn't press the mouse, and as it slides it presses

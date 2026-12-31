@@ -164,8 +164,9 @@ is wrong or can't exist in nekomata, and some was changed on purpose:
   touch overlay gets a built-in pause button that games can't read.
 - **The touch overlay** is a `_config()` list of actions
   (`touch_buttons`, per ADR 0008). It stays hidden until the first real
-  touch, which is rlyrvra's later `"detect"` policy and the only
-  behaviour here. The engine draws default buttons in a fixed layout in
+  touch, which is rlyrvra's later `"detect"` policy. Later, Android and
+  browsers whose main pointer is a finger show it from the first frame:
+  hidden, it kept the controls from the players who need them. The engine draws default buttons in a fixed layout in
   window pixels, and an image named `touch_<ACTION>` replaces one. A
   finger that lands on a button belongs to the overlay: it isn't a raw
   touch point or a mouse press. Overlay buttons drive the pause menu and

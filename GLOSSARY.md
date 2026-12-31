@@ -412,8 +412,9 @@ details, no specs.
 - **Touch overlay** — on-screen buttons, and optionally a **touch
   stick**, drawn over the game that a **touch point** presses like
   gamepad buttons, so a game built on input actions plays on a touch
-  screen unchanged. Hidden until the first **touch point** lands, except
-  on Android, where it shows from the first frame.
+  screen unchanged. Shows from the first frame on Android and in a
+  browser whose main pointer is a finger, and elsewhere once the first
+  **touch point** lands.
   _Avoid_: virtual gamepad, touch controls.
 - **Touch stick** — the **touch overlay**'s optional analog stick for
   stick 2: a finger landing in the right half of the window, on no

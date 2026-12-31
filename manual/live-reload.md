@@ -33,8 +33,7 @@ before, and the error shows on the screen until you fix it.
 
 **Art and sound.** The sprite sheet, images, palette, samples, music files, the
 current shader, and the settings of the reverb and the delay are loaded again without
-running your code. If a shader doesn't compile, the terminal shows the error and the
-shader from before stays on. For a new `font.png`, or a change in `_config`, restart the game.
+running your code. For a new `font.png`, or a change in `_config`, restart the game.
 
 ## Mutable state goes in `State`
 

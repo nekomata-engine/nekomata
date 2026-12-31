@@ -58,20 +58,20 @@ struct SourceFiles {
 }
 
 impl SourceFiles {
-    fn read_now(vfs: &dyn VirtualFs, fs_key: String, vs_key: Option<String>) -> Self {
+    fn new(vfs: &dyn VirtualFs, fs_key: String, vs_key: Option<String>) -> Self {
         let mut files = Self {
             fs_key,
             vs_key,
             fs_mtime: None,
             vs_mtime: None,
         };
-        files.changed(vfs);
+        files.take_change(vfs);
         files
     }
 
     /// Whether either file's time moved since the last look. Keeps the new
     /// times, so each save is a change once, whether or not it compiles.
-    fn changed(&mut self, vfs: &dyn VirtualFs) -> bool {
+    fn take_change(&mut self, vfs: &dyn VirtualFs) -> bool {
         let fs_mtime = vfs.file_mtime(&self.fs_key);
         let vs_mtime = self.vs_key.as_deref().and_then(|k| vfs.file_mtime(k));
         let changed = fs_mtime != self.fs_mtime || vs_mtime != self.vs_mtime;
@@ -159,7 +159,7 @@ impl ShaderManager {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
-        if !active.files.changed(vfs) {
+        if !active.files.take_change(vfs) {
             return false;
         }
         let Ok(mut reloaded) = load(rl, thread, vfs, &active.name) else {
@@ -220,7 +220,7 @@ fn load(
     Ok(Active {
         name: name.to_string(),
         shader,
-        files: SourceFiles::read_now(vfs, fs_key, vs_key),
+        files: SourceFiles::new(vfs, fs_key, vs_key),
         last_uniforms: HashMap::new(),
     })
 }
@@ -345,13 +345,13 @@ mod tests {
         save("crt.vs", 1);
         let vfs = crate::vfs::FsBacked::from_script_path(&dir.path().join("main.lua"));
         let mut files =
-            SourceFiles::read_now(&vfs, "shaders/crt.fs".into(), Some("shaders/crt.vs".into()));
-        assert!(!files.changed(&vfs));
+            SourceFiles::new(&vfs, "shaders/crt.fs".into(), Some("shaders/crt.vs".into()));
+        assert!(!files.take_change(&vfs));
 
         for (file, secs) in [("crt.fs", 2), ("crt.vs", 2), ("crt.fs", 3)] {
             save(file, secs);
-            assert!(files.changed(&vfs), "{file} saved at {secs}");
-            assert!(!files.changed(&vfs), "{file} not saved again");
+            assert!(files.take_change(&vfs), "{file} saved at {secs}");
+            assert!(!files.take_change(&vfs), "{file} not saved again");
         }
     }
 

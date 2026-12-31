@@ -77,9 +77,10 @@ pub fn lua_to_json(lua: &Lua, value: Value) -> mlua::Result<String> {
 /// dense `1..n` array, mixed string+integer keys, non-string /
 /// non-integer keys, and a table that contains itself. The error message
 /// points at the workaround (`tostring(k)` for maps, fill `1..n` for
-/// arrays) instead of the raw serde "expected a string key" wording. Prefix is `JSON:` rather
-/// than `neko.save:` because the same validator backs `neko.to_json`;
-/// the constraint is a JSON property, not a save-specific one.
+/// arrays) instead of the raw serde "expected a string key" wording.
+/// Prefix is `JSON:` rather than `neko.save:` because the same validator
+/// backs `neko.to_json`; the constraint is a JSON property, not a
+/// save-specific one.
 /// `inside` holds the tables the walk is inside of, so a table that is
 /// there twice without containing itself passes.
 fn validate_json_table(

@@ -29,6 +29,26 @@
       });
       canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
+      // Pauses the game when a phone's player goes back to the page. The engine
+      // draws and updates in the browser's animation frames, so holding those
+      // stops it, on every release of the engine that a game here runs on.
+      const audios = () => (window.__nekoAudioCtxs ?? []).filter((audio) => audio.state !== "closed");
+      let held; // the frames that wait, while the game is paused
+      const nextFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (draw) => nextFrame((time) => (held ? held.push(draw) : draw(time)));
+      window.pauseGame = () => {
+        held ??= [];
+        for (const audio of audios()) audio.suspend();
+      };
+      window.resumeGame = () => {
+        const waiting = held ?? [];
+        held = undefined;
+        wake();
+        waiting.forEach((draw) => requestAnimationFrame(draw));
+      };
+      // The engine starts the sound again when the player returns to the tab.
+      addEventListener("visibilitychange", () => held && pauseGame());
+
       var Module = {
         canvas,
         noInitialRun: true,
@@ -48,10 +68,12 @@
       // The engine freezes a game while the canvas has no focus. A click
       // gives focus back, but a tap doesn't (raylib cancels it), and Safari
       // may refuse focus() in a frame. So the frame's focus goes to the
-      // canvas, and any touch tells the engine it has focus.
+      // canvas, and any touch tells the engine it has focus. The browser may
+      // also want a touch before it lets the sound go on.
       const wake = () => {
         canvas.focus({ preventScroll: true });
         canvas.dispatchEvent(new FocusEvent("focus"));
+        for (const audio of audios()) if (audio.state === "suspended") audio.resume();
       };
       addEventListener("focus", () => canvas.focus({ preventScroll: true }));
       addEventListener("touchstart", wake, { capture: true, passive: true });
@@ -61,7 +83,6 @@
       // it as the player's gesture and lets the sound start.
       window.pressKey = (keyCode, down) => {
         wake();
-        for (const ctx of window.__nekoAudioCtxs ?? []) if (ctx.state === "suspended") ctx.resume();
         dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { keyCode }));
       };
     </script>

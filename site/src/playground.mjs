@@ -9,13 +9,24 @@ const EDITABLE = /\.(lua|fs|json|csv|txt)$/;
 // What the engine prints on every start; anything else is worth showing.
 const ROUTINE = /^(INFO|DEBUG|TRACE|WARNING): |^\[nekomata\] (nekomata v|display:)/;
 
-let running; // the one screen with a game in it
+let running; // the one screen with a game in it, playing or paused
+
+/** A phone: its main pointer is a finger, and its screen is small. A game
+    fills the window there, and going back pauses it. */
+const onPhone = () => matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
+
+const inFullScreen = () => document.fullscreenElement ?? document.webkitFullscreenElement;
+const leaveFullScreen = () => (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
 
 class Screen {
   constructor(el) {
     this.el = el;
     this.onLine = () => {};
-    el.querySelector(".start").addEventListener("click", () => this.play());
+    /** Starts the game from the beginning. A playground runs its edits instead. */
+    this.start = () => this.play();
+    this.button = el.querySelector(".start");
+    this.label = this.button.textContent;
+    this.button.addEventListener("click", () => (this.paused ? this.resume() : this.start()));
     const pad = el.querySelector(".pad");
     if (pad) this.watchPad(pad);
   }
@@ -37,6 +48,7 @@ class Screen {
       const button = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-key]");
       return pad.contains(button) ? button : undefined;
     };
+    this.releasePad = () => [...fingers.keys()].forEach((id) => move(id));
     pad.addEventListener("pointerdown", (e) => move(e.pointerId, under(e)));
     pad.addEventListener("pointermove", (e) => fingers.has(e.pointerId) && move(e.pointerId, under(e) ?? fingers.get(e.pointerId)));
     for (const end of ["pointerup", "pointercancel"]) addEventListener(end, (e) => move(e.pointerId));
@@ -60,8 +72,9 @@ class Screen {
   /** Starts the game, or starts it over. `bundle` replaces the page's own. */
   async play(bundle) {
     if (running && running !== this) running.stop();
-    this.stop();
+    this.end();
     running = this;
+    if (onPhone()) this.fillWindow();
     this.el.classList.add("on");
     const frame = document.createElement("iframe");
     this.frame = frame;
@@ -79,15 +92,72 @@ class Screen {
     }
   }
 
+  /** Ends the game and shows its picture. */
   stop() {
+    this.end();
+    if (!this.away) return;
+    this.showPage();
+    history.back();
+  }
+
+  end() {
     this.frame?.remove();
     this.frame = undefined;
+    this.paused = false;
+    this.button.textContent = this.label;
     this.el.classList.remove("on", "started");
     if (running === this) running = undefined;
   }
 
-  /** Fills the display with the game's screen. */
-  fill() {
+  /** Covers the page with the game, and adds the step in the browser's
+      history that "back" undoes. */
+  fillWindow() {
+    if (this.away) return;
+    // The browser would scroll a turned phone to the wrong place.
+    history.scrollRestoration = "manual";
+    this.away = { y: scrollY, width: innerWidth };
+    this.el.classList.add("fills");
+    if (!history.state?.game) history.pushState({ game: true }, "");
+  }
+
+  /** Shows the page again, where it was. After a turn of the phone, that
+      place is another part of the page, so it shows the button to continue. */
+  showPage() {
+    const { y, width } = this.away;
+    this.away = undefined;
+    this.el.classList.remove("fills");
+    if (innerWidth === width) scrollTo(0, y);
+    else this.button.scrollIntoView({ block: "center" });
+    requestAnimationFrame(() => (history.scrollRestoration = "auto"));
+  }
+
+  /** Returns to the page. The game waits for "Continue", unless it was
+      still loading. */
+  leave() {
+    if (!this.el.classList.contains("started")) this.end();
+    else {
+      this.releasePad?.();
+      this.frame.contentWindow.pauseGame();
+      this.paused = true;
+      this.button.textContent = "Continue";
+      this.el.classList.remove("on", "started");
+    }
+    this.showPage();
+  }
+
+  /** Goes on with a paused game. */
+  resume() {
+    this.paused = false;
+    this.el.classList.add("on", "started");
+    this.fillWindow();
+    this.frame.focus({ preventScroll: true });
+    this.frame.contentWindow.resumeGame();
+  }
+
+  /** Shows the game in the browser's full screen, and starts it if needed. */
+  fullScreen() {
+    if (this.paused) this.resume();
+    else if (!this.frame) this.start();
     (this.el.requestFullscreen ?? this.el.webkitRequestFullscreen)?.call(this.el);
   }
 
@@ -95,7 +165,7 @@ class Screen {
     if (message.ready) {
       // Before the game starts: later, this would take the canvas's focus,
       // and the engine freezes a game without it.
-      this.frame.focus();
+      this.frame.focus({ preventScroll: true });
       this.frame.contentWindow.postMessage({ bundle: this.pending }, location.origin);
     }
     if (message.started) this.el.classList.add("started");
@@ -105,6 +175,21 @@ class Screen {
 
 addEventListener("message", (e) => {
   if (e.origin === location.origin && running?.frame && e.source === running.frame.contentWindow) running.hear(e.data);
+});
+
+// Back, and forward again, between the page and the game that fills the window.
+addEventListener("popstate", () => {
+  if (history.state?.game) {
+    if (running?.paused) running.resume();
+    else if (!running?.away) history.back(); // the game has ended
+  } else if (running?.away) {
+    // Android's "back" only leaves full screen. Where it also goes back in
+    // the history, this makes up for it.
+    if (inFullScreen()) {
+      leaveFullScreen();
+      history.forward();
+    } else running.leave();
+  }
 });
 
 const pack = async (text) => {
@@ -142,13 +227,11 @@ class Playground {
     this.area.addEventListener("input", () => this.changed());
     this.area.addEventListener("keydown", (e) => this.key(e));
 
-    const actions = { run: () => this.run(), stop: () => screen.stop(), full: () => this.fullScreen(), reset: () => this.reset(), link: (b) => this.link(b) };
+    const actions = { run: () => this.run(), stop: () => screen.stop(), full: () => screen.fullScreen(), reset: () => this.reset(), link: (b) => this.link(b) };
     el.querySelector(".bar").addEventListener("click", (e) => actions[e.target.dataset.do]?.(e.target));
     screen.onLine = logTo(this.log);
     // The play button on the picture runs the edited code too.
-    const start = el.querySelector(".start");
-    start.replaceWith((this.start = start.cloneNode(true)));
-    this.start.addEventListener("click", () => this.run());
+    screen.start = () => this.run();
 
     this.name = "main.lua";
     this.ready = this.load();
@@ -250,11 +333,6 @@ class Playground {
     if (location.hash.startsWith("#code=")) history.replaceState(null, "", location.pathname);
   }
 
-  fullScreen() {
-    if (!this.screen.frame) this.run();
-    this.screen.fill();
-  }
-
   async link(button) {
     const url = new URL(location.href);
     url.hash = this.edits.size ? `code=${await pack(JSON.stringify(Object.fromEntries(this.edits)))}` : "";
@@ -277,6 +355,8 @@ export async function copyText(text, button) {
 export function startScreens() {
   // Also shows the pads on a laptop with a touch screen, once it's used.
   addEventListener("touchstart", () => document.documentElement.classList.add("touch"), { once: true, passive: true });
+  // A page that was reloaded during a game starts without it.
+  if (history.state?.game) history.back();
   for (const el of document.querySelectorAll(".screen")) {
     const screen = new Screen(el);
     const around = el.closest(".playground");
@@ -284,10 +364,7 @@ export function startScreens() {
     const theater = el.closest(".theater");
     if (theater) {
       screen.onLine = logTo(theater.querySelector(".log"));
-      theater.querySelector('[data-do="full"]').addEventListener("click", () => {
-        if (!screen.frame) screen.play();
-        screen.fill();
-      });
+      theater.querySelector('[data-do="full"]').addEventListener("click", () => screen.fullScreen());
       theater.querySelector('[data-do="stop"]').addEventListener("click", () => screen.stop());
     }
   }

@@ -6,10 +6,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { addCheckedGame } from "./lib/acceptance.mjs";
 import { CACHE, submoduleCommit, submodules } from "./lib/engine.mjs";
-import { api, checkComment } from "./lib/github.mjs";
+import { github } from "./lib/github.mjs";
 import { confirm, git, withCheckout } from "./lib/maintain.mjs";
-import { applySubmission, approvedCommit, problemList, readSubmission, sourceLinks } from "./lib/submission.mjs";
 
 const PORT = process.env.PORT ?? "3536";
 const OPEN = { darwin: ["open"], win32: ["cmd", "/c", "start"] }[process.platform] ?? ["xdg-open"];
@@ -36,21 +36,17 @@ function gamesOfPull(dir) {
   };
 }
 
-/** Adds an issue's game to the checkout, at the commit that was checked:
-    accepting the issue takes the same one. */
-function gameOfIssue(dir, text) {
-  const { commit, problem } = approvedCommit(checkComment(number)?.body, text);
-  if (problem) return fail(`#${number} can't be played: ${problem}`);
-  const { problems, game } = readSubmission(text, { root: dir, commit });
-  if (!game) return fail(`#${number} can't be played, because the check doesn't pass any more:\n${problemList(problems)}`);
-  applySubmission(game, dir);
-  console.log(sourceLinks(game).join("\n"));
-  return { slugs: [game.slug], others: [] };
+/** Adds an issue's game to the checkout, at the commit that was checked. */
+function gameOfIssue(dir) {
+  const { slug, links, problem } = addCheckedGame(number, dir, github);
+  if (problem) return fail(problem);
+  console.log(links.join("\n"));
+  return { slugs: [slug], others: [] };
 }
 
-const issue = api("GET", `issues/${number}`);
+const issue = github.issue(number);
 await withCheckout(issue.pull_request ? `pull/${number}/head` : "main", async (dir) => {
-  const found = issue.pull_request ? gamesOfPull(dir) : gameOfIssue(dir, issue.body ?? "");
+  const found = issue.pull_request ? gamesOfPull(dir) : gameOfIssue(dir);
   if (!found) return;
   const { slugs, others } = found;
   if (!slugs.length) return fail(`#${number} changes no community game`);

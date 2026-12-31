@@ -16,14 +16,14 @@ const github = {
   latestRelease: (repo) => (assert.equal(repo, "ada/hop"), hub.release),
   compare: (repo, base, head) => (assert.deepEqual([repo, base, head], ["ada/hop", LISTED, hub.release.tag_name]), hub.status),
   issues: () => hub.issues,
-  open(title, body) {
+  openIssue(title, body) {
     const issue = { number: 100 + hub.issues.length, title, body, state: "open", user: { login: "github-actions[bot]" }, labels: [{ name: "community-game" }] };
     hub.issues.push(issue);
     return issue.number;
   },
   check: (number) => hub.checked.push(number),
   isChecked: (number) => hub.checked.includes(number),
-  close: (number, why) => hub.closed.push([number, why]),
+  closeIssue: (number, why) => hub.closed.push([number, why]),
 };
 const ask = (games = listed()) => askForReleases(games, github);
 

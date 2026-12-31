@@ -1,8 +1,9 @@
-// Turns NEKOMATA_MANUAL.md into chapters: splits it at its headings, groups
-// the sections (chapters.mjs), and renders them with the manual's own links
-// and pictures pointing at the site's pages.
+// Turns a single-file NEKOMATA_MANUAL.md into chapters: splits it at its
+// headings, groups the sections (chapters.mjs), and renders them with the
+// manual's own links and pictures pointing at the site's pages. contents.mjs
+// reads a manual that is chapters already, and shares the rendering here.
 
-import { Marked } from "marked";
+import { Marked, Renderer } from "marked";
 import { highlight } from "../src/highlight.mjs";
 import { escape, html, raw } from "./html.mjs";
 
@@ -76,6 +77,30 @@ export function codeBlock(code, lang) {
   return html`<div class="code"><button class="copy" type="button">Copy</button><pre><code>${raw(highlight(code, lang))}</code></pre></div>`;
 }
 
+/** How the manual's tokens become the site's markup. `link` gives the
+    address a link's target has here. */
+export const renderer = (link) => ({
+  heading(t) {
+    return `<h${t.depth} id="${t.id}"><a href="#${t.id}">${this.parser.parseInline(t.tokens)}</a></h${t.depth}>`;
+  },
+  link(t) {
+    return `<a href="${escape(link(t.href))}">${this.parser.parseInline(t.tokens)}</a>`;
+  },
+  image(t) {
+    const src = t.href.startsWith(PICTURES) ? `../images/${t.href.slice(PICTURES.length)}` : t.href;
+    return `<img src="${escape(src)}" alt="${escape(t.text)}" loading="lazy">`;
+  },
+  code(t) {
+    if (/^\w+\/\n {2}main\.lua/.test(t.text)) return String(fileTree(t.text));
+    return String(codeBlock(t.text, t.lang));
+  },
+  table(t) {
+    const table = Renderer.prototype.table.call(this, t);
+    return `<div class="scroll">${table}</div>`;
+  },
+});
+
+/** Reads a manual that is one file, as releases had it before the chapters. */
 export function parseManual(markdown, groups, leftOut) {
   const marked = new Marked();
   const sections = split(marked.lexer(markdown));
@@ -104,28 +129,7 @@ export function parseManual(markdown, groups, leftOut) {
     return to ?? href;
   };
 
-  marked.use({
-    renderer: {
-      heading(t) {
-        return `<h${t.depth} id="${t.id}"><a href="#${t.id}">${this.parser.parseInline(t.tokens)}</a></h${t.depth}>`;
-      },
-      link(t) {
-        return `<a href="${escape(link(t.href))}">${this.parser.parseInline(t.tokens)}</a>`;
-      },
-      image(t) {
-        const src = t.href.startsWith(PICTURES) ? `../images/${t.href.slice(PICTURES.length)}` : t.href;
-        return `<img src="${escape(src)}" alt="${escape(t.text)}" loading="lazy">`;
-      },
-      code(t) {
-        if (/^\w+\/\n {2}main\.lua/.test(t.text)) return String(fileTree(t.text));
-        return String(codeBlock(t.text, t.lang));
-      },
-      table(t) {
-        const table = marked.Renderer.prototype.table.call(this, t);
-        return `<div class="scroll">${table}</div>`;
-      },
-    },
-  });
+  marked.use({ renderer: renderer(link) });
 
   for (const c of chapters) {
     // The chapter's own title replaces its first section's heading; the
@@ -149,7 +153,7 @@ export function parseManual(markdown, groups, leftOut) {
   if (broken.length) throw new Error(`the manual links to missing sections: ${[...new Set(broken)].join(", ")}`);
 
   const sheet = sections.find((s) => s.name === "Cheatsheet")?.tokens.find((t) => t.type === "code");
-  return { groups: filled, chapters, cheatsheet: sheet ? parseCheatsheet(sheet.text) : [] };
+  return { groups: filled, chapters, cheatsheet: sheet ? parseCheatsheet(sheet.text) : [], moved: new Map(), unknown: [] };
 }
 
 /**

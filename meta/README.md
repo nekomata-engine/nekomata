@@ -27,6 +27,34 @@ If you forget to update this file, everything still _runs_ — the LSP just warn
 on the new symbol ("undefined global", "unknown field") or shows stale types on
 hover.
 
+## Order and groups
+
+The file is in the order someone needs things while building a game: callbacks
+and `_config`, `gfx`, `effect`, `anim`, `music`, `synth`, `song`, `input`,
+`util`, `neko`, `net`, `bit`. Inside a table, functions are grouped by what they
+act on, simple before variants (`gfx.rect` before `gfx.rect_ex`), everyday
+before advanced.
+
+Each group starts with its title, a line of its own:
+
+```lua
+-- ## Graphics: shapes
+
+---Sets a single pixel.
+```
+
+- A line that starts with `-- ## ` is always a title, and the rest of the line
+  is its text. The group goes on to the next title.
+- Titles are written out in full (`Input: mouse`, not `Mouse`), and no two are
+  the same.
+- Keep the blank line on both sides. Without the one below, code editors show
+  the title in the hover text of the next function. A test checks this.
+- A class can be declared again in a later group to put some of its constants
+  there, as `Nekomata.Input` is for the mouse buttons and the keys. The language
+  server puts the fields together.
+
+Put a new function in the group it belongs to, next to the ones it's used with.
+
 ## EmmyLua cheatsheet
 
 Only the annotations actually used in `nekomata.lua`. Full reference:
@@ -63,7 +91,7 @@ Say you add `gfx.circle(x, y, r, color)` among the drawing closures in
 function gfx.circle(x, y, r, color) end
 ```
 
-Drop it inside the `gfx` section of `nekomata.lua`.
+Put it in the `-- ## Graphics: shapes` group of `nekomata.lua`.
 
 [lls]: https://luals.github.io/
 [ann]: https://luals.github.io/wiki/annotations/

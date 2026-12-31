@@ -2032,6 +2032,26 @@ mod tests {
             .unwrap()
     }
 
+    /// A group title (`-- ## `) that touches the declaration below it shows
+    /// in that declaration's hover text in code editors.
+    #[test]
+    fn group_titles_in_meta_nekomata_lua_stay_out_of_hover_text() {
+        let meta = meta_nekomata_lua();
+        let lines: Vec<&str> = meta.lines().collect();
+        let mut titles = std::collections::HashSet::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(title) = line.strip_prefix("-- ## ") else {
+                continue;
+            };
+            assert!(
+                lines[i - 1].is_empty() && lines[i + 1].is_empty(),
+                "`{line}` needs a blank line on both sides"
+            );
+            assert!(titles.insert(title), "two groups are called `{title}`");
+        }
+        assert!(!titles.is_empty());
+    }
+
     /// Every input action constant is a field of `Nekomata.Input` in the
     /// LSP stubs and listed with its bindings in the class comment.
     #[test]

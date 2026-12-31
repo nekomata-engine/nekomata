@@ -209,7 +209,7 @@ write("changelog.html", pages.changelogPage({ changelog, version }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));
 manual.chapters.forEach((chapter, i) => {
-  if (chapter.slug === "cheatsheet") return; // it has its own page, above
+  if (chapter.isCheatsheet) return; // it has its own page, above
   const moved = manual.moved.get(chapter.slug);
   write(`manual/${chapter.slug}.html`, pages.chapterPage({ chapter, groups: manual.groups, next: manual.chapters[i + 1], moved, sounds, version }));
 });

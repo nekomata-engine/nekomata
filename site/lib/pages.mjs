@@ -258,7 +258,7 @@ export function manualIndex({ groups, version }) {
   });
 }
 
-const hasCheatsheet = (groups) => groups.some((g) => g.chapters.some((c) => c.slug === "cheatsheet"));
+const hasCheatsheet = (groups) => groups.some((g) => g.chapters.some((c) => c.isCheatsheet));
 
 // The cheatsheet comes first, unless the manual lists it as a chapter.
 const sidebar = (groups, here) => html`<details class="contents" open><summary>Contents</summary><nav aria-label="Manual">

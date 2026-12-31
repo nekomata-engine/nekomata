@@ -1300,11 +1300,10 @@ synth.SYNC_1_16T = 10
 ---@class Nekomata.Song
 song = {}
 
----One step of a phrase's token array, as a table. The note goes
----in `note` or first (`{ "A3", volume = 0.8 }`).
+---One step of a phrase's token array, as a table
+---(`{ note = "A3", volume = 0.8 }`).
 ---@class Nekomata.Step
----@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
----@field [1]? string  the note, written first instead of as `note`
+---@field note string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
 ---@field volume? number  step volume, 0 to 1
 ---@field cmd? string  step command in the first command column: type and two hex digits, `"KIL03"`
 ---@field cmd2? string  step command in the second command column
@@ -1366,10 +1365,8 @@ song = {}
 ---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
 ---table. Of two of the same type in one step the rightmost plays (`PVB`
 ---and `PVX` count as one); different types all apply. A step has six
----**ticks**. The 20 types: `ARP` `ARC` `RET` `DEL` `KIL` `OFF` `CHA` `HOP`
----`TPO` `PIT` `PSL` `PBN` `PVB` `PVX` `HAR` `TBR` `MOR` `CUT` `RES` `AUX`;
----manual/step-commands.md says what each does. A
----**glide** is `PSL` on a note: it glides in from the pitch the track last
+---**ticks**. manual/step-commands.md lists every type and says what each
+---does. A **glide** is `PSL` on a note: it glides in from the pitch the track last
 ---played over that many ticks. The step slide (`slide = true`) is retired:
 ---a step with `slide` is an error that says to run `nekomata migrate`.
 ---

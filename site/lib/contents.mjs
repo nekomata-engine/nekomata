@@ -46,7 +46,8 @@ function readGroups(tokens, problems) {
  * and `moves` are the old addresses (addresses.mjs). Returns what
  * `parseManual` does, with `moved` (moved.mjs), `unknown`, the names in
  * `extras` that no chapter has, and `cheatsheetIntro`, what the cheatsheet's
- * chapter says above its list.
+ * chapter says above its list. That chapter has `isCheatsheet`: it gets a page
+ * of its own.
  */
 export function parseChapters(contents, files, { extras = {}, addresses = {}, moves = {} } = {}) {
   const marked = new Marked();
@@ -58,7 +59,7 @@ export function parseChapters(contents, files, { extras = {}, addresses = {}, mo
   for (const slug of files.keys()) if (!listed.has(slug)) problems.push(`manual/${slug}.md: not listed in ${CONTENTS}`);
 
   for (const c of chapters) {
-    Object.assign(c, extras[c.slug], { ids: new Set(), tokens: [] });
+    Object.assign(c, extras[c.slug], { isCheatsheet: c.slug === "cheatsheet", ids: new Set(), tokens: [] });
     if (!files.has(c.slug)) {
       problems.push(`manual/${c.slug}.md: no such file`);
       continue;
@@ -78,7 +79,7 @@ export function parseChapters(contents, files, { extras = {}, addresses = {}, mo
     c.id = title.id;
     c.toc = sections.map((t) => ({ id: t.id, depth: t.depth, text: t.text.replaceAll("`", "") }));
     // The cheatsheet's page is a list to search, with no headings to go to.
-    c.ids = new Set(c.slug === "cheatsheet" ? [title.id] : headings.map((t) => t.id));
+    c.ids = new Set(c.isCheatsheet ? [title.id] : headings.map((t) => t.id));
   }
 
   let from; // the file whose links are being read
@@ -99,12 +100,12 @@ export function parseChapters(contents, files, { extras = {}, addresses = {}, mo
     c.body = raw(marked.parser(c.tokens).trim());
   }
 
-  const sheet = listed.get("cheatsheet");
-  from = "manual/cheatsheet.md";
+  const sheet = chapters.find((c) => c.isCheatsheet);
+  from = `manual/${sheet?.slug}.md`;
   const code = sheet?.tokens.find((t) => t.type === "code");
   // What stands above the list says how to read it.
   const intro = sheet?.tokens.slice(0, sheet.tokens.indexOf(code)).filter((t) => t.type !== "html") ?? [];
-  if (sheet && !code) problems.push("manual/cheatsheet.md needs its list in a code block");
+  if (sheet && !code) problems.push(`${from} needs its list in a code block`);
   if (problems.length) throw new Error(`the manual has mistakes:\n  ${[...new Set(problems)].join("\n  ")}`);
   return {
     groups,

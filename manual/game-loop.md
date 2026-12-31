@@ -48,7 +48,7 @@ The [cheatsheet](cheatsheet.md) has all of them in one list.
   macOS app (`Sprite Example.app`, and `CFBundleName` and `CFBundleDisplayName` in
   its Info.plist). `nekomata export` also names its zips and the Linux and Windows
   programs after it, in lowercase ASCII with dashes. The default is the name of the
-  project's folder (`examples/spr/main.lua` gives "spr"), or "Nekomata" when there is
+  project's folder (`my_game/main.lua` gives "my_game"), or "Nekomata" when there is
   no path.
 - `pixel_perfect` (default `false`): `true` draws the game at whole-number scales
   only (1×, 2×, 3×, ...), with black bars in the space left over. `false` uses any

@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The file with the cheatsheet: its first code block under the heading
-/// "Cheatsheet" (of any level) is the generated part.
-const CHEATSHEET_FILE: &str = "manual/cheatsheet.md";
+/// The file with the cheatsheet: its first code block under the title
+/// `# Cheatsheet` is the generated part.
+pub(crate) const CHEATSHEET_FILE: &str = "manual/cheatsheet.md";
 
 /// The longest note, in characters: it stands on the line of its function.
 const NOTE_LIMIT: usize = 100;
@@ -288,18 +288,28 @@ fn named(text: &str) -> Entry {
 /// Splits a type from the description after it. A type has spaces only
 /// inside brackets and after the `:` of a `fun()`.
 fn split_type(text: &str) -> (&str, &str) {
-    let mut depth = 0;
     let mut last = ' ';
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' | '{' | '<' | '[' => depth += 1,
-            ')' | '}' | '>' | ']' => depth -= 1,
-            ' ' if depth == 0 && last != ':' => return (&text[..i], text[i..].trim()),
-            _ => {}
+    for (i, c) in outside_brackets(text) {
+        if c == ' ' && last != ':' {
+            return (&text[..i], text[i..].trim());
         }
         last = c;
     }
     (text, "")
+}
+
+/// The characters of a type that aren't inside brackets, with their places. A
+/// closing bracket counts as outside.
+fn outside_brackets(ty: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut depth = 0;
+    ty.char_indices().filter(move |&(_, c)| {
+        match c {
+            '(' | '{' | '<' | '[' => depth += 1,
+            ')' | '}' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })
 }
 
 /// The first sentence of a comment, as plain text without its full stop.
@@ -417,19 +427,11 @@ fn places(groups: &[Group]) -> BTreeMap<&str, Place> {
 /// `Nekomata.SongRow[]` in `rows`.
 fn classes_in(ty: &str, path: &str) -> Vec<(String, String)> {
     let ty = ty.trim().trim_end_matches('?');
-    let mut depth = 0;
     let mut from = 0;
     let mut parts = Vec::new();
-    for (i, c) in ty.char_indices() {
-        match c {
-            '(' | '{' | '<' | '[' => depth += 1,
-            ')' | '}' | '>' | ']' => depth -= 1,
-            '|' if depth == 0 => {
-                parts.push(&ty[from..i]);
-                from = i + 1;
-            }
-            _ => {}
-        }
+    for (i, _) in outside_brackets(ty).filter(|&(_, c)| c == '|') {
+        parts.push(&ty[from..i]);
+        from = i + 1;
     }
     if !parts.is_empty() {
         parts.push(&ty[from..]);
@@ -698,11 +700,8 @@ fn put_in(document: &str, sheet: &str) -> Result<String, String> {
     let heading = document
         .match_indices("# Cheatsheet\n")
         .map(|(i, _)| i)
-        .find(|&i| {
-            let line = document[..i].rfind('\n').map_or(0, |n| n + 1);
-            document[line..i].chars().all(|c| c == '#')
-        })
-        .ok_or("no heading \"Cheatsheet\"")?;
+        .find(|&i| i == 0 || document[..i].ends_with('\n'))
+        .ok_or("no heading \"# Cheatsheet\"")?;
     let start = "\n```lua\n";
     let from = heading
         + document[heading..]
@@ -857,18 +856,16 @@ mod tests {
 
     #[test]
     fn only_the_cheatsheets_code_block_is_replaced() {
-        for level in ["#", "###"] {
-            let before = "```lua\n-- See # Cheatsheet\n```\n\n";
-            let document = |code| {
-                format!(
-                    "{before}{level} Cheatsheet\n\nText.\n\n```lua\n{code}```\n\n```lua\nb()\n```\n"
-                )
-            };
-            assert_eq!(
-                put_in(&document("old()\n"), "new()\n").unwrap(),
-                document("new()\n")
-            );
+        let before = "```lua\n-- See # Cheatsheet\n```\n\n### Cheatsheet\n\n```lua\na()\n```\n\n";
+        let document = |code| {
+            format!("{before}# Cheatsheet\n\nText.\n\n```lua\n{code}```\n\n```lua\nb()\n```\n")
+        };
+        assert_eq!(
+            put_in(&document("old()\n"), "new()\n").unwrap(),
+            document("new()\n")
+        );
+        for other in ["# Other\n", before] {
+            assert!(put_in(other, "").is_err());
         }
-        assert!(put_in("# Other\n", "").is_err());
     }
 }

@@ -34,7 +34,8 @@ export const EXTRAS = {
 // The rest of this file is for a manual that is one file. It can go once the
 // latest release has the chapters.
 //
-// GROUPS is how the manual's sections are grouped into chapters. `take` names `##` and `###` headings of NEKOMATA_MANUAL.md, in reading order.
+// GROUPS is how the manual's sections are grouped into chapters. `take` names
+// `##` and `###` headings of NEKOMATA_MANUAL.md, in reading order.
 //
 // Nothing here has to change when the manual does. A `###` section no
 // chapter takes follows its `##` parent, a `##` section no chapter takes gets

@@ -953,7 +953,8 @@ function util.hstack(bounds, sizes, opts)
 end
 
 -- MIDI note to frequency (Hz). A4 = 440 Hz, 12-tone equal temperament.
--- Pass -1 or nil for MIDI 69 to get 440. Negative MIDI clamps to 0.
+-- nil means MIDI 69, so 440 Hz. A negative number is a lower note still:
+-- -1 is about 7.7 Hz.
 function util.midi_to_freq(midi)
   midi = midi or 69
   local a4_midi = 69

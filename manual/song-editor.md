@@ -59,9 +59,9 @@ space the game has switched to.
 
 ![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
 
-- **Header:** the song file, the song's bpm (a [knob](tools.md#knobs)), what is
-  playing, **Bounce** and **CLEAR UNUSED**. While the song plays, it shows the play
-  time and the current tempo.
+- **Header:** the song file, the song's bpm (an [encoder](tools.md#encoders), a round
+  dial), what is playing, **Bounce** and **CLEAR UNUSED**. While the song plays, it
+  shows the play time and the current tempo.
 - **Song grid** (left): one line per row, and one **song cell** for each of the 8
   tracks, which names a chain or is empty. Above each track is the row it is playing.
   There is no row limit: the grid scrolls past the last filled row, and the empty
@@ -106,7 +106,7 @@ a song from the bottom up.
 
 ### Row markers
 
-Beside each row's number are its [row markers](songs.md): `[` loop start, `]` loop
+Beside each row's number are its [row markers](songs.md#row-markers): `[` loop start, `]` loop
 back, `■` stop. Click a marker's place to turn it on or off on that row, or use its
 key. A song with no markers stops after its last row. For a song that loops, put a
 loop back on its last row.
@@ -189,13 +189,14 @@ changes nothing, shows nothing, and writes one line to the log:
 - a move past either end;
 - a marker that would leave a loop with no chain in it.
 
-Refusals on the phrase screen are logged the same way. A paste that is cut short logs how many song cells or chain entries it dropped.
+Refusals on the phrase screen are logged the same way. A paste that is cut short logs
+how many song cells or chain entries it dropped.
 
 ## Phrase screen
 
 ![The Song tab's phrase screen with the band example's bass phrase open: its chain on the left, the step grid of notes, step volumes, step commands and instruments, and the step under the cursor described below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/songs-phrase.png)
 
-- **Header:** the song file, the phrase, [knobs](tools.md#knobs) for the phrase's
+- **Header:** the song file, the phrase, [encoders](tools.md#encoders) for the phrase's
   steps per beat and length and the song's bpm, the piano's octave, and the phrase's
   starting INSTRUMENT. Click INSTRUMENT for the next one, right-click for the one
   before.
@@ -258,8 +259,8 @@ the next step below with one.
 
 - **On a command column,** both must hold a command of one type, such as `TBR10` and
   `TBR40`. The steps between get that type, with values in a straight line: `TBR1C`,
-  `TBR28`, `TBR34`. Steps whose kind doesn't take the command are left out: a `PSL`
-  skips ties and rests.
+  `TBR28`, `TBR34`. Steps whose kind doesn't take the command are left out: a
+  [`PSL`](step-commands.md#psl-glide) skips ties and rests.
 - **On the volume,** it goes between two notes, or ties with a step volume. A note
   without a volume counts as 1. The ties between that have no volume get one, so a
   note fades out over its ties.
@@ -283,9 +284,9 @@ nekomata bounce --song theme --loop          # just its loop, in loop.wav
 nekomata bounce --song theme --tracks        # and a file for each track
 ```
 
-- The song plays once, from its first row, as its [row markers](songs.md) say. It ends
-  at the first loop back or stop, or after its last row. Its notes are released there,
-  and the file ends once the sound has died away, or 10 seconds later.
+- The song plays once, from its first row, as its [row markers](songs.md#row-markers)
+  say. It ends at the first loop back or stop, or after its last row. Its notes are
+  released there, and the file ends once the sound has died away, or 10 seconds later.
 - The file is stereo, with every pan kept, 16-bit PCM at 48 kHz, as loud as the game
   plays the song.
 - `--wet` adds the [sends](tools.md#sends), as the project's `sends.lua` sets them.

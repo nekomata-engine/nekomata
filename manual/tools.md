@@ -41,34 +41,35 @@ way too: see
 | **Escape** | Cancels what is open in the tab. With nothing to cancel, asks "Close the tools window?" |
 | **Enter**  | Confirms what you type. In the close question, closes the window    |
 
-- Escape cancels text being typed: a name, a knob's exact value, a hex color, an
-  animation event name, or a step's volume or command. It also closes a list that
-  is open in Instr. In Song it goes up a level towards the song grid, and drops a
-  selection on the grid.
+- Escape cancels text being typed: a name, the exact value of an
+  [encoder](#encoders) (a round dial), a hex color, an animation event name, or a
+  step's volume or command. It also closes a list that is open in Instr. In Song
+  it goes up a level towards the song grid, and drops a selection on the grid.
 - In the close question, a second **Escape** keeps the window open. The question
   doesn't appear while a mouse button is held. Closing the window by its title bar
   never asks.
 - No key switches tabs. The number keys belong to the tabs: in Instr and Song they
   are the piano's sharps.
 
-## Knobs
+## Encoders
 
-The knobs work the same in every tab:
+An **encoder** is a round dial that sets one value. Encoders work the same in every
+tab:
 
 | Input                | Does                                                        |
 | -------------------- | ----------------------------------------------------------- |
-| Drag up or down      | Turns the knob                                              |
-| Wheel over it        | Turns the knob                                              |
+| Drag up or down      | Turns the encoder                                           |
+| Wheel over it        | Turns the encoder                                           |
 | Hold **Ctrl**        | Turns in fine steps                                         |
 | Hold **Shift**       | Snaps to round values                                       |
 | Double-click         | Opens a box for an exact value: **Enter** sets it, **Escape** cancels |
 | Right-click          | Resets to the default value (in Palette, to the source color's) |
 
 While you drag, the cursor hides and stays in place, so a drag never runs out of
-screen. It comes back on the knob when you let go. Nothing else in the window
+screen. It comes back on the encoder when you let go. Nothing else in the window
 reacts to the mouse until then: letting go over a button doesn't press it.
 
-The Instr and Song tabs play sound, so they show a master volume knob in the
+The Instr and Song tabs play sound, so they show a master volume encoder in the
 header. It scales everything the tools window plays and is never saved. It has no
 box for an exact value.
 
@@ -85,8 +86,8 @@ The Instr, Song, Palette, Sheet, Anim and Sends tabs have no save button.
   `palette/edits.lua`, and any instrument, song or animation file you add, edit or
   remove.
 - In the Instr, Song and Anim tabs, undo starts over from a file that changed
-  outside. A change that arrives while you turn a knob waits until you let go. Your
-  version is then saved over it, and a toast says so.
+  outside. A change that arrives while you turn an encoder waits until you let go.
+  Your version is then saved over it, and a toast says so.
 - If the open file is deleted or moved away, the file now at its place in the list
   opens.
 
@@ -109,9 +110,9 @@ reverb and the delay.
 
 1. Click a space in the picker. The tab opens on the default space,
    [`sends.lua`](reverb-delay-pan.md#sends-settings).
-2. Turn a [knob](#knobs). The reverb has **decay**, **tone** and **level**. The
-   delay has **time**, **feedback**, **tone**, **width** and **level**. Each knob
-   shows its value.
+2. Turn an [encoder](#encoders). The reverb has **decay**, **tone** and **level**.
+   The delay has **time**, **feedback**, **tone**, **width** and **level**. Each
+   encoder shows its value.
 3. To hear it, play an instrument in the
    [instrument editor](instrument-editor.md) whose **reverb** or **delay_send**
    level is turned up. The Sends tab plays nothing itself.
@@ -122,7 +123,7 @@ and in a game running in `nekomata dev`, as soon as it is saved.
 - Without a `sends.lua`, the tab shows the defaults and writes the file on the
   first change.
 - A problem in the file, such as a value out of range or an unknown key, is listed
-  under the knobs.
+  under the encoders.
 - When the spaces fill more than three rows, scroll the picker with the wheel or
   its **^** and **v** arrows.
 - **New** saves a copy of the open space under a name you type.

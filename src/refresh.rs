@@ -23,6 +23,7 @@ use crate::init::{self, Ownership, TemplateFile};
 use crate::{Error, Result, msg};
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
@@ -95,25 +96,25 @@ impl<R: BufRead, S: FnMut(String)> Refresh<'_, R, S> {
             .collect();
         let mut manual_done = false;
         for tf in templates {
-            let quit = match tf.ownership {
-                Ownership::User => false,
+            let next = match tf.ownership {
+                Ownership::User => ControlFlow::Continue(()),
                 Ownership::Seeded | Ownership::Engine => self.update_file(tf)?,
-                Ownership::Manual if manual_done => false,
+                Ownership::Manual if manual_done => ControlFlow::Continue(()),
                 Ownership::Manual => {
                     manual_done = true;
                     self.update_manual(&manual)?
                 }
             };
-            if quit {
+            if next.is_break() {
                 break;
             }
         }
         Ok(())
     }
 
-    /// Updates all files of the manual with one question. Returns true when
-    /// the developer quits.
-    fn update_manual(&mut self, files: &[&TemplateFile]) -> Result<bool> {
+    /// Updates all files of the manual with one question. Breaks when the
+    /// developer quits.
+    fn update_manual(&mut self, files: &[&TemplateFile]) -> Result<ControlFlow<()>> {
         let changes = ManualChanges::find(self.dir, files)?;
         for rel in &changes.kept {
             (self.say)(format!(
@@ -124,41 +125,42 @@ impl<R: BufRead, S: FnMut(String)> Refresh<'_, R, S> {
         if changes.is_empty() {
             (self.say)("manual: identical".to_string());
             self.tally.unchanged += 1;
-            return Ok(false);
+            return Ok(ControlFlow::Continue(()));
         }
         let to_do = changes.count(["to create", "to overwrite", "to remove"]);
         if self.dry_run {
             (self.say)(format!("manual: would update ({to_do})"));
             self.tally.pending += 1;
-            return Ok(false);
+            return Ok(ControlFlow::Continue(()));
         }
         match self.approve(&format!("update the manual ({to_do})?"))? {
-            None => return Ok(true),
-            Some(false) => self.tally.skipped += 1,
-            Some(true) => {
+            Approval::Quit => return Ok(ControlFlow::Break(())),
+            Approval::No => self.tally.skipped += 1,
+            Approval::Yes => {
                 changes.apply(self.dir)?;
                 let done = changes.count(["created", "overwritten", "removed"]);
                 (self.say)(format!("updated the manual ({done})"));
                 self.tally.written += 1;
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
-    /// Returns true when the developer quits.
-    fn update_file(&mut self, tf: &TemplateFile) -> Result<bool> {
+    /// Breaks when the developer quits.
+    fn update_file(&mut self, tf: &TemplateFile) -> Result<ControlFlow<()>> {
         let rel = tf.rel;
         let target = self.dir.join(rel);
-        let (verb, done) = match classify(&target, &tf.contents)? {
+        let action = classify(&target, &tf.contents)?;
+        let (verb, done) = match action {
             Action::Identical => {
                 (self.say)(format!("{rel}: identical"));
                 self.tally.unchanged += 1;
-                return Ok(false);
+                return Ok(ControlFlow::Continue(()));
             }
             Action::Differs(_) if tf.ownership == Ownership::Seeded => {
                 (self.say)(format!("{rel}: kept (yours to edit)"));
                 self.tally.kept += 1;
-                return Ok(false);
+                return Ok(ControlFlow::Continue(()));
             }
             Action::Missing => ("create", "created"),
             Action::Differs(_) => ("overwrite", "wrote"),
@@ -166,39 +168,37 @@ impl<R: BufRead, S: FnMut(String)> Refresh<'_, R, S> {
         if self.dry_run {
             (self.say)(format!("{rel}: would {verb}"));
             self.tally.pending += 1;
-            return Ok(false);
+            return Ok(ControlFlow::Continue(()));
         }
         match self.approve(&format!("{verb} {rel}?"))? {
-            None => return Ok(true),
-            Some(false) => self.tally.skipped += 1,
-            Some(true) => {
+            Approval::Quit => return Ok(ControlFlow::Break(())),
+            Approval::No => self.tally.skipped += 1,
+            Approval::Yes => {
                 write_file(&target, &tf.contents)?;
                 (self.say)(format!("{done} {rel}"));
-                if verb == "create" {
-                    self.tally.created += 1;
-                } else {
-                    self.tally.written += 1;
+                match action {
+                    Action::Missing => self.tally.created += 1,
+                    _ => self.tally.written += 1,
                 }
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
-    /// Asks the developer, unless they said yes to everything. `None` when
-    /// they quit.
-    fn approve(&mut self, question: &str) -> Result<Option<bool>> {
+    /// Asks the developer, unless they said yes to everything.
+    fn approve(&mut self, question: &str) -> Result<Approval> {
         if self.yes_to_all {
-            return Ok(Some(true));
+            return Ok(Approval::Yes);
         }
         Ok(
             match self.prompter.ask(&format!("{question} [y/N/a/q]: "))? {
-                Decision::Yes => Some(true),
-                Decision::No => Some(false),
+                Decision::Yes => Approval::Yes,
+                Decision::No => Approval::No,
                 Decision::All => {
                     self.yes_to_all = true;
-                    Some(true)
+                    Approval::Yes
                 }
-                Decision::Quit => None,
+                Decision::Quit => Approval::Quit,
             },
         )
     }
@@ -330,6 +330,13 @@ enum Decision {
     Yes,
     No,
     All,
+    Quit,
+}
+
+/// What the developer wants done with one item.
+enum Approval {
+    Yes,
+    No,
     Quit,
 }
 

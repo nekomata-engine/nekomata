@@ -634,7 +634,7 @@ function effect.stop() end
 
 ---An animation: an ordered list of animation frames and how it plays
 ---past its last one. Animation files under `animations/` return a table
----of these by name (ADR 0015).
+---of these by name.
 ---@class Nekomata.Animation
 ---@field mode Nekomata.AnimationMode  `"loop"` starts over, `"once"` holds its last frame
 ---@field frames Nekomata.AnimationFrame[]  the sprites to show, in order
@@ -1116,8 +1116,9 @@ function synth.space(name) end
 function util.note(name) end
 
 ---The frequency in Hz of a MIDI note number (69 = A4 = 440). It is 12-tone
----equal temperament. `nil` defaults to MIDI 69; negative MIDI clamps to 0.
----The pitch math behind step strings, exposed for hand- rolled scheduling.
+---equal temperament. `nil` defaults to MIDI 69. A negative number is a
+---lower note still: -1 is about 7.7 Hz. The pitch math behind step strings,
+---exposed for hand-rolled scheduling.
 ---@param midi? number  MIDI note number (default 69)
 ---@return number freq  frequency in Hz
 function util.midi_to_freq(midi) end
@@ -1286,7 +1287,7 @@ synth.SYNC_1_16T = 10
 -- ## Songs: write and compile
 
 ---Synth music: rows of chains of phrases, up to 8 tracks, on the Music
----volume bus. In a **song** (ADR 0028, ADR 0036) each row has up to 8
+---volume bus. In a **song** each row has up to 8
 ---**tracks**, each **song cell** a **chain** or empty, each chain a list of
 ---**phrases**. Every track plays the same row at the same time. A row lasts
 ---as long as its longest chain, in beats; a shorter chain repeats to fill it
@@ -2320,7 +2321,7 @@ function Stepper:update(dt) end
 ---@field draw? fun(owner: table, ...: any)  runs from `machine:draw`
 
 ---States by name, shared by every owner; build it in module code, never in
----`State`. See ADR 0034. Each owner keeps only its state's name, in one
+---`State`. Each owner keeps only its state's name, in one
 ---field. Build it once in module code, never in `_init` or `State`, so a
 ---live reload rebuilds it and the edited states run on the next frame.
 ---```lua

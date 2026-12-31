@@ -243,8 +243,8 @@ details, no specs.
   _Avoid_: AI features, AI instructions.
 - **Working mode** — how coding agents help on a **project**, as its
   developer chose: **coach** (the agent explains and points to the
-  functions and **manual** sections to use, and leaves the developer's
-  files alone) or **code** (the agent writes the game's code).
+  functions and the chapters of the **manual** to use, and leaves the
+  developer's files alone) or **code** (the agent writes the game's code).
 
 ## Persistence
 

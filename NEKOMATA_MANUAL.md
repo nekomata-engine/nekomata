@@ -51,7 +51,7 @@ remapping built in.
 
 ## Tools
 
-- [Tools window](manual/tools.md): Opening the tools window, its keys and knobs, the saves and sends tabs, and other tools to use.
+- [Tools window](manual/tools.md): Opening the tools window, its keys and encoders, the saves and sends tabs, and other tools to use.
 - [Instrument editor](manual/instrument-editor.md): Making instruments by ear, and bouncing them to `.wav` files.
 - [Song editor](manual/song-editor.md): Writing songs, and bouncing them to `.wav` files.
 - [Art editors](manual/art-editors.md): The palette, sheet and animation editors.

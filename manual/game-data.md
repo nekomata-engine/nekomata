@@ -70,7 +70,8 @@ print(neko.to_json(payload))
 ```
 
 A table can hold the same as in a [save](saves-and-menu.md#saves). To look at a table that
-JSON can't hold, use `neko.dump`, which takes [any value](debugging.md). `neko.read_json` reads such JSON back from a file.
+JSON can't hold, use `neko.dump`, which takes [any value](debugging.md). `neko.read_json`
+reads such JSON back from a file.
 
 [`examples/to_json.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/to_json.lua)
 is a runnable demo.

@@ -134,8 +134,9 @@ What pan does to the loudness and the sends:
 ## Sends settings
 
 The settings of the reverb and the delay are in `sends.lua`, in the project's
-root. The file is optional. You can write it by hand, or turn its knobs in the
-tools window's [Sends tab](tools.md#sends). It returns a table of plain values:
+root. The file is optional. You can write it by hand, or turn the encoders
+(round dials) in the tools window's [Sends tab](tools.md#sends). It returns a
+table of plain values:
 
 ```lua
 return {

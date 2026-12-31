@@ -84,7 +84,8 @@ function _update()
 end
 ```
 
-`examples/presets` says a whole sentence this way.
+[`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets)
+says a whole sentence this way.
 
 ## Factory words
 
@@ -100,12 +101,14 @@ comes in a male and a female voice, such as `ready_m` and `ready_f`:
 - `all`, `your`, `base`, `are`, `belong`, `to`, `us`
 
 Pick one from the **WORDS** list of the [instrument
-editor](instrument-editor.md), or copy its file from `examples/presets/words/`
+editor](instrument-editor.md), or copy its file from
+[`examples/presets/words`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets/words)
 into your project's `words/`. From then on it is a word file of your own: a
 newer nekomata never changes how it sounds, and the editor never writes over a
 word file you already have.
 
-`examples/presets` plays every one.
+[`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets)
+plays every one.
 
 ## Playing a DX7 voice
 

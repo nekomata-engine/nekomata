@@ -109,8 +109,7 @@ A color is the number of a slot in the palette, starting at 1. The constants nam
   - `spacing` is the number of extra pixels after each letter, multiplied by `scale`.
     `0` adds none, and a negative number pulls the letters together: `-1` at scale 2
     moves them 2 pixels closer. At a whole `scale`, whole numbers stay sharp and others
-    blur. It is required: code from before it existed fails with an "argument #8"
-    error, and needs a `0` at the end.
+    blur. It is required.
 
 The font is monogram, with letters of 5×7 pixels and lines of 12, unless the project
 has [its own](fonts.md). [Credits](credits-and-license.md#credits) says which letters

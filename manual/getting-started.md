@@ -33,10 +33,6 @@ To see that it works, run:
 nekomata --version
 ```
 
-Earlier versions of the installer used `~/.neko/bin/`. If the installer finds
-a copy there, it tells you how to remove it, so that only one `nekomata` is on
-`PATH`.
-
 You can also download it by hand from
 [GitHub Releases](https://github.com/nekomata-engine/nekomata/releases/latest). On
 Linux on ARM64 that is the only way: there, the installer stops with an error.
@@ -155,6 +151,10 @@ game.
    `NEKOMATA_AGENTS.md`.
 3. After an update to a new major version, such as from 3 to 4, read the changelog's
    "Breaking changes", and see [Migrating old projects](migrating.md).
+
+Earlier versions of the installer used `~/.neko/bin/`. If the installer finds
+a copy there, it tells you how to remove it, so that only one `nekomata` is on
+`PATH`.
 
 ### What `refresh` changes
 

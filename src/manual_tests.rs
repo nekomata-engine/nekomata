@@ -5,9 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::init::{MANUAL_CHAPTERS, MANUAL_MD, NEKOMATA_AGENTS_MD};
-
-const CONTENTS: &str = "NEKOMATA_MANUAL.md";
+use crate::cheatsheet::CHEATSHEET_FILE;
+use crate::init::{MANUAL as CONTENTS, MANUAL_CHAPTERS, MANUAL_DIR, MANUAL_MD, NEKOMATA_AGENTS_MD};
 
 /// The files outside the manual that name its chapters, from the root of the
 /// repository. A folder stands for the files in it with that extension, at
@@ -30,7 +29,7 @@ const NAMING_FILES: [(&str, &str); 13] = [
 
 /// The text of `manual/<name>.md`.
 pub(crate) fn chapter(name: &str) -> &'static str {
-    let path = format!("manual/{name}.md");
+    let path = format!("{MANUAL_DIR}/{name}.md");
     let found = MANUAL_CHAPTERS.iter().find(|(rel, _)| *rel == path);
     found.unwrap_or_else(|| panic!("no {path}")).1
 }
@@ -124,7 +123,7 @@ fn broken_links(manual: &BTreeMap<&str, Page>, rel: &str, text: &str) -> Vec<Str
             (_, true) => path.to_string(),
             (_, false) => match path.strip_prefix("../") {
                 Some(up) => up.to_string(),
-                None => format!("manual/{path}"),
+                None => format!("{MANUAL_DIR}/{path}"),
             },
         };
         manual
@@ -164,7 +163,7 @@ fn mentions(text: &str) -> Vec<Mention> {
             .rfind(|c| !is_path(c))
             .map_or(0, |i| i + text[i..].chars().next().unwrap().len_utf8());
         let path = &text[start..at + 3];
-        let file = match path.rfind("manual/") {
+        let file = match path.rfind(&format!("{MANUAL_DIR}/")) {
             Some(i) if i == 0 || path[..i].ends_with('/') => &path[i..],
             _ if path.ends_with(CONTENTS) => CONTENTS,
             _ => continue,
@@ -256,7 +255,7 @@ fn names(text: &str, name: &str) -> bool {
 fn undocumented(meta: &str, chapters: &[(&str, &str)]) -> Vec<String> {
     let sections: Vec<String> = chapters
         .iter()
-        .filter(|(rel, _)| *rel != "manual/cheatsheet.md")
+        .filter(|(rel, _)| *rel != CHEATSHEET_FILE)
         .flat_map(|(_, text)| {
             let text = prose(text).collect::<Vec<_>>().join("\n");
             let sections: Vec<String> = text.split("\n## ").map(str::to_string).collect();
@@ -389,10 +388,7 @@ fn a_function_counts_as_documented_only_where_a_reader_can_learn_it() {
     let timer = "Timer:update (in a section with a.timer)";
     let all = "`a.b()`, `a.timer(s)` and `t:update()`.";
     assert_eq!(missing("manual/a.md", all), Vec::<String>::new());
-    assert_eq!(
-        missing("manual/cheatsheet.md", all),
-        ["a.b", "a.timer", timer]
-    );
+    assert_eq!(missing(CHEATSHEET_FILE, all), ["a.b", "a.timer", timer]);
     assert_eq!(
         missing("manual/a.md", "```lua\na.b()\n```\na.b_c, x.a.b, a.timer"),
         ["a.b", timer]

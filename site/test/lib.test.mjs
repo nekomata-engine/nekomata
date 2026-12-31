@@ -14,6 +14,7 @@ import { padFor } from "../lib/pad.mjs";
 import { wavPeaks } from "../lib/wav.mjs";
 import { readBundle, writeBundle } from "../src/bundle.mjs";
 import { highlight } from "../src/highlight.mjs";
+import { byTabOrder } from "../src/tab-order.mjs";
 
 const GROUPS = [{ title: "Start", chapters: [{ slug: "begin", title: "Begin", blurb: "", take: ["Install"] }] }];
 const manual = (text, groups = GROUPS) => parseManual(text, groups, []);
@@ -277,4 +278,18 @@ test("the changelog page shows the published release, with main's wording when m
   assert.deepEqual(shown([main, tag], "1.0.0"), ["1.0.0", "edited"]);
   assert.deepEqual(shown([tag, main], "2.0.0"), ["2.0.0", "next"]);
   assert.deepEqual(shown([main, tag], "3.0.0-dev"), ["2.0.0", "next"]);
+});
+
+test("the editor lists the code before the instruments and songs", () => {
+  const names = ["instruments/kick.lua", "scenes/race.lua", "sends.lua", "songs/race.lua", "poly3d.lua", "sprites/edits.lua", "main.lua", "models/cat.lua"];
+  assert.deepEqual(names.sort(byTabOrder), [
+    "main.lua",
+    "poly3d.lua",
+    "models/cat.lua",
+    "scenes/race.lua",
+    "instruments/kick.lua",
+    "sends.lua",
+    "songs/race.lua",
+    "sprites/edits.lua",
+  ]);
 });

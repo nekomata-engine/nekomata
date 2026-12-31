@@ -209,7 +209,7 @@ for (const item of community) write(item.page, pages.itemPage({ item, version })
 
 // --- Files served as they are ---
 
-for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs"]) copy(join(SITE, "src", f), f);
+for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs", "tab-order.mjs"]) copy(join(SITE, "src", f), f);
 copyRuntime(engine, "engine");
 copy(join(engine.source, "docs/images"), "images");
 copy(join(SITE, "src/art"), "images");

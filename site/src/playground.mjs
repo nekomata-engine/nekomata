@@ -3,6 +3,7 @@
 
 import { readBundle, writeBundle } from "./bundle.mjs";
 import { highlight } from "./highlight.mjs";
+import { byTabOrder } from "./tab-order.mjs";
 
 const EDITABLE = /\.(lua|fs|json|csv|txt)$/;
 // What the engine prints on every start; anything else is worth showing.
@@ -156,8 +157,7 @@ class Playground {
 
   async load() {
     this.files = readBundle(await this.screen.bundle());
-    const names = [...this.files.keys()].filter((n) => EDITABLE.test(n));
-    names.sort((a, b) => (b === "main.lua") - (a === "main.lua") || a.localeCompare(b));
+    const names = [...this.files.keys()].filter((n) => EDITABLE.test(n)).sort(byTabOrder);
     this.tabs.replaceChildren(
       ...names.map((name) => {
         const tab = document.createElement("button");

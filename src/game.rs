@@ -2764,6 +2764,26 @@ mod tests {
         }
 
         #[test]
+        fn a_game_reads_how_far_the_mouse_moved() {
+            let vfs = stateful_project();
+            let mut game = build(&vfs);
+            let run = |game: &mut Game, lua: &str| game.frame().lua.load(lua).exec().unwrap();
+            // Nothing moves without a window.
+            run(
+                &mut game,
+                "local x, y = input.mouse_delta() assert(x == 0 and y == 0)",
+            );
+
+            let mut moved = game.link().input.state.get();
+            moved.set_mouse_delta((0.25, -60.0));
+            game.link().input.state.set(moved);
+            run(
+                &mut game,
+                "local x, y = input.mouse_delta() assert(x == 0.25 and y == -60)",
+            );
+        }
+
+        #[test]
         fn menu_item_with_an_existing_label_replaces_its_callback() {
             let vfs = project(&[(
                 "main.lua",

@@ -1034,7 +1034,7 @@ impl Session {
                 prior_pad: prior_state.last_pad(),
             },
         );
-        self.update_mouse_grab(&mut sampled);
+        self.update_mouse_grab(&mut sampled, touches.iter().any(Option::is_some));
         sampled.set_touches(
             &touches,
             self.rl.get_screen_width(),
@@ -1164,8 +1164,10 @@ impl Session {
 
     /// Holds the mouse for a game that asked, and only while it is being
     /// played: the pause menu, a script error and another window each get
-    /// the mouse back.
-    fn update_mouse_grab(&mut self, sampled: &mut input::InputState) {
+    /// the mouse back. Stores where the mouse is and how far it moved in
+    /// `sampled`; `touched` is whether a finger is on the screen or just
+    /// lifted.
+    fn update_mouse_grab(&mut self, sampled: &mut input::InputState, touched: bool) {
         let config = self.game.config();
         let bridge = &self.game.link().input;
         let request = crate::mouse_grab::GrabRequest {
@@ -1182,8 +1184,10 @@ impl Session {
                 pixel_perfect: config.pixel_perfect,
                 mouse: sampled.mouse_position(),
                 cursor_visible: bridge.cursor_visible.get(),
+                touched,
             },
         );
+        sampled.set_mouse_delta(self.mouse_grab.delta());
         bridge.grabbed.set(self.mouse_grab.held());
         if let Some(at) = self.mouse_grab.position() {
             sampled.hold_mouse_at(at);

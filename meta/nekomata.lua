@@ -1336,6 +1336,20 @@ function input.trigger(n, player) end
 ---@return integer y  game-space y in pixels
 function input.mouse() end
 
+---How far the mouse moved this frame, in game-space pixels: positive to
+---the right and down, with fractions. Use it to steer by movement, with
+---the mouse held by `input.set_mouse_grabbed(true)`: unlike
+---`input.mouse()`, it doesn't stop at the sides of the view. To point at
+---something, use `input.mouse()`.
+---
+---Returns `0, 0` while the game isn't being played (the pause menu, a
+---script error, another window in front) and in the first frame after, in
+---the frame the mouse is taken or let go, while a finger touches the
+---screen, on Android, and in `nekomata check`.
+---@return number dx
+---@return number dy
+function input.mouse_delta() end
+
 ---Returns true while the given mouse button is held.
 ---@param button integer  one of input.MOUSE_LEFT / input.MOUSE_RIGHT / input.MOUSE_MIDDLE
 ---@return boolean

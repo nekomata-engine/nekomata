@@ -29,6 +29,9 @@ They are only about files that migrate knows. Each major version's "Breaking cha
 the [changelog](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md) list
 what else changed.
 
+A `gfx.text_ex` call from before 2.0.0 fails with an "argument #8" error, which doesn't say
+what to do: put a `0` at the end, for the letter spacing.
+
 ## Migrating from patches
 
 *Changed in 3.0.0.*
@@ -79,8 +82,8 @@ in [Migrating from patterns](#migrating-from-patterns).
 
 A pattern's step used to glide with `slide = true`. On a note, that was a glide with a new
 attack, over the instrument's `slide_ms`, set beside `parts`. On a tie, it was a glide
-without a new attack to the next note, over one step. The `PSL`
-[step command](step-commands.md) does both now.
+without a new attack to the next note, over one step. The
+[`PSL` step command](step-commands.md#psl-glide) does both now.
 
 A step with `slide`, in a song or a pattern file, is an error that says to run
 `nekomata migrate`. So is a `slide_ms` beside `parts`.
@@ -188,8 +191,8 @@ the `HOP` jumped to, and repeat that part in the chain. Or let a looping song re
 
 A song used to say whether it looped with one field, `loop`. Each track moved down its own
 column at its own speed, and started over on its own. Now rows line up in time, and carry
-[row markers](songs.md). The `loop` field is gone: `song.compile` refuses a song that has it,
-naming `nekomata migrate`, and the song editor opens such a file read-only.
+[row markers](songs.md#row-markers). The `loop` field is gone: `song.compile` refuses a song
+that has it, naming `nekomata migrate`, and the song editor opens such a file read-only.
 
 **What migrate does.** In each song file in `songs/` that has `loop`:
 

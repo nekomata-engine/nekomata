@@ -128,10 +128,10 @@ last, which is also the one that names the glyphs.
 
 To tell a real gamepad apart, check `input.last_source() == input.SOURCE_GAMEPAD`.
 
-**On a touch screen**, [`touch_stick`](game-loop.md#_config) in `_config()` adds a left
-stick, a right stick or both. A finger on the left one drives stick 1, and one on the
-right one stick 2, whatever the last source is. Without the right one, stick 2 reads
-`0, 0` on touch.
+**On a touch screen**, [`touch_stick`](game-loop.md#touch-buttons-and-sticks) in
+`_config()` adds a left stick, a right stick or both. A finger on the left one drives
+stick 1, and one on the right one stick 2, whatever the last source is. Without the
+right one, stick 2 reads `0, 0` on touch.
 
 **Triggers on a gamepad** read the physical trigger, whatever `L2` and `R2` are bound
 to. Some gamepads report their triggers as buttons: those read `0` or `1`. So does

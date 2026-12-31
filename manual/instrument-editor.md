@@ -4,14 +4,15 @@ The Instr tab of the [tools window](tools.md) makes and edits instruments by ear
 Each **instrument file** under `<project>/instruments/` holds one instrument: the
 same fields as [`synth.sfx`](synth.md) takes.
 
-![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
+![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's encoders](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
 
 1. Run `nekomata tools path/to/my_game`. It opens on the Instr tab.
 2. Press **New**, type a name such as `coin` and press **Enter**. This makes
    `instruments/coin.lua`.
 3. Press **Presets** and pick a sound to start from, such as `fx_coin`. It replaces
    the open instrument.
-4. Hold **Space** to hear it. Drag a knob, and press **Space** again.
+4. Hold **Space** to hear it. Drag an **encoder**, one of the round dials, up or
+   down, and press **Space** again.
 5. Play it in your game: `synth.sfx(require("instruments.coin"))`.
 
 Every change is [saved at once](tools.md#how-changes-are-saved). Song files link
@@ -26,16 +27,16 @@ instruments by the same `require`: see [Song editor](song-editor.md).
 | **Q** to **U**               | Piano, the next octave, with the sharps on **2**, **3**, **5**, **6**, **7** |
 | `[` / `]`                    | Moves the piano an octave down / up                    |
 | **PgUp** / **PgDn**          | Opens the file before / after                          |
-| **Tab**                      | Shows the next bank of knobs                           |
-| **F1** to **F4**             | Selects a knob                                         |
-| **Up** / **Down**            | Turns the selected knob                                |
-| **Left** / **Right**         | Turns the selected knob in fine steps                  |
-| **Shift** + arrows           | Turns the selected knob and snaps                      |
-| **L**                        | Locks or unlocks the selected knob's field for Randomize and Mutate |
+| **Tab**                      | Shows the next bank of encoders                        |
+| **F1** to **F4**             | Selects an encoder                                     |
+| **Up** / **Down**            | Turns the selected encoder                             |
+| **Left** / **Right**         | Turns the selected encoder in fine steps               |
+| **Shift** + arrows           | Turns the selected encoder and snaps                   |
+| **L**                        | Locks or unlocks the selected encoder's field for Randomize and Mutate |
 | **Ctrl+Z**                   | Undoes one change                                      |
 | **Ctrl+D**                   | Duplicates the instrument                              |
 | **Ctrl+R**                   | Renames the instrument file                            |
-| **Enter** / **Escape**       | Accepts / cancels a name, or a knob's exact value      |
+| **Enter** / **Escape**       | Accepts / cancels a name, or an encoder's exact value  |
 | **Escape**                   | Closes an open list                                    |
 
 While the list of samples is open, four keys do something else: see
@@ -53,7 +54,7 @@ While the list of samples is open, four keys do something else: see
   with the settings of the space open in the [Sends tab](tools.md#sends). The tails
   ring on after the note.
 
-Changing a knob plays nothing. Only Randomize and Mutate play their result.
+Turning an encoder plays nothing. Only Randomize and Mutate play their result.
 
 ## Instrument files
 
@@ -89,11 +90,12 @@ refused: see [Migrating from patches](migrating.md#migrating-from-patches).
 
 ## Presets
 
-**Presets**, left of the knobs, lists the **factory presets**: instrument files that ship with
-Nekomata, by category (drums, bass, lead, keys, pad/strings, pluck, orchestral, FX,
-voice). The picked one is marked. Picking one replaces the open instrument with it,
-including locked fields. To hear them all, run `examples/presets`, whose
-`instruments/` folder holds them.
+**Presets**, left of the encoders, lists the **factory presets**: instrument files
+that ship with Nekomata, by category (drums, bass, lead, keys, pad/strings, pluck,
+orchestral, FX, voice). The picked one is marked. Picking one replaces the open
+instrument with it, including locked fields. To hear them all, run
+[`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets),
+whose `instruments/` folder holds them.
 
 A copy in your project is yours: a later version of Nekomata that changes the
 preset leaves it alone. The pad, orchestral and other spacious presets have
@@ -122,13 +124,13 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
 
 ## Randomize and Mutate
 
-**Randomize**, right of the knobs, rolls new values for the instrument's freq and volume, and for the
-selected part's model, controls, flat envelope, slide and shape. **Mutate** changes
-those fields a little, and keeps the model and the shape. Both leave the SEND levels
-and a part's sample alone, and play the result.
+**Randomize**, right of the encoders, rolls new values for the instrument's freq and
+volume, and for the selected part's model, controls, flat envelope, slide and shape.
+**Mutate** changes those fields a little, and keeps the model and the shape. Both
+leave the SEND levels and a part's sample alone, and play the result.
 
 Each field has a padlock on the screen. Click it, or press **L** for the selected
-knob's field, to keep that field as it is.
+encoder's field, to keep that field as it is.
 
 ## Parts and models
 
@@ -212,19 +214,19 @@ or aux.
 The screen draws the file's waveform, with a stereo file in two lanes, left over
 right. Lines on it mark the slice points, and in each slice the start (green), the
 loop start (yellow) and the end of the length (orange). They move as you turn their
-knobs. Adding, saving or removing a file in `sfx/` updates the list and the
+encoders. Adding, saving or removing a file in `sfx/` updates the list and the
 waveform, and Play and the piano play the file as it is now.
 
-## Knobs and banks
+## Encoders and banks
 
 The screen shows the selected part: its model's name and controls, or its sample's
 waveform. It also shows the envelope, or the selected modulator's envelope or LFO,
 the pitch curve, the placement and the live output.
 
-Four [knobs](tools.md#knobs) under it turn the fields of one **bank**. Hover over a
-knob to see its field and its value on the screen's top line. Holding an arrow key
-is one undo step. The rows under the knobs pick the bank, and which banks there are
-depends on the part:
+Four [encoders](tools.md#encoders) under it turn the fields of one **bank**. Hover
+over an encoder to see its field and its value on the screen's top line. Holding an
+arrow key is one undo step. The rows under the encoders pick the bank, and which
+banks there are depends on the part:
 
 | Bank       | Turns                                                                  |
 | ---------- | ---------------------------------------------------------------------- |

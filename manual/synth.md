@@ -36,10 +36,15 @@ The table given to `synth.sfx` describes the sound. Every field is optional, so
 `synth.sfx({})` plays a sound too. The [instrument editor](instrument-editor.md)
 shapes a sound by ear and saves it as a file you `require`.
 
-More to listen to: `examples/jumper.lua` plays a bass riff and held chords,
-`examples/sound` plays `.wav` sound effects, and `examples/presets` plays every
-factory preset, every [factory word](speech-and-dx7.md#factory-words) and a
-short demo song per genre.
+More to listen to:
+
+- [`examples/jumper.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/jumper.lua)
+  plays a bass riff and held chords.
+- [`examples/sound`](https://github.com/nekomata-engine/nekomata/tree/main/examples/sound)
+  plays `.wav` sound effects.
+- [`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets)
+  plays every factory preset, every [factory word](speech-and-dx7.md#factory-words)
+  and a short demo song per genre.
 
 ## Playing and stopping sounds
 

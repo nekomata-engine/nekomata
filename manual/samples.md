@@ -20,7 +20,8 @@ function _draw()
 end
 ```
 
-`examples/sound` is a small game with two of them.
+[`examples/sound`](https://github.com/nekomata-engine/nekomata/tree/main/examples/sound)
+is a small game with two of them.
 
 `sample` takes the place of `model` in a part. The part plays in the synth's
 mixer like any other, so in a song it starts exactly on its step, and it can

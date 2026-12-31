@@ -189,8 +189,8 @@ Samsung Galaxy S23 and a laptop with an AMD Ryzen AI 9 HX 370 and its built-in
 graphics at 1920x1080, in December 2026. Your players may have slower machines, so
 leave room.
 
-To measure your own machine, get the engine's source and run `just stress-test`, or
-`just stress-test luajit`.
-[docs/stress-test.md](https://github.com/nekomata-engine/nekomata/blob/main/docs/stress-test.md)
-says how to run it in a browser and on a phone, what each number counts, and has the
-full results.
+To measure your own machine, see
+[docs/stress-test.md](https://github.com/nekomata-engine/nekomata/blob/main/docs/stress-test.md).
+It says how to run the test on a computer, in a browser and on a phone, for which you
+need the engine's source. It also says what each number counts, and has the full
+results.

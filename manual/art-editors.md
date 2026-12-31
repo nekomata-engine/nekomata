@@ -13,8 +13,8 @@ paint program's files. Open them with `nekomata tools path/to/my_game`. Every ch
 1. Click the **Palette** tab. It shows a swatch for every slot of the palette the game
    draws with.
 2. Click a swatch to select its slot.
-3. Drag the slot's **H** knob to change its hue. The running game recolors as you
-   finish each change.
+3. Drag the slot's **H** encoder, a round dial, up or down to change its hue. The
+   running game recolors as you finish each change.
 
 The changes are saved to
 [`palette/edits.lua`](palettes.md#palette-edits-paletteeditslua). Without that file, the
@@ -37,10 +37,10 @@ source color is the one in `palette.png`, to paint new pixels with. Two slots wi
 same current color are both marked as duplicates.
 
 The selected slot has a hex field (click it and type `rrggbb`) and four
-[knobs](tools.md#knobs). A right-click on a knob takes that one value back to the source
-color's. **Reset to source color** does so for the whole color.
+[encoders](tools.md#encoders). A right-click on an encoder takes that one value back to
+the source color's. **Reset to source color** does so for the whole color.
 
-- **RGB | HSV** beside the hex field picks what the first three knobs set. H is 0 to 359
+- **RGB | HSV** beside the hex field picks what the first three encoders set. H is 0 to 359
   degrees (**Shift** snaps to 15). S and V are 0 to 100 (**Shift** snaps to 5). R, G and
   B are 0 to 255 (**Shift** snaps to `00`, `11` and so on up to `ff`).
 - **light** is the color's lightness, how bright it looks to the eye: 0 is black and 100

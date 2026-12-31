@@ -170,8 +170,8 @@ draws a ring with its number under each finger.
 ## On-screen buttons
 
 For a game played with actions, let the engine draw buttons and sticks over it: set
-`touch_buttons` and `touch_stick` in [`_config`](game-loop.md#_config). They fire actions,
-as a gamepad does. A finger on one of them belongs to it until it lifts:
+[`touch_buttons` and `touch_stick`](game-loop.md#touch-buttons-and-sticks) in `_config()`.
+They fire actions, as a gamepad does. A finger on one of them belongs to it until it lifts:
 `input.touch` and the mouse don't see it.
 
 `input.touch_overlay_visible()` is true while the player sees them. Use it to name them in

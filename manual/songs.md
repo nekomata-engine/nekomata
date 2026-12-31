@@ -27,7 +27,10 @@ local TUNE = {
     ["01"] = { steps = "A2, -, E2, -", steps_per_beat = 2, instrument = "bass" },
     ["02"] = {
       -- The last step plays the bass, and so would any after it.
-      steps = { "A4", "C5", { note = "E5", cmd = "ARP37" }, "&", "-", { note = "G4", instrument = "bass" } },
+      steps = {
+        "A4", "C5", { note = "E5", cmd = "ARP37" },
+        "&", "-", { note = "G4", instrument = "bass" },
+      },
       steps_per_beat = 3,
       instrument = "lead",
     },

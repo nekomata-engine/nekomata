@@ -90,9 +90,9 @@ into your game: one Lua file that unlocks each one once, counts towards goals
 and gives you a table to save.
 
 **What a table can hold.** The save is a JSON file, so tables, strings, numbers, booleans
-and `nil` work, and functions and userdata raise an error. Keep these out yourself: NaN and
-infinite numbers don't come back as numbers, and a table that contains itself, directly
-or further down, crashes the game. The keys of a table must be either all strings, or the whole numbers from 1 to `n`
+and `nil` work. Functions, userdata and a table that contains itself, directly or further
+down, raise an error. Keep NaN and infinite numbers out yourself: they don't come back as
+numbers. The keys of a table must be either all strings, or the whole numbers from 1 to `n`
 without gaps. `{ [6] = 1, [7] = 2 }` and `{ [1] = "x", [3] = "z" }` raise an error. For
 numbers with gaps, turn the keys into text: `{ [tostring(level)] = time }`.
 

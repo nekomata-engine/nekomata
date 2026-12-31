@@ -63,6 +63,7 @@ subdirs. Key modules:
 - `check.rs` — `nekomata check` (desktop-only): runs a Game on `EngineLink::headless` for a number of frames, `_draw` against `DRAW_FNS`'s headless stand-ins, and fails on the first script error or a hang. `--report` writes the outcome as JSON for another program; `script_error.rs` takes the error's text apart for it (phase, message, file, line). Checks take turns over a file lock, because they share one save. `check/deadline.rs` holds the time limit of each phase, and the thread that ends the process when a game is stuck inside one C call.
 - `lsp.rs` + `lsp/` — `nekomata lsp` (desktop-only, ADR 0042): the language server code editors start. `lsp.rs` is the message loop; each feature has its own file (`checks` runs `nekomata check --report` on save, `running_games` reads the game records, `completion` offers asset names, `pictures` shows an image beside its name for a plug-in that asks, `colors` gives the `gfx.COLOR_*` swatches, `code_actions` opens a file in the tools window), and they share `project`, `documents`, `text`, `lua_text` (tokens), `uri` and `marks` (what is marked, merged from its sources). Its standard output is the protocol's: nothing there may print. Tested through its messages by `tests/lsp/`.
 - `game_record.rs` — the script error a running `nekomata dev` keeps in the user's cache folder for the language server, with a file lock that says the game still runs (desktop-only). `session::run` updates it each frame; it is tested on a Game without a window.
+- `cheatsheet.rs` — makes the manual's cheatsheet from `meta/nekomata.lua` (`just cheatsheet`) and checks that it's up to date. Test-only: no build of the engine has it.
 - `share.rs` — `nekomata share` (desktop-only): prints a link to the website's "Share a game" form with the project's answers in it, by the ids of the form's fields.
 - `capture.rs`, `font_bake.rs`, `macos_app.rs`, `icon.rs` — desktop-only utilities (`icon.rs` is a no-op on web).
 
@@ -94,8 +95,8 @@ Which gate a piece of code takes, and the lib-crate `dead_code` trap, are in
 ## Conventions
 
 - Review rules: `CODING_STANDARDS.md`. Lua style: DEVELOPING.md → "Lua style".
-- `CHANGELOG.md` and `THIRD_PARTY_LICENSES.md` are generated (`just changelog`,
-  `just licenses`). Commit subjects are the changelog text, so write them for
+- `CHANGELOG.md`, `THIRD_PARTY_LICENSES.md` and the manual's cheatsheet are
+  generated (`just changelog`, `just licenses`, `just cheatsheet`). Commit subjects are the changelog text, so write them for
   readers.
 
 ## Agent skills

@@ -1,40 +1,165 @@
 # Debugging and shortcuts
 
-With live reload, the fastest debugging loop is usually `print`. Drop a `print`
-into `_update` or `_draw` with the value you care about, save, and watch it tick
-in the terminal while the game keeps running.
-
-For tables, stock `print(my_table)` shows something like `table: 0x55a...` which
-isn't useful. Use `neko.dump(t)` to get a recursive pretty-print of any value:
+With live reload, the quickest way to look inside a running game is `print`. Put one in
+`_update` or `_draw`, save, and read the value in the terminal while the game goes on:
 
 ```lua
-print(neko.dump(state))
+function _init()
+  State = { player = { x = 10, y = 20 }, coins = { 3, 5 } }
+end
+
+function _update(dt)
+  if input.pressed(input.BTN1) then
+    print(neko.dump(State)) -- J, or a gamepad's south button
+  end
+end
+
+function _draw(dt)
+  gfx.clear(gfx.COLOR_BLACK)
+  neko.debug.set("x", State.player.x) -- press ~ to see it
+end
 ```
 
-Tables are recursed with sorted keys; arrays render in order; cycles show as
-`<cycle>`; functions / userdata / threads show as placeholders. The result is a
-string, so you can also draw it on screen during dev with `gfx.text`.
+- `neko.dump(v)` turns any value into readable text, for `print` or for `gfx.text`.
+  Lua's own `print(my_table)` only shows something like `table: 0x55a...`. Tables are
+  written with everything inside them and their keys sorted, and lists in order. A
+  table that contains itself shows as `<cycle>`, and functions, userdata and threads as
+  placeholders.
+- `neko.debug.set(key, value)` shows a value on the debug overlay, which **~** opens.
+  This suits values that change each frame. See [Saves and menu](saves-and-menu.md).
 
-Other Lua tools worth knowing:
+To find script errors without playing, run
+[`nekomata check`](project-layout.md#checking-for-script-errors). Your
+[code editor](code-editors.md) can mark them in the code.
 
-- `print(debug.traceback())` writes the current call stack to stdout. Useful for
-  "how did we get here?" questions.
-- `assert(cond, msg)` raises an error when `cond` is falsy. A cheap way to guard
-  invariants: `assert(player, "player is nil in _update")`.
-- `error(msg)` raises an error directly. In `nekomata dev` it propagates to the
-  in-game error overlay (the red screen with the traceback), so you can stop the
-  world when state is clearly wrong rather than chase a quiet corruption several
-  frames later.
-- `pcall(fn, ...)` calls `fn` and returns `false, msg` instead of unwinding when
-  it errors. Use it around code that might fail (parsing optional data, loading
-  from a fragile source) when the rest of the game should keep running.
+## Finding mistakes early
 
-A small amount of defensive programming pays off well in Lua. The language is
-dynamic and silent: a typo turns a real value into `nil`, and you find out
-several frames downstream when something unrelated tries to index that nil.
-Asserting your assumptions, especially in `_init` and at function boundaries,
-collapses that distance: the failure points at the real bug instead of at the
-chain reaction it caused.
+A wrong name in Lua gives `nil` and no error. The error comes later, somewhere else,
+when something uses that `nil`. So check what you count on, above all in `_init` and at
+the start of functions. The game then stops at the real mistake.
+
+- `assert(cond, msg)` raises an error when `cond` is false or `nil`:
+  `assert(player, "player is nil in _update")`.
+- `error(msg)` raises an error. `nekomata dev` shows it on the game's screen, in red,
+  with the calls that led to it.
+- `print(debug.traceback())` prints the calls that led to this line.
+- `pcall(fn, ...)` calls `fn`, and returns `false, msg` instead of stopping when it
+  raises an error. Use it around code that may fail while the rest of the game should
+  go on, such as reading optional data.
+
+## Shortcuts
+
+These keys work in every game, unless the table says otherwise:
+
+| Key | What it does |
+| --- | --- |
+| **Esc**, **P**, **Enter**, gamepad **Start** | Opens the [pause menu](#the-pause-menu), unless [`_config`](game-loop.md#_config) turns it off. |
+| **Alt+Enter** | Switches fullscreen on or off. |
+| **Shift+M** | Mutes all sound, or turns it back on. |
+| **~** | Shows the debug overlay: the frame rate and, in dev mode, the rows of `neko.debug.set`. |
+| **F5**, **Ctrl+R**, **Cmd+R** | [Resets](live-reload.md#reset) the game. |
+| **F8**, **Ctrl+F**, **Cmd+F** | Saves a [screenshot](#screenshots-and-gifs). On desktop only. |
+| **F9**, **Ctrl+G**, **Cmd+G** | Saves the last 5 seconds as a [GIF](#screenshots-and-gifs). In `nekomata dev` only. |
+| **Shift+Esc** | Quits the game. In `nekomata dev` only. |
+
+Fullscreen is borderless. The choice is saved, and applies before the first frame the
+next time. What else decides about fullscreen at the start is in
+[Window sizing and scaling](game-loop.md#window-sizing-and-scaling).
+
+Turning the sound back on with **Shift+M** sets the music and the sfx volume to 100%,
+whatever they were before. Both are 100% until the player changes them in the pause
+menu.
+
+The volumes and the fullscreen choice are saved in `settings.json`, in the game's own
+data folder, next to `save.json`. On the web they are in `localStorage`, under
+`neko.settings.<game_id>`.
+
+### The pause menu
+
+**Esc**, **P**, **Start** and **BTN2** close the menu again. **Enter** picks the
+selected row.
+
+While the game is paused, `_update` doesn't run. `_draw` still runs each frame, with
+the menu on top. Music pauses too, and goes on when the menu closes.
+
+On a touch screen, tap a row to choose it. A tap on a volume makes it one step louder,
+and silence comes after 100%.
+
+On Android, the system's **Back** button or gesture opens the menu, goes back one page,
+and closes it. The system bars are hidden, so with gestures the first swipe shows them
+and the second one is Back.
+
+### Screenshots and GIFs
+
+Both go to your Downloads folder, at twice the game's size (640x360 for a 320x180
+game). They are named after the game and the time, such as
+`snake-20260101-120000.gif` for the `game_id` `com.example.snake`.
+
+- A screenshot is a PNG with the exact colors of the game.
+- `nekomata dev` always keeps the last 5 seconds or so of the game in memory. So save
+  the GIF after the good moment, not before it. It has about 30 frames per second at
+  most, and plays at the speed the game ran, also where the game stuttered.
+- `nekomata run` and exported games don't record, because recording costs time in each
+  frame.
+
+## Verbose mode (`NEKOMATA_VERBOSE=1`)
+
+Set `NEKOMATA_VERBOSE=1` in your shell to make Nekomata print more:
+
+- **At the start**, right after `_init`: whether it is a debug or a release build, the
+  platform, the settings of Lua's garbage collector, the resolution, the sprite size,
+  whether the game has the pause menu, a palette of its own and a font of its own, the
+  script's path, and how much memory Lua uses. This is useful in a bug report.
+- **Every second**: the time of a frame in milliseconds (`avg`, `p50`, `p99` and
+  `max`), how many frames took longer than 16.7 ms, and how much memory Lua uses, in KB.
+  This shows a game that still runs, but slower.
+
+Set `NEKOMATA_RAYLIB_VERBOSE=1` for the messages of raylib, the library under
+Nekomata: graphics, audio device, gamepads, and textures in every frame. They are apart
+because there are so many. For everything, set both:
+
+```
+NEKOMATA_VERBOSE=1 NEKOMATA_RAYLIB_VERBOSE=1 nekomata dev path/to/game
+```
+
+A game that runs well at 60 frames per second prints this:
+
+```
+[nekomata] -- startup snapshot --
+[nekomata] build release on linux
+[nekomata] gc inc pause=250 stepmul=200 stepsize=11200
+[nekomata] resolution 320x180 pixel-perfect=off sprite-size=16
+[nekomata] pause-menu=on palette=pico-8 font=bundled
+[nekomata] script=examples/hello_nekomata.lua lua-heap-after-init=80 KB
+[nekomata] -- end startup snapshot --
+[nekomata] frame avg 16.67ms (p50 16.67 / p99 16.67 / max 16.67); over-budget 0/61; lua heap 164 KB
+```
+
+One that got slower prints this:
+
+```
+[nekomata] frame avg 43.21ms (p50 43.00 / p99 48.10 / max 51.20); over-budget 61/61; lua heap 12 KB
+```
+
+`avg` is two to three times as high, and every frame is over the limit. The `lua heap`
+near zero says why: the garbage collector runs all the time, so nothing stays in memory
+for longer than a frame.
+
+In a web export, add `?verbose` to the page's address, as in
+`http://localhost:3535/?verbose`, and read the browser's console.
+
+Without the variable, this costs nothing.
+
+### Colors in the terminal
+
+Nekomata colors its own messages. It doesn't when its output goes to a file or another
+program. To turn the colors off elsewhere, such as in a log viewer that doesn't show
+them, set `NO_COLOR` to any value, as [no-color.org](https://no-color.org) describes:
+
+- Linux, macOS: `NO_COLOR=1`
+- PowerShell, for this session: `$env:NO_COLOR = "1"`. For all of them:
+  `[Environment]::SetEnvironmentVariable("NO_COLOR", "1", "User")`
+- cmd: `set NO_COLOR=1`
 
 ## How much fits in a frame
 
@@ -55,8 +180,9 @@ nothing else:
 its enemies moves, keeps away from its neighbours, and is drawn with a health bar.
 Some have a label or make a table, and a song and a shader run all the time.
 
-LuaJIT is about ten times as fast at arithmetic, but slower at making tables: a
-`luajit` game gains most when it reuses its tables.
+LuaJIT is about ten times as fast at arithmetic, but slower at making tables. A
+[`luajit` game](game-loop.md#writing-a-luajit-game) gains most when it reuses its
+tables.
 
 The numbers are a guide, not a promise. They are rounded down, and come from a
 Samsung Galaxy S23 and a laptop with an AMD Ryzen AI 9 HX 370 and its built-in
@@ -68,107 +194,3 @@ To measure your own machine, get the engine's source and run `just stress-test`,
 [docs/stress-test.md](https://github.com/nekomata-engine/nekomata/blob/main/docs/stress-test.md)
 says how to run it in a browser and on a phone, what each number counts, and has the
 full results.
-
-## Verbose mode (`NEKOMATA_VERBOSE=1`)
-
-Set `NEKOMATA_VERBOSE=1` in your shell to turn on two extra streams:
-
-- **Startup snapshot.** A one-shot summary printed right after `_init`: build
-  profile (debug / release), platform, Lua GC params, resolution, sprite size,
-  whether the pause menu / a custom palette / a custom font are in use, the
-  script path, and Lua heap size after `_init`. Useful to paste into bug
-  reports.
-- **Per-second frame summary.** A rolling line emitted once per second with
-  frame time stats (`avg / p50 / p99 / max` ms), the count of frames over the
-  16.7 ms budget, and the current Lua heap in KB. Designed to catch the class of
-  regression where everything still _runs_ but slower (e.g. a GC tuning slip-up
-  that turned 16 ms frames into 43 ms frames silently).
-
-Raylib's own boot chatter (GL info, audio device, gamepad detection) and its
-per-frame TEXTURE log are gated separately on `NEKOMATA_RAYLIB_VERBOSE=1`. Kept
-distinct so the diagnostics stream doesn't get buried under raylib's per-frame
-output. Set both when you need everything:
-
-```
-NEKOMATA_VERBOSE=1 NEKOMATA_RAYLIB_VERBOSE=1 nekomata dev path/to/game
-```
-
-Example output for a healthy 60 FPS game:
-
-```
-[nekomata] -- startup snapshot --
-[nekomata] build release on linux
-[nekomata] gc inc pause=250 stepmul=200 stepsize=11200
-[nekomata] resolution 320x180 pixel-perfect=off sprite-size=16
-[nekomata] pause-menu=on palette=pico-8 font=bundled
-[nekomata] script=examples/hello_nekomata.lua lua-heap-after-init=80 KB
-[nekomata] -- end startup snapshot --
-[nekomata] frame avg 16.67ms (p50 16.67 / p99 16.67 / max 16.67); over-budget 0/61; lua heap 164 KB
-```
-
-A regression of the "still runs but slower" shape would show:
-
-```
-[nekomata] frame avg 43.21ms (p50 43.00 / p99 48.10 / max 51.20); over-budget 61/61; lua heap 12 KB
-```
-
-`avg` jumped 2-3×, `over-budget` is at the cap, and `lua heap` is pinned near
-zero (the GC is sweeping every allocation, so nothing survives the frame).
-
-On web exports, add `?verbose` to the page URL (e.g.
-`http://localhost:3535/?verbose`) to get the same streams in the browser
-console.
-
-Output is zero overhead when the env var is not set: the formatting macros
-short-circuit before touching the format args.
-
-Set `NO_COLOR=1` (any value, presence is what's checked) to suppress the ANSI
-color escapes on `nekomata`'s own log lines. Useful when piping output to a file or
-a CI log viewer that doesn't render ANSI cleanly. Nekomata follows the
-[no-color.org](https://no-color.org) convention and also auto-disables color
-when stdout/stderr isn't a terminal, so most pipe / redirect cases are already
-covered without setting anything. PowerShell honors the same env var; set it for
-the current session with `$env:NO_COLOR = "1"`, or persistently via
-`[Environment]::SetEnvironmentVariable("NO_COLOR", "1",
-"User")`. cmd uses
-`set NO_COLOR=1`.
-
-## Shortcuts
-
-- Press **~** (grave/tilde) to toggle the debug overlay: the frame rate plus,
-  in dev mode, the rows set with `neko.debug.set`. Hidden by default in `dev`.
-- Press **Alt+Enter** to toggle borderless fullscreen. Persists in
-  `settings.json` and applies before the first frame on the next launch. How
-  that saved choice ranks against `--fullscreen` and `initial_fullscreen` is in
-  [Window sizing and scaling](game-loop.md#window-sizing-and-scaling).
-- Press **Esc**, **P**, **Enter**, or gamepad **Start** to pause. **Esc**, **P**,
-  **Start** and **BTN2** close the menu; inside it, **Enter** picks the
-  selected item. On Android, the system's **Back** button or gesture opens the
-  menu, goes back one page and closes it. The system bars are hidden, so with
-  gestures the first swipe shows them and the second one is Back. On a touch
-  screen, tap a row to choose
-  it: a tap on a volume makes it one step louder, and silent comes after 100%.
-  While paused, `_update` is skipped but `_draw` still
-  runs each frame, with the pause overlay rendered on top. Music pauses on menu
-  open and resumes on close.
-- Press **Shift+Esc** in dev mode to quit the game.
-- In dev mode (`nekomata dev`), the engine keeps the last ~5 seconds of gameplay
-  in memory at all times. Press
-  **F9** or **Cmd/Ctrl + G** to write that buffer out as a GIF in your user
-  Downloads dir, named `<game>-YYYYMMDD-HHMMSS.gif` (where `<game>` is the short
-  form of your `_config().game_id`, e.g.
-  `~/Downloads/snake-20260101-120000.gif`). Upscaled 2x (640×360) so they read
-  well when embedded online. Rolling buffer: trigger the save after the cool
-  moment, not before. Per-frame timing reflects real frame dt clamped to a 30fps
-  floor, so a game that stutters produces a GIF that plays at the same pace as
-  the game ran.
-  `nekomata run` and exported games don't run the recorder, so players never
-  pay its per-frame cost; there F9 / Cmd+G do nothing.
-- Press **F8** or **Cmd/Ctrl + F** to save a PNG screenshot to the same
-  Downloads bucket. Same 2x upscale as the gif recorder, lossless,
-  palette-exact.
-- Press **Shift+M** to toggle audio mute. Volumes flip between `0.0` and the
-  values stored in `settings.json` (both music and sfx default to `1.0` on first
-  boot, then track whatever the player set via the pause menu). Settings live in
-  the same per-game OS data dir as `save.json`; on web they're routed through
-  `localStorage` under `neko.settings.<game_id>`.

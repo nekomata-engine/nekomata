@@ -1,308 +1,251 @@
 # The game loop and `_config`
 
-Define any of these as globals for Nekomata to call them:
+Nekomata calls a few functions that your game defines, and does the rest itself: the
+window, the pause menu, loading files. This chapter is about those functions, the
+game's settings, and what Nekomata adds to Lua.
 
-- `_init()` — once at start, and on [Reset](live-reload.md#reset). Initialize `State` (and any
-  other cross-frame globals) here.
-- `_update(dt)` — each frame, before draw. `dt` is seconds since last frame.
-- `_draw(dt)` — each frame, after update. `dt` same as above.
-- `_config()` — optional. Called **once at startup, before the window opens**;
-  must return a config table.
+```lua
+function _config()
+  return { name = "Snake", game_id = "com.example.snake" }
+end
+
+function _init()
+  State = { x = 0 }
+end
+
+function _update(dt)
+  State.x = (State.x + 60 * dt) % neko.GAME_W -- 60 pixels per second
+end
+
+function _draw(dt)
+  gfx.clear(gfx.COLOR_DARK_BLUE)
+  gfx.rect_fill(State.x, 82, 16, 16, gfx.COLOR_YELLOW)
+end
+```
+
+Define these as globals. Each one is optional:
+
+- `_init()` runs once at the start, and again on [Reset](live-reload.md#reset). Set
+  up `State` here, and any other global that lasts longer than a frame.
+- `_update(dt)` runs each frame, before `_draw`. `dt` is the time since the last
+  frame, in seconds. Multiply speeds by it, so that the game runs at the same speed
+  at any frame rate.
+- `_draw(dt)` runs each frame, after `_update`, with the same `dt`.
+- `_config()` runs once, before the window opens. It returns a table with the game's
+  settings.
 
 ## `_config`
 
-Supported fields:
+Every setting is optional. `_config()` is read once, at the start. An edit to it
+changes no setting on save or on [Reset](live-reload.md#reset): restart the game to
+see it. A reset that finds a changed setting names it in the console.
 
-- `name`: display name. Drives the window title bar, the macOS `.app` bundle
-  directory (`Sprite Example.app`), the Info.plist `CFBundleName` /
-  `CFBundleDisplayName`, and (after slugging to ASCII kebab-case) the archive
-  filenames + Linux/Windows binary names produced by `nekomata export`. Defaults to
-  the project directory name (`examples/spr/main.lua` → "spr"); falls back to
-  "Nekomata" if no path is available.
-- `pixel_perfect` (default `false`): when `true`, the game renders at integer
-  scale multiples only (1×, 2×, 3×, ...) with black letterbox bars filling any
-  leftover window space. When `false`, the game scales at any factor that fits
-  the window while preserving the game's aspect ratio, so bars only appear on
-  the axis with extra room, never distorting the image. The default is `false`
-  because at common fullscreen resolutions (720p, 1080p, 4K) the game's 320×180
-  native size lands on an integer multiple anyway, and it still looks good in
-  windowed mode.
-- `game_id`: reverse-DNS string like `com.example.snake`, namespaces
-  save data and the macOS bundle identifier, and is the Android package name
-  (see [Android](android.md)). Required for `neko.save` / `neko.load`; optional
-  for a game that never persists anything.
-- `icon`: 1-based tile index into `sprites.png`, same indexing as `gfx.spr`.
-  The tile is the game window's icon on Linux and Windows. `nekomata export
-  --target macos` scales it up into `Resources/AppIcon.icns` inside the `.app`,
-  which the Dock and Finder show, and `nekomata export --target android` makes
-  it the launcher icon. Optional, defaults to the built-in Nekomata icon.
-- `sprite_size` (default `16`): side length, in pixels, of one cell in
-  `sprites.png`. Drives `gfx.spr` indexing, the sheet editor's grid, and the
-  window-icon slicer. Your `sprites.png` must use a multiple of this value on
-  both axes; the window icon falls back to the default when the layout doesn't
-  fit. The value also flows into `neko.SPRITE_SIZE` so Lua code can read the
-  active cell size. Optional.
+The [cheatsheet](cheatsheet.md) has all of them in one list.
 
-  Keep `sprites.png` within **8192px on each axis**. GPUs cap texture dimensions
-  (usually 16384 on desktop, but often 8192 or less on web and older hardware);
-  a sheet past the limit uploads clamped, so any sprite sourced beyond it
-  renders as a black square with no error. If you have hundreds of frames, lay
-  them out as a grid of rows rather than one very wide row. Nekomata logs a
-  warning at load when a sheet is too large.
-- `game_width` (default `320`) and `game_height` (default `180`): override the
-  game's render resolution. The internal render target is sized to these
-  dimensions; the window upscales to fit, preserving aspect ratio. Tested range
-  is roughly 320x180 to 640x360. Outside that, the pause-menu and tools UI are
-  pixel-fixed and may overflow at very small sizes or look sparse at very large
-  ones. Sprite size (`neko.SPRITE_SIZE`, 16) and the bundled font (5x7) don't
-  scale with the resolution, so a 1280x720 game has tiny sprites and tiny text
-  relative to the screen. On the web the canvas covers the page and the engine
-  letterboxes the game inside it, as in a native window, so non-16:9 /
-  non-default games ship correctly with the default shell (no `--web-shell`
-  needed) and embed cleanly in itch at any iframe size. A custom shell's canvas
-  gets a backing store that follows whatever box its CSS gives the canvas.
-  Optional.
-- `pause_menu` (default `true`): when `true`, the engine intercepts the
-  [pause keys](debugging.md#shortcuts) (Esc / P / Enter / gamepad Start / Android's Back)
-  to open the
-  built-in pause overlay. Set to `false` and
-  those keys flow through to user code so the game can roll its own menu with
-  `neko.menu_item`, `neko.toggle_fullscreen`, `neko.quit`, and the
-  `input.key_*` APIs. Disabling also turns off the keyboard remap UI, the Input
-  Tester, and gamepad-driven menu nav (sub-views of the same overlay), and
-  `neko.menu_item` registrations no longer render. Suitable for keyboard-driven
-  prototypes. Optional.
-- `initial_fullscreen` (default `false`): when `true`, the game launches
-  fullscreen on a player's first run. Only the default: once the player toggles
-  fullscreen, their saved choice wins on later launches. Optional.
-- `pause_on_focus_lost` (default `true`): when `true`, the game pauses while
-  its window is unfocused and resumes when focus returns. The pause is silent
-  (no pause menu): `_update` stops, `_draw` keeps running so the last frame
-  stays on screen, and desktop audio keeps playing. The gamepad is ignored
-  while the window is unfocused whatever this field says.
-  Set to `false` for games that should keep running in the background, such as
-  idle games. Must be a boolean; any other type is reported as an error and the
-  default is kept. On the web, audio is also suspended while the browser tab is
-  hidden and resumes when the player returns, whatever this field says.
-  Optional.
-- `network` (default `false`): network access. Set it to `true` to open
-  [connections](connections.md) with `net.connect`, which raises an error without it. An
+### The game and its window
+
+- `name`: the name players see, in the window's title bar and as the name of the
+  macOS app (`Sprite Example.app`, and `CFBundleName` and `CFBundleDisplayName` in
+  its Info.plist). `nekomata export` also names its zips and the Linux and Windows
+  programs after it, in lowercase ASCII with dashes. The default is the name of the
+  project's folder (`examples/spr/main.lua` gives "spr"), or "Nekomata" when there is
+  no path.
+- `pixel_perfect` (default `false`): `true` draws the game at whole-number scales
+  only (1×, 2×, 3×, ...), with black bars in the space left over. `false` uses any
+  scale that fits the window. It keeps the game's proportions, so bars only appear on
+  the axis with extra room. `false` still looks good: at common fullscreen
+  resolutions (720p, 1080p, 4K), a 320×180 game lands on a whole number anyway.
+- `game_id`: a reverse-DNS name such as `com.example.snake`. It keeps the game's save
+  data apart from other games', and is its macOS bundle identifier and its Android
+  package name (see [Android](android.md)). `neko.save` and `neko.load` need it. A
+  game that saves nothing can leave it out.
+- `icon` (default: the Nekomata icon): the sprite to use as the game's icon, by its
+  number in `sprites.png`, as in `gfx.spr`. It is the window's icon on Linux and
+  Windows. `nekomata export` also makes the macOS app's icon from it, which the Dock
+  and Finder show, and the Android launcher icon.
+- `game_width` (default `320`) and `game_height` (default `180`): the size of the
+  game's screen, in pixels. See
+  [Another resolution](#another-resolution).
+- `sprite_size` (default `16`): the side of one sprite in `sprites.png`, in pixels.
+  `gfx.spr`, the sheet editor's grid and `icon` go by it, and `neko.SPRITE_SIZE`
+  holds it. The width and height of `sprites.png` must be multiples of it. If they
+  aren't, the window gets the default icon. How large the sheet can be is in
+  [Limits](#limits).
+- `initial_fullscreen` (default `false`): `true` starts the game in fullscreen the
+  first time a player runs it. Once the player switches fullscreen on or off, their
+  choice counts.
+
+### Running and pausing
+
+- `pause_menu` (default `true`): `false` turns the built-in pause menu off, so that
+  the game can have its own. The [pause keys](debugging.md#shortcuts) (Esc, P, Enter,
+  a gamepad's Start, Android's Back) then go to the game. Build the menu with
+  `neko.toggle_fullscreen`, `neko.quit` and the `input.key_*` functions. You also
+  lose what is inside the built-in menu: the screens that remap the keyboard and the
+  gamepad, the Input Tester, moving through it with a gamepad, and the rows added
+  with `neko.menu_item`. This suits prototypes played with the keyboard.
+- `pause_on_focus_lost` (default `true`): the game pauses while another window is in
+  front, and goes on when the player returns. No menu shows. `_update` stops, `_draw`
+  keeps running so that the picture stays, and on desktop the audio keeps playing.
+  Set it to `false` for a game that should run in the background, such as an idle
+  game. Whatever you set, the gamepad is ignored while another window is in front,
+  and on the web the audio stops while the browser tab is hidden.
+- `max_fps` (default `60`): the most frames per second the game runs, a positive
+  whole number such as `30` or `120`. You can't turn the limit off. `dt` is still the
+  real time of a frame, so the game's speed doesn't change with it. See
+  [Frame rate](#frame-rate).
+- `network` (default `false`): `true` lets the game open
+  [connections](connections.md). Without it, `net.connect` raises an error. An
   Android export asks for the internet permission only when it's `true`.
-  Must be a boolean; any other type is reported as an error and the default is
-  kept. Optional.
-- `max_fps` (default `60`): the frame cap, the most frames per second the game
-  runs. A positive whole number, e.g. `30` or `120`; there is no uncapped value.
-  It replaces the old fixed 60 on desktop, and on Android a 120 Hz phone now
-  runs at 60 unless the game asks for more. `dt` stays the real frame time, so
-  game speed doesn't depend on the cap. Any other value is reported as an error
-  and the default is kept. On the web, the game runs a frame on some of the
-  browser's display refreshes and skips the rest, keeping the average at the
-  cap. Where the refresh rate isn't a multiple of the cap (a 144 Hz monitor at
-  60), frames stay on screen for an uneven number of refreshes, which is a
-  slight judder; a 60 Hz or 120 Hz display at 60 is smooth. A display or
-  browser slower than the cap runs at its own rate. Optional.
-- `default_keys` and `default_pad` (default none): the keys and gamepad buttons
-  your players start with, before they remap anything. See
-  [Default bindings](input.md#default-bindings). Optional.
-- `action_names` (default none): what your game calls its actions in the pause
-  menu's input screens, which then show only the ones you name. See
-  [Action names](input.md#action-names). Optional.
-- `touch_buttons` (default none): a list of input actions, e.g.
-  `{ input.LEFT, input.RIGHT, input.BTN1 }`, to show as on-screen buttons for
-  touch players. Any of the 13 input actions: the d-pad sits bottom-left, the
-  `BTN1`–`BTN4` face diamond bottom-right (`BTN1` south, `BTN2` east, `BTN3`
-  north, `BTN4` west), `L1`/`R1` in the top corners with `L2`/`R2` just inside
-  them, and `SELECT` left of the pause button, all sized from the window's
-  short side. On Android, and in a browser whose main pointer is a finger (a
-  phone or tablet), the overlay shows from the first frame. In any other
-  browser, a laptop with a touch screen included, it stays hidden until the
-  first touch, then stays for the run. Native desktop never shows it.
-  `input.touch_overlay_visible()` tells the game whether it shows. A button
-  press reads through `input.held` / `pressed` / `released` like a gamepad
-  press. A finger that lands on a button belongs to the overlay until it lifts:
-  it's absent from `input.touch` and doesn't press the mouse, and as it slides it
-  presses whichever button it's over. An image named `touch_<ACTION>` (e.g.
-  `images/touch_BTN1.png`) replaces that button's default look, stretched to its
-  rectangle. A bad entry is reported and skipped; duplicates are ignored. For a
-  stick in place of the d-pad, see `touch_stick` below. Optional.
-- `touch_stick` (default `false`): adds analog sticks to the touch overlay.
-  `"left"` is a stick for moving, `"right"` one for aiming, and `"both"` gives
-  both, for a twin-stick game. `true` means `"right"`. Optional.
-  - The left stick feeds `input.stick(1)`, for a gentle turn or a slow walk. It
-    also holds `input.LEFT`, `RIGHT`, `UP` and `DOWN`, as a gamepad's left stick
-    does, so it works in a game that only reads those. It takes the place of the
-    d-pad: directions listed in `touch_buttons` get no button.
-  - The right stick feeds `input.stick(2)`.
-  - A finger that lands in a stick's half of the screen, off every button,
-    becomes that stick's centre. Dragging it reads as `x, y` in `-1..1`, through
-    the same radial deadzone as a pad, at full tilt about an eighth of the
-    window's short side away. Past that, the centre stays where it is.
-  - A ring and knob show under the finger, skinnable with images named
-    `touch_STICK` and `touch_KNOB`. The left stick also shows faintly where the
-    d-pad would be while no finger holds it.
-  - One finger holds a stick at a time. It's absent from `input.touch` and the
-    mouse, presses no button as it slides, and lets the stick rest at `0, 0`
-    when it lifts. The buttons in `touch_buttons` keep their places and win
-    where they sit in a stick's half.
-  - While a finger holds a stick, it wins over a pad's or the keyboard's,
-    whatever `input.last_source()` says, and the source doesn't change.
-  - While the pause menu is open the sticks don't start and rest, and a finger
-    that held one when the menu opened stays out of `input.touch` until it
-    lifts. The player taps the menu's rows.
-  - With a stick, the overlay (and its pause button) appears even with no
-    `touch_buttons`.
-- `android_version_code` (default `1`) and `android_version_name` (default
-  `"1.0"`): the version an Android export carries. The code is a whole number
-  from 1 to 2100000000 that must go up with every release, so Android installs
-  the new APK as an update; the name is the version players see. A bad value is
-  reported and the game runs with the default, but an Android export stops
-  until it's fixed. Optional.
-- `orientation` (default `"landscape"`): which way the screen faces on Android.
-  `"landscape"` follows the sensor between both landscape directions,
-  `"portrait"` stays upright, and `"sensor"` turns whichever way the phone is
-  held. Any other value is reported and the game runs landscape, but an Android
-  export stops until it's fixed. Optional.
-- `lua_vm` (default `"lua55"`): the Lua VM the game runs on. `"luajit"` opts
-  into LuaJIT on Linux x64 and Windows x64: `nekomata run` and `nekomata dev`
-  hand the game to `nekomata-jit` (same arguments; live reload works as
-  usual). The first time, `nekomata` downloads and verifies the `nekomata-jit`
-  that matches its version, as `nekomata export` does with its templates, and
-  stops with an error if it can't. On every other platform (macOS, Linux
-  ARM64, web, Android) a `luajit` game runs on Lua 5.5, so it has to run
-  unchanged on both VMs. Any other value is
-  reported and the game runs on `"lua55"`. Optional. `_config()` is read
-  once before the game starts to find `lua_vm`. If that read fails (a file
-  doesn't load, or `_config()` raises an error), the game runs on `"lua55"`
-  and shows the error with its file and line, and `nekomata export` stops
-  until it's fixed. A changed `lua_vm` applies when you restart the game, not
-  on live reload or reset (the console says so). The Lua a `luajit` game
-  can use, and what `nekomata dev` and `nekomata export` check, is in
-  [Writing a `luajit` game](#writing-a-luajit-game).
-- `export_exclude` (default none): a list of files and folders that
-  `nekomata export` leaves out of the game, such as
-  `{ "tests", "tests.lua" }`. See
-  [Leaving Files Out](export.md#leaving-files-out). Optional.
+
+### Input
+
+- `default_keys` and `default_pad`: the keys and gamepad buttons players start with,
+  before they remap anything. See [Default bindings](input.md#default-bindings).
+- `action_names`: what your game calls its actions in the pause menu's input screens,
+  which then show only the ones you name. See [Action names](input.md#action-names).
+- `touch_buttons` and `touch_stick`: buttons and sticks on a touch screen. See
+  [Touch buttons and sticks](#touch-buttons-and-sticks).
+
+### Exporting and Lua
+
+- `android_version_code` (default `1`): a whole number from 1 to 2100000000. Raise it
+  for every release, so that Android installs the new APK as an update.
+- `android_version_name` (default `"1.0"`): the version players see on Android.
+- `orientation` (default `"landscape"`): how the screen turns on Android.
+  `"landscape"` allows both landscape directions, `"portrait"` stays upright, and
+  `"sensor"` turns whichever way the phone is held.
+- `lua_vm` (default `"lua55"`): the Lua that runs the game, `"lua55"` or `"luajit"`.
+  See [Writing a `luajit` game](#writing-a-luajit-game).
+- `export_exclude`: a list of files and folders that `nekomata export` leaves out of
+  the game, such as `{ "tests", "tests.lua" }`. See
+  [Leaving files out](export.md#leaving-files-out).
+
+### When a value is wrong
+
+A wrong value in `initial_fullscreen`, `pause_on_focus_lost`, `network` (each must be
+`true` or `false`), `max_fps`, `lua_vm` or one of the three Android settings is
+reported as an error, and the game runs with the default. A wrong Android setting also
+stops an Android export until you fix it.
+
+## Touch buttons and sticks
+
+`touch_buttons` in `_config` shows buttons on the screen for players on a phone or
+tablet. It is a list of the actions they press, any of the 13:
 
 ```lua
 function _config()
   return {
     name = "Snake",
-    pixel_perfect = true,
-    game_id = "com.example.snake",
-    icon = 1,
-    -- game_width = 480,   -- optional; default 320
-    -- game_height = 270,  -- optional; default 180
-    -- sprite_size = 32,   -- optional; default 16
-    -- pause_menu = false, -- optional; default true
-    -- initial_fullscreen = true, -- optional; default false
-    -- pause_on_focus_lost = false, -- optional; default true
-    -- network = true,     -- optional; default false
-    -- max_fps = 30,       -- optional; default 60
-    -- default_keys = { BTN1 = "K", BTN2 = "L", BTN3 = "J" },    -- optional
-    -- default_pad = { L2 = "R2", R2 = "L2" },                  -- optional
-    -- action_names = { BTN1 = "Jump", BTN2 = "Dash" },          -- optional
-    -- touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }, -- optional
-    -- touch_stick = "left",           -- optional; default false
-    -- android_version_code = 2,       -- optional; default 1
-    -- android_version_name = "1.1",   -- optional; default "1.0"
-    -- orientation = "portrait",       -- optional; default "landscape"
-    -- lua_vm = "luajit",              -- optional; default "lua55"
-    -- export_exclude = { "tests" },   -- optional; default none
+    touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 },
   }
 end
 ```
 
-`_config()` runs before the runtime is fully alive (the window doesn't exist
-yet), so its return value is **read once at startup and cached**. Editing
-`_config()` while the game is running changes no setting, on save or on
-[Reset](live-reload.md#reset): restart the session to pick up changes. A reset that finds a
-changed field says so in the console, naming it.
+The game reads them like a gamepad's buttons, with `input.held`, `input.pressed` and
+`input.released`. An entry that isn't an action is reported and skipped, and one that
+is there twice counts once.
 
-## Writing a `luajit` game
+**Where they are.** The directions are a d-pad at the bottom left. `BTN1` to `BTN4`
+are a diamond at the bottom right: `BTN1` at the bottom, `BTN2` right, `BTN3` at the
+top, `BTN4` left. `L1` and `R1` are in the top corners, with `L2` and `R2` just
+inside them. A pause button is at the top centre, unless `pause_menu` is `false`, and
+`SELECT` is left of it. Their size follows the short side of the window.
 
-A `luajit` game runs on LuaJIT where the platform has it and on Lua 5.5
-everywhere else, so it gets one standard library that's the same on both. Code
-that works on your desktop then also works on every platform except Linux x64
-and Windows x64:
+**When they show.** On Android, and in a browser on a phone or tablet, from the first
+frame. In any other browser, also on a laptop with a touch screen, they show from the
+first touch and then stay. A desktop build never shows them.
+`input.touch_overlay_visible()` tells the game whether they show.
 
-- `bit` is LuaJIT's [BitOp](https://bitop.luajit.org/api.html) library on both
-  VMs. Every operation works on 32-bit integers and returns a signed 32-bit result, so
-  `bit.lshift(1, 31) == -2147483648` on both. `require("bit")` returns it too.
-  - `bit.band(x, ...)`, `bit.bor(x, ...)`, `bit.bxor(x, ...)`: and, or, and exclusive or
-    of all arguments. `bit.bnot(x)`: not.
-  - `bit.lshift(x, n)`, `bit.rshift(x, n)`: shift by `n` bits. `bit.arshift(x, n)`: shift
-    right and keep the sign.
-  - `bit.rol(x, n)`, `bit.ror(x, n)`: rotate left or right by `n` bits.
-  - `bit.tobit(x)`: `x` as a signed 32-bit integer. `bit.bswap(x)`: `x` with its bytes in
-    the opposite order. `bit.tohex(x, n?)`: `x` as text in base 16, with `n` digits
-    (default 8).
-- `table.unpack` is available. Use it instead of `unpack`.
-- `unpack`, `setfenv`, `jit` and `ffi` are gone, and `require("ffi")` fails.
-  They exist on only one of the two VMs. There's no FFI. LuaJIT's extension
-  modules `table.new`, `table.clear` and `string.buffer` can't be required
-  either.
+**What a finger does.** A finger that lands on a button belongs to the buttons until
+it lifts. As it slides, it presses whichever button it's over. It's not in
+`input.touch`, and doesn't press the mouse.
 
-Stick to the language both VMs share: Lua 5.1 syntax plus `goto`. Lua 5.5 has
-integer division (`//`), the bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and
-`<const>`, and LuaJIT has number suffixes (`LL`, `ULL`, `i`), `0b` literals and
-non-ASCII names. Each of those works on only one VM. Use `bit.*` for bitwise
-maths and `math.floor(a / b)` for integer division. In a `luajit` game,
-`nekomata dev` reports any of them outside strings and comments as an error
-naming the file and line, on every platform, and `nekomata export` refuses the
-game until it's fixed.
+**How they look.** An image named `touch_<ACTION>`, such as `images/touch_BTN1.png`,
+replaces that button's look, stretched to its size. `touch_PAUSE` is the pause
+button's.
 
-Two differences `nekomata dev` can't see. LuaJIT lets you assign to a `for`
-loop variable (`for i = 1, n do i = i + 1 end`), which Lua 5.5 rejects at load
-time (`attempt to assign to const variable 'i'`): copy the value into a local
-instead, `local j = i`. LuaJIT also allows a label repeated in a nested block
-(`::skip::` inside a block that already sees a `::skip::`), which 5.5 rejects.
-Either would run on your machine and fail on web, so `nekomata export` compiles
-every `.lua` file a `luajit` game ships on Lua 5.5 first and refuses to export
-if one fails, naming the file and line. Export with `nekomata`, not
-`nekomata-jit`, which can't run that check. For each target where the game runs
-on Lua 5.5 (web, macOS, Linux ARM64, Android), export prints a one-line note
-saying so.
+### Sticks
 
-A `lua55` game (the default) sees plain Lua 5.5 and has no `bit`.
+`touch_stick` in `_config` adds analog sticks: `"left"` for moving, `"right"` for
+aiming, or `"both"`. `true` means `"right"`, and `false` is the default. Any other
+value is reported and adds no stick. With a stick, `touch_buttons` is optional: the
+stick and the pause button show without it.
+
+- The left stick is `input.stick(1)`, for a gentle turn or a slow walk. It also holds
+  `input.LEFT`, `RIGHT`, `UP` and `DOWN`, as a gamepad's left stick does, so it works
+  in a game that only reads those. It takes the place of the d-pad: directions in
+  `touch_buttons` get no button.
+- The right stick is `input.stick(2)`.
+- A finger that lands in a stick's half of the screen, off every button, becomes that
+  stick's centre. Dragging it reads as `x, y` from -1 to 1, with the same radial
+  deadzone as a gamepad. The stick is at its full tilt about an eighth of the
+  window's short side away. Past that, the centre stays where it is.
+- A ring and a knob show under the finger. Images named `touch_STICK` and
+  `touch_KNOB` replace them. While no finger holds the left stick, it shows faintly
+  where the d-pad would be.
+- One finger holds a stick at a time. That finger isn't in `input.touch`, doesn't move
+  the mouse, and presses no button as it slides. When it lifts, the stick is back at
+  `0, 0`.
+- The buttons keep their places, and win over a stick where they are in its half.
+- While a finger holds a stick, the stick wins over a gamepad's and the keyboard's,
+  whatever `input.last_source()` says. The source doesn't change.
+- While the pause menu is open, the sticks are at rest and none starts. A finger that
+  held one when the menu opened stays out of `input.touch` until it lifts. Without a
+  d-pad, the player taps the menu's rows.
 
 ## Window sizing and scaling
 
-You don't have to think about window size. The game is scaled to the window.
-Games launch windowed at about two-thirds of the display, at the largest integer
-scale that fits (so a 320x180 game opens at 4x, 1280x720, on a 1080p display).
-A game larger than the display opens maximized. Players can resize the window
-and toggle fullscreen with Alt+Enter or the pause menu; fullscreen is saved for
-the next launch.
+You don't have to think about the window's size: the game is scaled to it. The window
+opens at the largest whole-number scale that fits in about two-thirds of the display.
+A 320x180 game opens at 4x, 1280x720, on a 1080p display. A game larger than the
+display opens maximized. Players can resize the window, and switch fullscreen with
+Alt+Enter or in the pause menu.
 
-With [`pixel_perfect`](#_config) on, the game keeps an integer scale at every
-window size. On Windows and Linux Nekomata turns off the OS high-DPI mode and scales in
-real pixels, so integer scales land on whole pixels at fractional display
-scaling (125%, 150%) too.
+At the start, the first of these that applies decides about fullscreen: the
+`--fullscreen` flag, the player's saved choice, `initial_fullscreen`.
 
-Set `initial_fullscreen = true` to launch fullscreen by default. Fullscreen at
-launch follows, in order: the `--fullscreen` flag, the player's saved setting,
-then `initial_fullscreen`.
+With [`pixel_perfect`](#_config) on, the game keeps a whole-number scale at every
+window size. On Windows and Linux, Nekomata turns off the system's high-DPI mode and
+scales in real pixels. So whole-number scales land on whole pixels at a display
+scaling of 125% or 150% too.
+
+### Another resolution
+
+`game_width` and `game_height` are tested from about 320x180 to 640x360. Outside
+that, the pause menu and the tools keep their size in pixels: they may not fit on a
+very small screen, and look small on a very large one. Sprites (16 pixels) and the
+built-in font (5x7) don't grow with the resolution either, so in a 1280x720 game they
+are tiny.
+
+On the web, the canvas covers the page and the game is scaled inside it, as in a
+window. So any resolution works with the default page, also in an itch.io frame of any
+size, with no `--web-shell`. On a page of your own, the canvas follows the size its
+CSS gives it.
 
 ## Lua API
 
-**Philosophy:** keep it simple, name things clearly, and prefer fixed function
-signatures.
+[View the Lua 5.5 docs for the whole language.](https://www.lua.org/manual/5.5/)
 
-**Style**: for Lua, 2 spaces indent with `snake_case` for locals, function
-names, and table fields. `SCREAMING_SNAKE_CASE` for file-scope constants
-(`local TICK = 0.12`, `gfx.COLOR_*`). Cross-frame globals are **`Capitalized`**.
-The canonical game-state container is `State`, set inside `_init`. Module
-imports kept as globals are `Player = require("player")`. Engine API (`gfx`,
-`input`, `music`, `synth`, `song`, `effect`, `net`, `neko`, `util`, `anim`) stays
-lowercase. A lint flags lowercase globals as a missing `local`: see
+Nekomata's functions are in lowercase tables: `gfx`, `effect`, `anim`, `music`,
+`synth`, `song`, `input`, `util`, `neko` and `net`. They aim to be simple, clearly
+named, and to take their arguments in a fixed order.
+
+This manual writes Lua in one style:
+
+- Two spaces of indent.
+- `snake_case` for locals, functions and table fields.
+- `SCREAMING_SNAKE_CASE` for constants at the top of a file, such as
+  `local TICK = 0.12`.
+- `Capitalized` for globals that last longer than a frame. The game's state is in
+  `State`, set in `_init`. A module kept as a global is `Player = require("player")`.
+
+A lowercase global is marked in your code editor as a missing `local`. See
 [Catching stray globals](live-reload.md#catching-stray-globals).
-
-[View the Lua 5.5 docs for full language reference.](https://www.lua.org/manual/5.5/)
 
 ## Compound assignment operators
 
-Nekomata runs each `.lua` source through a tiny preprocessor before handing it to
-the Lua VM, adding compound assignment sugar:
+Nekomata adds these to Lua, by rewriting each `.lua` file before it runs:
 
 | operator | rewrite     |
 | -------- | ----------- |
@@ -313,41 +256,117 @@ the Lua VM, adding compound assignment sugar:
 | `%=`     | `x = x % y` |
 
 ```lua
+State.score = 0
 State.score += 1
-State.timer += dt
 ```
 
-Limitations: the rewrite is line-anchored, so `if cond then x += 1 end` is left
-as-is (use longhand). The LHS is duplicated verbatim, so `t[f()] += 1` calls
-`f()` twice.
+- They work only on a line of their own. `if cond then x += 1 end` isn't rewritten:
+  write `x = x + 1` there.
+- The left side is written twice, so `t[f()] += 1` calls `f()` twice.
 
-The included `.luarc.json` from `nekomata init` declares these as nonstandard
-symbols so the lua-language-server does not underline them as syntax errors.
+The `.luarc.json` that `nekomata init` writes tells lua-language-server about them, so
+that it doesn't mark them as errors.
 
 ## Indexing
 
-Sequence-style APIs (`gfx.spr`) are _1-based_ to match Lua conventions
-(`ipairs`, `t[1]`, `string.sub`). `gfx.spr(1, ...)` draws the top-left sprite.
+Lists start at 1, as in Lua itself. `gfx.spr(1, ...)` draws the top-left sprite.
 
-Palette constants are 1-based too: `gfx.COLOR_BLACK` is `1`, `gfx.COLOR_RED` is
-`9`. Pico-8's familiar `0..15` numbering is shifted up by one across the board
-so slot indices double as Lua array indices. Slot `0` is
-`gfx.COLOR_TRUE_WHITE`; an index below `0` or above the active palette's length
-renders as a magenta sentinel.
+Palette colors start at 1 too: `gfx.COLOR_BLACK` is `1` and `gfx.COLOR_RED` is `9`,
+one more than in Pico-8. So a color's number is also its place in a Lua list. `0` is
+`gfx.COLOR_TRUE_WHITE`. A number below `0`, or above the last color of the palette,
+draws in magenta, so that you notice it.
 
 ## Randomness
 
-Lua's `math.random` is available as-is. Lua auto-seeds its PRNG at startup, so
-each run of `nekomata dev` / `nekomata run` (and each launch of an exported binary)
-produces a fresh sequence. No engine call is needed before calling
-`math.random()`.
+Use Lua's `math.random`. It gives other numbers on each run, with nothing to set up.
 
 ```lua
-local n = math.random(1, 100)   -- integer in [1, 100]
-local f = math.random()         -- float in [0, 1)
+local n = math.random(1, 100) -- a whole number from 1 to 100
+local f = math.random()       -- a number from 0 up to, but not including, 1
 ```
 
-If you want a deterministic sequence (replays, tests, repeatable level
-generation) call stock Lua's `math.randomseed(n)` from `_init`. See
+For the same numbers on each run, as for replays, tests or levels that repeat, call
+`math.randomseed(n)` in `_init`. See
 [`examples/rng.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/rng.lua)
 for a small demo.
+
+## Writing a `luajit` game
+
+`lua_vm = "luajit"` in `_config` runs the game on LuaJIT, a faster Lua, on Linux x64
+and Windows x64. On every other platform (macOS, Linux ARM64, web, Android) the game
+runs on Lua 5.5, so it has to run unchanged on both. What LuaJIT gains is in
+[How much fits in a frame](debugging.md#how-much-fits-in-a-frame).
+
+`nekomata run` and `nekomata dev` start the game with a second program,
+`nekomata-jit`, with the same arguments and live reload. The first time, `nekomata`
+downloads the one that matches its version and verifies it. It stops with an error if
+it can't. A changed `lua_vm` applies when you restart the game, and the console says
+so.
+
+**The language.** Use Lua 5.1 syntax plus `goto`, which both know. These work on only
+one of the two:
+
+- In Lua 5.5: integer division (`//`), the bitwise operators (`&`, `|`, `~`, `<<`,
+  `>>`) and `<const>`. Use `math.floor(a / b)` and `bit.*` instead.
+- In LuaJIT: number suffixes (`LL`, `ULL`, `i`), `0b` numbers and names with letters
+  outside ASCII.
+
+`nekomata dev` reports any of them, outside strings and comments, as an error with the
+file and line, on every platform. `nekomata export` refuses the game until it's fixed.
+
+**The standard library** is the same on both:
+
+- `bit` is LuaJIT's [BitOp](https://bitop.luajit.org/api.html) library on both
+  VMs. Every operation works on 32-bit integers and returns a signed 32-bit result, so
+  `bit.lshift(1, 31) == -2147483648` on both. `require("bit")` returns it too.
+  A `lua55` game has no `bit`.
+  - `bit.band(x, ...)`, `bit.bor(x, ...)`, `bit.bxor(x, ...)`: and, or, and exclusive or
+    of all arguments. `bit.bnot(x)`: not.
+  - `bit.lshift(x, n)`, `bit.rshift(x, n)`: shift by `n` bits. `bit.arshift(x, n)`: shift
+    right and keep the sign.
+  - `bit.rol(x, n)`, `bit.ror(x, n)`: rotate left or right by `n` bits.
+  - `bit.tobit(x)`: `x` as a signed 32-bit integer. `bit.bswap(x)`: `x` with its bytes in
+    the opposite order. `bit.tohex(x, n?)`: `x` as text in base 16, with `n` digits
+    (default 8).
+- `table.unpack` is there. Use it instead of `unpack`.
+- `unpack`, `setfenv`, `jit` and `ffi` are gone, and `require("ffi")` fails, because
+  only one of the two has them. LuaJIT's modules `table.new`, `table.clear` and
+  `string.buffer` can't be required either.
+
+**What only an export finds.** LuaJIT accepts two things that Lua 5.5 refuses when it
+loads the file:
+
+- Assigning to the variable of a `for` loop, as in `for i = 1, n do i = i + 1 end`
+  (`attempt to assign to const variable 'i'`). Copy it to a local first:
+  `local j = i`.
+- The same label again in a nested block, such as `::skip::` inside a block that
+  already sees a `::skip::`.
+
+Such a game would run on your computer and fail on the web. So `nekomata export` first
+compiles every `.lua` file of a `luajit` game on Lua 5.5, and stops with the file and
+line if one fails. Export with `nekomata`: `nekomata-jit` can't do this check. For each
+target where the game runs on Lua 5.5, export prints a line that says so.
+
+**When `_config` can't be read.** Nekomata reads `_config()` once before the game
+starts, to find `lua_vm`. If a file doesn't load or `_config()` raises an error, the
+game runs on `"lua55"` and shows the error with its file and line. `nekomata export`
+stops until it's fixed.
+
+## Limits
+
+### Size of `sprites.png`
+
+Keep `sprites.png` within **8192 pixels on each side**. A graphics card can't load a
+larger picture than its limit: usually 16384 on desktop, but often 8192 or less on the
+web and on older hardware. Sprites past the limit draw as black squares, with no error.
+Nekomata logs a warning when it loads a sheet that is too large. If you have hundreds
+of frames, put them in many rows, not in one very wide row.
+
+### Frame rate
+
+- On a phone with a 120 Hz screen, a game runs at 60 unless `max_fps` asks for more.
+- On the web, the game runs a frame on some of the display's refreshes and skips the
+  others, so that the average is `max_fps`. A 60 Hz or 120 Hz display at 60 is smooth.
+  When the display's rate isn't a multiple of `max_fps`, such as a 144 Hz monitor at
+  60, frames stay for an uneven number of refreshes. That is a slight judder.
+- A display or browser slower than `max_fps` runs at its own rate.

@@ -1,48 +1,57 @@
 # Export
 
-`nekomata export <path>` packages a game for distribution. Default output is every
-platform, an Android APK, and a portable bundle:
+An export makes the files that players download. They don't need Nekomata.
+
+1. Give the game a `name` and a `game_id` in [`_config`](game-loop.md#_config).
+2. In the project's folder, run `nekomata export`. It makes every build at once, in a
+   folder `export/`.
+3. Try a build. The desktop zips hold the game's program: unzip one and start it. The web
+   zip holds the files of a web page, for a web server or for itch.io.
+
+For a game with `name = "Snake"`, that gives:
 
 ```
-$ nekomata export examples/snake
-$ tree export
 export
-├── snake-linux.zip          # Linux x86_64 fused exe
-├── snake-linux-aarch64.zip  # Linux arm64 fused exe (Pi, ARM SBCs, ARM handhelds)
-├── snake-macos.zip          # macOS universal (arm64 + x86_64) fused exe
-├── snake-windows.zip        # Windows x86_64 fused exe
-├── snake-web.zip            # web export: index.html + nekomata.{js,wasm} + game.neko
-├── snake-android.apk        # Android APK (see the Android chapter)
-└── snake.neko              # portable bundle (nekomata run snake.neko)
+├── snake-linux.zip          # Linux x86_64
+├── snake-linux-aarch64.zip  # Linux arm64 (Raspberry Pi, ARM boards, ARM handhelds)
+├── snake-macos.zip          # macOS, arm64 and x86_64 in one
+├── snake-windows.zip        # Windows x86_64
+├── snake-web.zip            # web: index.html, nekomata.js, nekomata.wasm and game.neko
+├── snake-android.apk        # Android (see the Android chapter)
+└── snake.neko               # for people who have Nekomata: nekomata run snake.neko
 ```
 
-Or pick one with `--target`:
+To make only one, name it with `--target`: `linux`, `linux-aarch64`, `macos`,
+`windows`, `web`, `android` or `bundle` (the `.neko` file).
 
+```sh
+nekomata export --target web
+nekomata export path/to/snake --target windows
 ```
-$ nekomata export examples/snake --target web
-$ nekomata export examples/snake --target windows
-$ nekomata export examples/snake --target android
-$ nekomata export examples/snake --target bundle
-```
 
-If a platform's template can't be fetched (offline on first use, or a
-development build whose version isn't published), the default export warns,
-skips that platform and still writes the others.
+The first export for another platform needs the internet, to download that platform's
+[template](#cross-platform-templates). If a template can't be fetched, because you are
+offline or your Nekomata is a development build that isn't published, the export of
+everything warns, skips that platform and still writes the others.
 
-## Nekomata's Website
+Android has its own chapter: [Android](android.md).
 
-People can play games on [nekomata's website](https://nekomata-engine.github.io/).
-To offer yours, put it in a public repository, tag the version, and run
-`nekomata share` in the game's folder. It prints a link to the form that asks for
-the game, with its name, repository, folder, tag and nekomata version filled in. It
-sends nothing itself.
-[What a game needs](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games)
-also says how later versions get there.
+## Notes
+
+- The files are named after the `name` in `_config`, in lowercase ASCII with dashes.
+  Without one, the name is the project folder's, or the script's for a single-file game.
+- `-o <path>` puts the output somewhere else.
+- A zip for Linux or Windows has one program in it (`<name>.exe` on Windows), and the
+  macOS zip an app. Each zip also has the [license files](credits-and-license.md) to
+  ship with the game.
+- An exported game has no live reload. [Reset](live-reload.md#reset) still works.
+- An exported program is Nekomata itself with your game added to its end. A `.neko` file
+  is the same game data alone, and runs on any platform with `nekomata run`.
 
 ## Leaving Files Out
 
-An export takes every `.lua` file in the project's folder and all of its
-assets, so your tests and development scripts would ship too. List them in
+An export takes every `.lua` file in the project's folder and all of its assets, so your
+tests and development scripts would ship too. List them in
 [`_config`](game-loop.md#_config) to leave them out, on every platform:
 
 ```lua
@@ -54,99 +63,98 @@ function _config()
 end
 ```
 
-- Each entry is a path from the project's folder, with `/` between folders on
-  every platform. It names one file, or a folder with everything under it:
-  `"tests"` leaves out `tests/`, but not `tests.lua` or `tests_old/`. There are
-  no wildcards.
-- Anything an export takes can be left out, except the main script: Lua files,
-  images, sounds, music, shaders and `data/`.
-- `nekomata dev`, `run` on the project's folder, `check` and the tools window
-  still see every file.
-- An export warns about an entry that matches nothing, and about a file it ships
-  that has a `require("tests.helpers")` of a module left out, since that call
-  would fail in the exported game. It can't see a name built at runtime, and
-  says nothing of `pcall(require, "tests.helpers")`, which copes with a missing
-  module. An entry that isn't such a path (absolute, or with `..`) is reported
-  and skipped.
+- Each entry is a path from the project's folder, with `/` between folders on every
+  platform. It names one file, or a folder with everything under it: `"tests"` leaves
+  out `tests/`, but not `tests.lua` or `tests_old/`. There are no wildcards.
+- You can leave out Lua files, images, sounds, music, shaders and `data/`, but not the
+  main script.
+- `nekomata dev`, `check`, the tools window, and `run` on the project's folder still see
+  every file.
+
+An export warns about:
+
+- An entry that matches nothing.
+- A file it ships that has a `require("tests.helpers")` of a module left out, since that
+  call would fail in the exported game. It can't see a name that the code puts together
+  while it runs. It says nothing of `pcall(require, "tests.helpers")`, which copes with a
+  missing module.
+- An entry that isn't a path inside the project (absolute, or with `..`). It is skipped.
+
+## Nekomata's Website
+
+People can play games on [nekomata's website](https://nekomata-engine.github.io/). To
+offer yours:
+
+1. Put the game in a public repository, and tag the version.
+2. Run `nekomata share` in the game's folder. It prints a link to the form that asks for
+   the game, with its name, repository, folder, tag and nekomata version filled in. It
+   sends nothing itself.
+3. Open the link and send the form.
+
+[What a game needs](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games)
+also says how later versions get there.
+
+## Web Shell
+
+The web export has a page that shows the game. To use a page of your own, put a
+`shell.html` next to `main.lua`: `nekomata export` finds it. For one export, name another
+page with `--web-shell PATH`.
+
+At export, `<title>Nekomata</title>` in the page is replaced with the game's name, so that
+the browser tab shows it. A page of your own with another title keeps it.
+
+Some browsers turn off their JavaScript optimizer for sites a player rarely visits:
+Microsoft Edge with its enhanced security mode, and Safari in Lockdown Mode. The game then
+runs many times slower, stutters, and its sound breaks up. The default page checks for this
+before the player clicks to play. If it finds it, it tells them to add the site as an
+exception in Edge's **Enhance your security on the web** setting.
 
 ## Cross-Platform Templates
 
-Non-host platforms come from "runtime templates" published alongside each Nekomata
-release. The CLI fetches them on first use, caches them per-OS, and verifies
-each archive against its `sha256` sidecar before extracting.
+To export for another platform, Nekomata needs its own program for that platform, a
+**template**. Each release has them. `nekomata export` downloads one on first use,
+verifies it against its SHA-256 checksum, and keeps it, so later exports work offline.
 
-- **Cache**: Linux `~/.cache/nekomata/templates/`, macOS
+The platform you are on needs no download: on Linux x86_64, `nekomata export --target
+linux` uses the `nekomata` you run. An export of everything does the same for that
+platform.
+
+- **Where they are kept**: Linux `~/.cache/nekomata/templates/`, macOS
   `~/Library/Caches/com.nekomata.nekomata/templates/`, Windows
   `%LOCALAPPDATA%\nekomata\nekomata\cache\templates\`.
-- **Inspect / wipe**: `nekomata templates list`, `nekomata templates clear`.
-- **Force re-download**: `--no-cache`.
-- **Mirror or fork**: set `NEKOMATA_TEMPLATE_BASE` to override the default GitHub
-  Releases base URL.
+- `nekomata templates list` shows them, and `nekomata templates clear` deletes them.
+- `--no-cache` downloads them again.
+- `NEKOMATA_TEMPLATE_BASE`, an environment variable, replaces the address of GitHub's
+  releases, for a mirror or a fork.
 
-The host platform always works offline. Linux x86_64 running
-`nekomata export --target linux` (or the linux slice of `--target all`) fuses
-against the running binary directly: no cache lookup, no network. First-time
-cross-platform export needs network; subsequent runs are offline.
+With one `--target`, you can also choose the template yourself:
 
-Override the template source explicitly:
-
-- `--template-path PATH/TO/nekomata-<ver>-<os>.{tar.gz|zip}` to point at a local
-  archive. Skips verification and the cache.
-- `--template-url https://example.com/nekomata-...` to fetch from an arbitrary URL.
-  Verification still runs (the URL must have a sibling `.sha256`).
+- `--template-path PATH/TO/nekomata-<ver>-<os>.{tar.gz|zip}` uses an archive on your
+  computer. It isn't verified or kept.
+- `--template-url https://example.com/nekomata-...` downloads one from any address. It is
+  verified, so there must be a `.sha256` file next to it.
 
 ## Building for Unsupported Platforms
 
-Nekomata publishes binaries for Linux x86_64, Linux aarch64, macOS (universal:
-Apple Silicon + Intel), Windows x86_64, and web (wasm). If you're on a platform
-outside that set (FreeBSD, etc.) the official downloads won't work, but you can build the engine
-from source and export games for yourself:
+Nekomata is published for Linux x86_64, Linux aarch64, macOS (Apple Silicon and Intel),
+Windows x86_64, the web and Android. On another platform, such as FreeBSD, build the
+engine from its source and export with that:
 
-1. Grab the source for the release you want. Either clone the repo and
-   `git checkout v<version>` or download the source archive from the
+1. Get the source of the release you want. Clone the repository and run
+   `git checkout v<version>`, or download the source archive from the
    [release page](https://github.com/nekomata-engine/nekomata/releases).
-2. Build with `cargo build --release`. See
-   [DEVELOPING.md](https://github.com/nekomata-engine/nekomata/blob/main/DEVELOPING.md#dependencies) for platform prerequisites
-   (Windows in particular needs vcpkg + zlib).
-3. Use the resulting binary at `target/release/nekomata` to develop and export:
+2. Build it with `cargo build --release`.
+   [DEVELOPING.md](https://github.com/nekomata-engine/nekomata/blob/main/DEVELOPING.md#dependencies)
+   says what each platform needs first. Windows in particular needs vcpkg and zlib.
+3. Use `target/release/nekomata` to develop and export:
 
    ```sh
    target/release/nekomata export path/to/game
    ```
 
-On a host outside the published set, `nekomata export` (default `--target all`)
-also produces a host-fuse zip named `<slug>-<os>-<arch>.zip` alongside the
-published-platform zips. Use `--target host` if you want only that zip without
-fetching the cross-platform templates.
+There, `nekomata export` also writes a zip for your own platform, named
+`<name>-<os>-<arch>.zip`, next to the others. `--target host` writes only that zip, and
+downloads no templates.
 
-The host zip only runs on the same OS/arch you built on; to ship to multiple
-unsupported platforms, build the engine on each one.
-
-## Web Shell
-
-The web export ships a default HTML page that hosts the canvas. To use a custom
-page, drop a `shell.html` next to your `main.lua` and `nekomata export` picks it up
-automatically. Override per-build with `--web-shell PATH`.
-
-At export, `<title>Nekomata</title>` in the shell is replaced with the game's
-name, so the browser tab shows it. A custom shell that uses a different title
-keeps its own.
-
-Some browsers turn off their JavaScript optimizer for sites a player rarely
-visits: Microsoft Edge's enhanced security mode does, and so does Safari's
-Lockdown Mode. The game then runs many times slower, stutters, and its sound
-breaks up. The default page checks for this before the player clicks to play
-and, if so, tells them to add the site as an exception in Edge's
-**Enhance your security on the web** setting.
-
-## Notes
-
-- Native zips contain a single fused executable named after the project (the
-  windows zip names it `<name>.exe`). The web zip is unzip-and-serve.
-- `<name>` is the project directory name (or the script's stem for flat `.lua`
-  files). `-o <path>` overrides the output location.
-- Live-reload is disabled in exported artifacts; [Reset](live-reload.md#reset) still re-runs
-  `_init()`.
-- The fuse format is simple and additive: a magic footer at the end of the exe
-  points back to an appended bundle. A `.neko` file is the same bundle bytes
-  without the footer; it runs on any platform via `nekomata run`.
+That zip only runs on the system and processor you built it on. To ship for several such
+platforms, build the engine on each one.

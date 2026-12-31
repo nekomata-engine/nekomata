@@ -99,7 +99,8 @@ not a huge deal if there's drift there, so CI doesn't enforce this.
 `NEKOMATA_MANUAL.md` is the user manual. `nekomata init` and `nekomata refresh`
 copy it into game projects under the same name, so each project carries the
 manual for the version of Nekomata that built it. Document user-facing changes
-there. `README.md` is the repo's front page: a pitch, install and hello world
+there. Its cheatsheet is made from `meta/nekomata.lua`: run `just cheatsheet`
+after a change to that file. `README.md` is the repo's front page: a pitch, install and hello world
 that link into the manual. It names no version, so releases don't touch it.
 
 `CHANGELOG.md` contains a list of changes for each version. It is generated
@@ -120,7 +121,8 @@ After cloning, run `just setup` once. It points git at `.githooks/`, so
 pinch), and a `git pull` moves the community games you have in `site/` to the
 versions `main` names.
 
-`just ok` runs the changelog drift check, fmt, clippy, and tests. Run before
+`just ok` runs the changelog drift check, fmt, clippy, and tests (one of them
+checks the manual's cheatsheet). Run before
 any commit. The drift check needs `cargo install git-cliff` and a full clone
 (history and tags). Clippy and tests run on both Lua VM build flavors.
 

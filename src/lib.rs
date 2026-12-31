@@ -50,6 +50,8 @@ mod bindings;
 mod bundle;
 mod camera;
 mod cell_edits;
+#[cfg(all(test, desktop))]
+mod cheatsheet;
 #[cfg(not(android))]
 mod cli;
 mod config;

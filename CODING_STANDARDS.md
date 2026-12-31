@@ -30,7 +30,8 @@ Web and Android are real targets: a diff touching gated code or deps needs
 Every Rust callback exposed to user Lua goes through `wrap` in `src/api.rs`,
 stable and scoped callbacks alike (DEVELOPING.md → "Adding Lua API
 bindings" says why). A new or changed binding also updates
-`meta/nekomata.lua`, its LSP-facing mirror, and the manual.
+`meta/nekomata.lua`, its LSP-facing mirror, and the manual. The first sentence
+of its comment there becomes its line in the manual's cheatsheet.
 
 ## Lua code
 
@@ -48,8 +49,9 @@ cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in
 - A change that settles or reverses something an ADR records updates that
   ADR's consequences (`docs/adr/`).
 - Names in code, tests and docs use `GLOSSARY.md`'s terms.
-- Generated files stay generated: `CHANGELOG.md` (`just changelog`) and
-  `THIRD_PARTY_LICENSES.md` (`just licenses`) never carry hand edits.
+- Generated files stay generated: `CHANGELOG.md` (`just changelog`),
+  `THIRD_PARTY_LICENSES.md` (`just licenses`) and the manual's cheatsheet
+  (`just cheatsheet`, from `meta/nekomata.lua`) never carry hand edits.
 
 ## Tests
 

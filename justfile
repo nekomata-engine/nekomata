@@ -91,6 +91,10 @@ changelog *args:
 changelog-check:
     scripts/changelog.sh {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
 
+# Write the manual's cheatsheet from meta/nekomata.lua. Run it after a change to that file; a test in `just ok` fails while the cheatsheet is out of date.
+cheatsheet:
+    cargo test --quiet --lib write_cheatsheet -- --ignored
+
 # Fail on a broken doc comment: an intra-doc link to nothing, or `<T>` that rustdoc reads as an HTML tag. Both flavors, private items included; desktop cfg only.
 doc-check:
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items

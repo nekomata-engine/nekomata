@@ -4,7 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Extends ADR 0039.
+Accepted. Extends ADR 0039. Extended by ADR 0047: a game's touch buttons come
+from its `_config`, not from its `item.json`.
 
 ## Context
 

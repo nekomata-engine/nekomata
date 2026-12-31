@@ -142,10 +142,26 @@ snippet can be shared without uploading it anywhere.
 
 The engine freezes a game while its canvas has no focus, and a tap doesn't
 give focus the way a click does, so `player.html` hands it over on every
-touch. On touch devices a game also gets buttons under its screen, for the
-keys its Lua reads (`lib/pad.mjs`). They press the engine's own keys, so a game
-with `default_keys` in its `_config` needs `touch_buttons` too. A game that sets `touch_buttons` or
-`touch_stick` in `_config` has its own on screen and gets none.
+touch.
+
+### Touch buttons
+
+`lib/pad.mjs` decides which buttons a game gets under its screen on a touch
+device. It reads the bundle that visitors play, without the project's
+`tests.lua` and `tests/`, and the game's `item.json`. The first rule that fits
+counts:
+
+1. The game sets `touch_buttons` or `touch_stick` in `_config`: none. The engine
+   draws its own (ADR 0047).
+2. Its `item.json` lists `touch` controls: none.
+3. Any other game: a button for each action and raw key that its Lua names, or
+   none if it names no input.
+
+The buttons press the engine's default keys, so a game with `default_keys` in
+its `_config` needs `touch_buttons` too. A game that names more than 8 raw keys
+gets buttons for its actions only, and the build warns with the keys it left out.
+
+### Connections
 
 A game on the site can connect to one server, the
 [leaderboard server](https://github.com/nekomata-engine/leaderboard), and only

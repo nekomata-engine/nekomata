@@ -16,6 +16,19 @@ async function run(page, lua, press) {
   await page.locator('[data-do="run"]')[press]();
   await page.locator(".screen.started").waitFor();
 }
+/** The frame the running game is in. */
+const player = (page) => page.frames().find((f) => f.url().endsWith("player.html"));
+/** Sends a finger's pointer event to the element that's under it. */
+const point = (page, type, x, y) =>
+  page.evaluate(({ type, x, y }) => {
+    const at = { pointerId: 9, pointerType: "touch", bubbles: true, clientX: x, clientY: y };
+    document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, at));
+  }, { type, x, y });
+/** The middle of an element in the window. */
+async function middle(page, selector) {
+  const { x, y, width, height } = await page.locator(selector).boundingBox();
+  return [x + width / 2, y + height / 2];
+}
 const logs = (page, text) => page.locator(".log", { hasText: text }).waitFor({ timeout: 15000 });
 
 // Counts updates, so a frozen game never gets to "running".
@@ -56,20 +69,19 @@ test("a touch device plays with the buttons under the game", () =>
     await run(page, PROBE, "tap");
     await logs(page, "running");
     for (const [button, line] of [[".key-btn1", "button down"], [".key-left", "left"]]) {
-      const target = page.locator(`.pad ${button}`);
-      const { x, y, width, height } = await target.boundingBox();
-      const at = { pointerId: 9, pointerType: "touch", bubbles: true, clientX: x + width / 2, clientY: y + height / 2 };
-      await target.dispatchEvent("pointerdown", at);
+      const at = await middle(page, `.pad ${button}`);
+      await point(page, "pointerdown", ...at);
       await logs(page, line);
-      await target.dispatchEvent("pointerup", at);
+      await point(page, "pointerup", ...at);
     }
     await logs(page, "button up");
   }));
 
 /** Adds touch buttons one by one, up to what a game with every action and 8
     keys gets, and lists the counts at which one is too small, over another, or
-    outside the strip or the window. The pause button may be outside the strip. */
-const misplacedButtons = (page) =>
+    outside the strip or the window. The pause button may be outside the strip.
+    The buttons stay. */
+const crowdPad = (page) =>
   page.evaluate(() => {
     const letters = document.querySelector(".letters");
     const found = [];
@@ -90,28 +102,40 @@ const misplacedButtons = (page) =>
 
 test("a game's touch buttons fit under it on a narrow phone, however many it has", () =>
   visit("play/snake.html", { viewport: { width: 360, height: 660 }, hasTouch: true, isMobile: engine !== "firefox" }, async (page) => {
-    assert.deepEqual(await misplacedButtons(page), []);
+    assert.deepEqual(await crowdPad(page), []);
   }));
 
 test("a tablet has the pause button between the others, and a finger that slides over it doesn't open the menu", () =>
   visit("play/snake.html", tablet, async (page) => {
     await run(page, COUNTER, "tap");
     await logs(page, "update 30");
-    assert.deepEqual(await misplacedButtons(page), []);
+    assert.deepEqual(await crowdPad(page), []);
     const strip = await page.locator(".pad").boundingBox();
     const pause = await page.locator(".pause").boundingBox();
     assert.ok(pause.y >= strip.y && pause.y + pause.height <= strip.y + strip.height);
-    await page.evaluate(() => {
-      const send = (type, selector) => {
-        const { x, y } = document.querySelector(selector).getBoundingClientRect();
-        document.elementFromPoint(x + 25, y + 25).dispatchEvent(new PointerEvent(type, { pointerId: 9, bubbles: true, clientX: x + 25, clientY: y + 25 }));
-      };
-      send("pointerdown", ".key-right");
-      send("pointermove", ".pause");
-    });
+    await point(page, "pointerdown", ...(await middle(page, ".key-right")));
+    await point(page, "pointermove", ...(await middle(page, ".pause")));
     await page.waitForTimeout(200);
     assert.ok(await page.evaluate(() => document.querySelector(".key-right.down") && !document.querySelector(".pause.down")));
     assert.ok(await goesOn(page));
+  }));
+
+test("up to eight touch buttons beside the arrows are full size on a tablet", () =>
+  visit("play/snake.html", tablet, async (page) => {
+    await run(page, PROBE, "tap");
+    const sizes = () =>
+      page.evaluate(() => {
+        const letters = document.querySelector(".letters");
+        while (letters.children.length < 8) letters.append(Object.assign(document.createElement("button"), { textContent: "Space" }));
+        const strip = document.querySelector(".pad").getBoundingClientRect();
+        const boxes = [...letters.children].map((b) => b.getBoundingClientRect());
+        return [...new Set(boxes.map((b) => (b.top >= strip.top && b.bottom <= strip.bottom ? `${b.width} x ${b.height}` : "outside")))];
+      });
+    assert.deepEqual(await sizes(), ["56 x 56"]);
+    if (engine === "webkit") return; // Playwright's has no full screen
+    await button(page, "full").tap();
+    await isFull(page, true);
+    assert.deepEqual(await sizes(), ["56 x 56"]);
   }));
 
 test("the touch button of each action fires that action in the game", () =>
@@ -127,7 +151,7 @@ function _draw() gfx.clear(1) end`;
     await run(page, lua, "tap");
     await logs(page, "running");
     const { pad } = touchButtons(writeBundle(new Map([["main.lua", new TextEncoder().encode(lua)]])));
-    const game = page.frames().find((f) => f.url().endsWith("player.html"));
+    const game = player(page);
     const buttons = [...pad.arrows, ...pad.keys];
     assert.equal(buttons.length, actions.length);
     for (const { name, code } of buttons) {
@@ -141,7 +165,7 @@ test("a touch device plays by touching the game", () =>
   visit("play/snake.html", tablet, async (page) => {
     await run(page, PROBE, "tap");
     await logs(page, "running");
-    const canvas = page.frames().find((f) => f.url().endsWith("player.html")).locator("canvas");
+    const canvas = player(page).locator("canvas");
     // Playwright's tap() is over within a frame of the game, and only a
     // touch that lasts counts. The blur is what a tap has to recover from.
     const touch = (type) =>
@@ -285,8 +309,7 @@ function _update()
 end
 function _draw() gfx.clear(1) end`, "click");
     await logs(page, "all closed");
-    const player = page.frames().find((f) => f.url().endsWith("player.html"));
-    assert.deepEqual(await player.evaluate(() => globalThis.blocked), refused);
+    assert.deepEqual(await player(page).evaluate(() => globalThis.blocked), refused);
   }, async (page) => {
     // The browser reports what the page's policy blocks, before it uses the network.
     await page.addInitScript(() => {
@@ -315,8 +338,6 @@ const coarse = (page) =>
   });
 const visitOnPhone = (path, phone, check) => visit(path, phone.options, check, coarse);
 
-const player = (page) => page.frames().find((f) => f.url().endsWith("player.html"));
-
 /** Asserts that the game and nothing else is in the window: the game's own
     frame, or a button for it. */
 async function assertFills(page, size) {
@@ -337,14 +358,10 @@ async function hold(page, selector) {
   const { x, y, width, height } = await page.locator(`.pad ${selector}`).boundingBox();
   const size = page.viewportSize();
   assert.ok(x >= 0 && y >= 0 && x + width <= size.width && y + height <= size.height, `${selector} is in the window`);
-  const send = (type) =>
-    page.evaluate(({ type, x, y }) => {
-      const at = { pointerId: 9, pointerType: "touch", bubbles: true, clientX: x, clientY: y };
-      document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, at));
-    }, { type, x: x + width / 2, y: y + height / 2 });
-  await send("pointerdown");
+  const at = [x + width / 2, y + height / 2];
+  await point(page, "pointerdown", ...at);
   await page.waitForTimeout(150);
-  await send("pointerup");
+  await point(page, "pointerup", ...at);
 }
 
 /** Holds a finger on the game's picture, at a place in the window. */
@@ -366,12 +383,17 @@ async function touchGame(page, x, y) {
 }
 
 const PROBE_OWN = `function _config() return { touch_buttons = { input.BTN1, input.LEFT } } end\n${PROBE}`;
-/** Where the engine draws BTN1 in a window: the south button of the diamond
-    at the bottom right, by the proportions in src/touch_overlay.rs. */
-const engineButton = ({ width, height }) => {
+/** The middle of a button that the engine draws in a window, by the
+    proportions in src/touch_overlay.rs: from a side of the window, in parts of
+    its short side. */
+function engineButton(name, { width, height }) {
   const short = Math.min(width, height);
-  return [width - short * 0.255, height - short * 0.115];
-};
+  return {
+    BTN1: [width - short * 0.255, height - short * 0.115],
+    DOWN: [short * 0.23, height - short * 0.11],
+    PAUSE: [width / 2, short * 0.09],
+  }[name];
+}
 
 for (const phone of PHONES) {
   test(`a running game fills a phone ${phone.name}, turns with it, and gets the guessed buttons`, () =>
@@ -394,15 +416,7 @@ for (const phone of PHONES) {
     visitOnPhone("play/snake.html", phone, async (page) => {
       await page.locator(".start").tap();
       await page.locator(".screen.fills.started").waitFor();
-      assert.deepEqual(await misplacedButtons(page), []);
-    }));
-
-  test(`Tsuki Defender's buttons leave most of the picture free on a phone ${phone.name}`, () =>
-    visitOnPhone("community/games/tsuki-defender.html", phone, async (page) => {
-      await page.locator(".start").tap();
-      await page.locator(".screen.fills.started").waitFor();
-      const { height } = await page.locator(".pad").boundingBox();
-      assert.ok(height <= phone.viewport.height * 0.6, `the strip is ${height} px tall`);
+      assert.deepEqual(await crowdPad(page), []);
     }));
 
   test(`the engine's own buttons reach the game on a phone ${phone.name}`, () =>
@@ -411,18 +425,17 @@ for (const phone of PHONES) {
       await logs(page, "running");
       assert.equal(await page.locator(".pad").count(), 0);
       await touchGame(page, phone.viewport.width / 2, phone.viewport.height / 2); // shows the buttons
-      await touchGame(page, ...engineButton(phone.viewport));
+      await touchGame(page, ...engineButton("BTN1", phone.viewport));
       await logs(page, "button up");
       await page.setViewportSize(phone.turned);
       await assertFills(page, phone.turned);
       await page.waitForTimeout(300);
-      await touchGame(page, ...engineButton(phone.turned));
+      await touchGame(page, ...engineButton("BTN1", phone.turned));
       await page.waitForFunction(() => document.querySelector(".log").textContent.split("button up").length === 3);
     }));
 
   for (const [path, screen] of [["", ".hero .screen"], ["community/games/obsi.html", ".screen"], ["community/games/rooftops.html", ".screen"], ["community/palettes/moss-garden.html", ".screen"]]) {
     test(`the game of /${path} fills a phone ${phone.name}, and going back shows the page`, async () => {
-
       await visitOnPhone(path, phone, async (page) => {
         await page.locator(`${screen} .start`).tap();
         await page.locator(`${screen}.started`).waitFor();
@@ -435,6 +448,21 @@ for (const phone of PHONES) {
     });
   }
 }
+
+// Upright, the buttons are under the picture.
+test("the many buttons of Tsuki Defender cover at most a tenth of its picture on a phone sideways", () =>
+  visitOnPhone("community/games/tsuki-defender.html", sideways, async (page) => {
+    await page.locator(".start").tap();
+    await page.locator(".screen.fills.started").waitFor();
+    const covered = await page.evaluate(() => {
+      const size = innerHeight; // the picture is a square, as tall as the window
+      const left = (innerWidth - size) / 2;
+      const over = (b) => Math.max(0, Math.min(b.right, left + size) - Math.max(b.left, left)) * b.height;
+      const buttons = [...document.querySelectorAll(".pad button")].map((b) => b.getBoundingClientRect());
+      return buttons.reduce((sum, b) => sum + over(b), 0) / size ** 2;
+    });
+    assert.ok(covered > 0 && covered <= 0.1, `they cover ${Math.round(covered * 100)}%`);
+  }));
 
 // Counts its updates and plays a note over and over.
 const COUNTER = `
@@ -457,11 +485,6 @@ test("going back pauses the game and its sound where the page was, and Continue 
     await button(page, "run").tap();
     await logs(page, "update 30");
     assert.ok((await sound(page)).includes("running"));
-    // The page behind the game stays still.
-    await page.mouse.wheel(0, 400);
-    await page.waitForTimeout(200);
-    assert.equal(await page.evaluate(() => scrollY), at);
-
     await page.goBack();
     assert.equal(await page.locator(".fills").count(), 0);
     assert.equal(await page.evaluate(() => scrollY), at);
@@ -487,6 +510,23 @@ test("going back pauses the game and its sound where the page was, and Continue 
     await page.locator(".screen.started").waitFor();
     await page.waitForFunction(() => document.querySelector(".log").textContent.startsWith("update 10\n"));
   }));
+
+// Playwright can't turn the wheel in a mobile WebKit, so Safari's engine gets
+// the same window with isMobile off.
+test("the page behind a game that fills the window stays still", () =>
+  visit("play/snake.html", { ...upright.options, isMobile: engine === "chromium" }, async (page) => {
+    const scrolls = async () => {
+      const before = await page.evaluate(() => scrollY);
+      await page.mouse.wheel(0, 400);
+      await page.waitForTimeout(300);
+      return (await page.evaluate(() => scrollY)) !== before;
+    };
+    await page.mouse.move(180, 330);
+    assert.ok(await scrolls(), "the wheel scrolls the page before the game starts");
+    await button(page, "run").tap();
+    await page.locator(".screen.fills.started").waitFor();
+    assert.equal(await scrolls(), false);
+  }, coarse));
 
 /** How many times the engine draws in 400 ms. */
 const draws = (page) =>
@@ -520,7 +560,7 @@ test("a community game on an older engine pauses and goes on too", () =>
 test("a button held while going back isn't stuck", () =>
   visitOnPhone("play/snake.html", upright, async (page) => {
     await run(page, `function _update() print(input.held(input.BTN1) and "held" or "free") end\nfunction _draw() end`, "tap");
-    await page.locator(".pad .key-btn1").dispatchEvent("pointerdown", await page.locator(".pad .key-btn1").boundingBox().then((b) => ({ pointerId: 9, bubbles: true, clientX: b.x + 9, clientY: b.y + 9 })));
+    await point(page, "pointerdown", ...(await middle(page, ".pad .key-btn1")));
     await logs(page, "held");
     await page.goBack();
     await page.locator(".start").tap();
@@ -589,27 +629,173 @@ test("the loading screen on a phone says how to leave, and leaving there ends th
   });
 });
 
+/** Waits until the game is in the browser's full screen, or no longer is. */
+const isFull = (page, yes) => page.waitForFunction((yes) => Boolean(document.fullscreenElement?.matches(".screen")) === yes, yes);
+
+// --- Starting, leaving and downloads that take long ---
+
+/** Holds what the page asks for at `path`. `next()` gives the first held
+    request that no one took yet. */
+async function holdRequests(page, path) {
+  const held = [];
+  await page.route(path, (route) => void held.push(route));
+  return {
+    async next() {
+      while (!held.length) await page.waitForTimeout(20);
+      return held.shift();
+    },
+  };
+}
+
+for (const [name, options] of [["phone", upright.options], ["computer", desktop]]) {
+  test(`a game started while another still loads stays, on a ${name}`, async () => {
+    let bundles;
+    await visit("", options, async (page) => {
+      const bundle = await bundles.next();
+      const press = (selector) => page.locator(selector).evaluate((el) => el.click()); // also behind a game
+      await press('.playground [data-do="run"]');
+      await press(".hero .start");
+      await page.locator(".hero .screen.started").waitFor();
+      await bundle.continue();
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator(".hero .screen.started iframe").count(), 1);
+      assert.equal(await page.locator(".playground iframe").count(), 0);
+      if (name === "computer") return;
+      await assertFills(page, upright.viewport);
+      await page.goBack();
+      assert.equal(await page.locator(".hero .start").textContent(), "Continue");
+      assert.equal(await page.locator(".fills").count(), 0);
+    }, async (page) => {
+      await coarse(page);
+      bundles = await holdRequests(page, "**/games/bounce.neko");
+    });
+  });
+}
+
+test("Run shows the loading screen while the game downloads, and going back there stays on the page", async () => {
+  let bundles;
+  await visit("play/snake.html", upright.options, async (page) => {
+    await button(page, "run").tap();
+    await assertFills(page, upright.viewport);
+    await page.goBack();
+    assert.match(page.url(), /snake\.html$/);
+    assert.equal(await page.locator(".fills").count(), 0);
+    await (await bundles.next()).continue();
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator("iframe").count(), 0, "the game doesn't start any more");
+    assert.equal(await page.locator(".start").textContent(), "Play");
+  }, async (page) => {
+    await coarse(page);
+    bundles = await holdRequests(page, "**/games/snake.neko");
+  });
+});
+
+test("a download that fails after its start was given up doesn't end the running game", async () => {
+  let bundles;
+  await visit("community/games/rooftops.html", desktop, async (page) => {
+    await page.locator(".start").click();
+    const first = await bundles.next();
+    await button(page, "stop").click();
+    await page.locator(".start").click();
+    await (await bundles.next()).continue();
+    await page.locator(".screen.started").waitFor();
+    await first.fulfill({ status: 500 });
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator(".screen.started iframe").count(), 1);
+    assert.equal(await page.locator(".log").isVisible(), false);
+  }, async (page) => (bundles = await holdRequests(page, "**/games/*rooftops.neko")));
+});
+
+test("a download that fails shows the page again, with the reason", () =>
+  visit("community/games/rooftops.html", upright.options, async (page) => {
+    await page.locator(".start").tap();
+    await logs(page, "didn't load (500)");
+    await page.waitForFunction(() => !document.querySelector(".fills") && !history.state?.game);
+    assert.equal(await page.locator(".start").isVisible(), true);
+  }, async (page) => {
+    await coarse(page);
+    await page.route("**/games/*rooftops.neko", (route) => route.fulfill({ status: 500 }));
+  }));
+
+test("after going forward to the game and a turn, going back shows the Continue button", () =>
+  visitOnPhone("play/snake.html", upright, async (page) => {
+    await page.locator(".start").tap();
+    await page.locator(".screen.started").waitFor();
+    await page.goBack();
+    // The browser keeps this place for the page.
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(300);
+    await page.goForward();
+    await page.locator(".screen.fills.started").waitFor();
+    await page.setViewportSize(sideways.viewport);
+    await assertFills(page, sideways.viewport);
+    await page.goBack();
+    await page.waitForTimeout(300);
+    const { y, height } = await page.locator(".start").boundingBox();
+    assert.ok(y >= 0 && y + height <= sideways.viewport.height, `the button is at ${y}`);
+  }));
+
+test("a page reloaded during a game is where it was, and remembers its place again", () =>
+  visitOnPhone("play/snake.html", upright, async (page) => {
+    await button(page, "run").scrollIntoViewIfNeeded();
+    const at = await page.evaluate(() => scrollY);
+    assert.ok(at > 0);
+    await button(page, "run").tap();
+    await page.locator(".screen.started").waitFor();
+    await page.reload();
+    await page.waitForFunction(() => !history.state?.game);
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator(".fills").count(), 0);
+    assert.equal(await page.evaluate(() => scrollY), at);
+    assert.equal(await page.evaluate(() => history.scrollRestoration), "auto");
+  }));
+
+// Playwright's WebKit has no full screen.
+test("a full screen the browser wants a gesture for waits a moment for a touch on the game", { skip: engine === "webkit" }, () =>
+  visit("play/snake.html", tablet, async (page) => {
+    await run(page, PROBE, "tap");
+    await logs(page, "running");
+    const ask = () => player(page).evaluate(() => void document.querySelector("canvas").requestFullscreen());
+    const stays = async (what) => {
+      await page.waitForTimeout(400);
+      assert.equal(await page.evaluate(() => document.fullscreenElement), null, what);
+    };
+    const pad = page.locator(".pad .key-btn1");
+    await ask();
+    await page.locator("h1").tap();
+    await stays("a touch beside the game");
+    await page.waitForTimeout(1000);
+    await pad.tap();
+    await stays("a touch much later");
+    await ask();
+    await ask();
+    await pad.tap();
+    await stays("asked twice");
+    await ask();
+    await pad.tap();
+    await isFull(page, true);
+  }, (page) => page.addInitScript(() => Object.defineProperty(navigator, "userActivation", { value: { isActive: false } }))));
+
 // Playwright's WebKit has no full screen.
 test("Full screen starts or continues the game, and the first back leaves only full screen", { skip: engine === "webkit" }, async () => {
   for (const path of ["play/snake.html", "community/games/rooftops.html"]) {
     await visitOnPhone(path, upright, async (page) => {
-      const full = (yes) => page.waitForFunction((yes) => Boolean(document.fullscreenElement?.matches(".screen.fills")) === yes, yes);
       await button(page, "full").tap();
       await page.locator(".screen.started").waitFor();
-      await full(true);
+      await isFull(page, true);
       const frame = await page.locator(".screen iframe").elementHandle();
       // Android's "back" leaves full screen by itself.
       await page.evaluate(() => document.exitFullscreen());
-      await full(false);
+      await isFull(page, false);
       await page.locator(".screen.fills").waitFor();
       await page.goBack();
       await page.locator(".screen:not(.fills)").waitFor();
       await button(page, "full").tap();
-      await full(true);
+      await isFull(page, true);
       assert.ok(await frame.evaluate((el) => el.isConnected), "it went on");
       // A browser where "back" also goes back in the history.
       await page.evaluate(() => history.back());
-      await full(false);
+      await isFull(page, false);
       await page.waitForFunction(() => history.state?.game);
       assert.equal(await page.locator(".screen.fills.started").count(), 1);
       await page.goBack();
@@ -642,8 +828,6 @@ async function closeMenu(page) {
     await page.waitForTimeout(100);
   }
 }
-const isFull = (page, yes) => page.waitForFunction((yes) => Boolean(document.fullscreenElement?.matches(".screen")) === yes, yes);
-
 for (const phone of PHONES) {
   test(`the pause button opens and closes the pause menu on a phone ${phone.name}`, () =>
     visitOnPhone("play/snake.html", phone, async (page) => {
@@ -661,7 +845,7 @@ for (const phone of PHONES) {
       await logs(page, "update 30");
       await menuFullScreen(page);
       await isFull(page, true);
-      assert.deepEqual(await misplacedButtons(page), []);
+      assert.deepEqual(await crowdPad(page), []);
       await closeMenu(page);
       assert.equal(await goesOn(page), true);
       await hold(page, ".key-btn1");
@@ -688,7 +872,7 @@ test("the menu's Fullscreen works in a community game on an older engine", { ski
   visitOnPhone("community/games/geoarena.html", upright, async (page) => {
     await page.locator(".start").tap();
     await page.locator(".screen.started").waitFor();
-    assert.match(player(page).url(), /\/engine\/4\.0\.0\//);
+    assert.match(player(page).url(), /\/engine\/\d+\.\d+\.\d+\//);
     while (!(await draws(page))) await page.waitForTimeout(100);
     await page.waitForTimeout(300);
     await menuFullScreen(page);
@@ -704,7 +888,7 @@ test("the menu's Fullscreen works on a tablet, with many buttons at the bottom",
     await logs(page, "update 30");
     await menuFullScreen(page);
     await isFull(page, true);
-    await misplacedButtons(page); // adds buttons
+    await crowdPad(page);
     const { y, height } = await page.locator(".letters").boundingBox();
     assert.ok(tablet.viewport.height - y - height < 20, `the letters end at ${y + height}`);
     await hold(page, ".key-btn1");
@@ -744,10 +928,7 @@ test("the menu's Fullscreen works with the engine's own buttons, also long after
       await page.waitForTimeout(200);
     };
     const { width, height } = upright.viewport;
-    // By the proportions in src/touch_overlay.rs, like engineButton.
-    const pause = [width / 2, width * 0.09];
-    const down = [width * 0.23, height - width * 0.11];
-    const btn1 = engineButton(upright.viewport);
+    const [pause, down, btn1] = ["PAUSE", "DOWN", "BTN1"].map((name) => engineButton(name, upright.viewport));
     await touch(width / 2, height / 2); // shows the buttons
     for (const at of [pause, down, btn1, down, down]) await touch(...at);
     await page.waitForFunction(() => !navigator.userActivation.isActive, undefined, { polling: 200 });

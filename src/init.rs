@@ -34,7 +34,8 @@ const CLAUDE_MD: &str = include_str!("../templates/init/claude.md");
 const ZED_TASKS_JSON: &str = include_str!("../templates/init/zed_tasks.json");
 // Where the docs and the guidance land in a project, and the import that makes
 // CLAUDE.md read AGENTS.md.
-const MANUAL: &str = "NEKOMATA_MANUAL.md";
+/// The manual's contents page in a project.
+pub(crate) const MANUAL: &str = "NEKOMATA_MANUAL.md";
 /// The folder of the manual's chapters in a project.
 pub(crate) const MANUAL_DIR: &str = "manual";
 const GUIDANCE: &str = "NEKOMATA_AGENTS.md";

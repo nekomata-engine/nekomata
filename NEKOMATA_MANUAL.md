@@ -25,9 +25,9 @@ remapping built in.
 - [Palettes](manual/palettes.md): Your own colors, and recoloring the art.
 - [Fonts](manual/fonts.md): Using your own font for the game's text.
 - [3D](manual/3d.md): Drawing simple 3D with `gfx.tri_batch`.
-- [Animation](manual/animation.md): Playing sprite animations from files, with `anim`.
+- [Animation](manual/animation.md): Playing sprite animations, with `anim`.
 - [Effects](manual/effects.md): Hitstop, screen shake, flash and slow-mo, with `effect`.
-- [Shaders](manual/shaders.md): Post-processing with GLSL.
+- [Shaders](manual/shaders.md): Changing the finished picture with GLSL.
 
 ## Sound
 

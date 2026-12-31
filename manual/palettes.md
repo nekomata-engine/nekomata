@@ -1,71 +1,62 @@
 # Palettes
 
-## Custom palettes (`palette.png`)
+A palette is the list of colors that `gfx` draws with. The default one is Pico-8's 16
+colors. A `palette.png` replaces it, and `palette/edits.lua` changes single colors and
+recolors your art with them.
 
-Put a `palette.png` at your project root to override the engine's default Pico-8
-palette. Pixels are read in **row-major** order (left-to-right, top-to-bottom):
-
-- **Any rectangular shape.** A 16x1 strip, 16x2 grid (32 colors), or 4x4 (16
-  colors) all work. Color count = `width × height`. Multi-row is fine for
-  organizing larger palettes.
-- **Each pixel = one slot.** Use lospec.com's "1px cells" export rather than the
-  larger cell-block versions (where each color is a 16x16 block of duplicates).
-- **Slot indices are 1-based.** The top-left pixel is slot 1. The `gfx.COLOR_*`
-  constants are `1..16` slot indices into the active palette.
-
-Behavior:
-
-- Missing `palette.png` → engine uses the Pico-8 default (16 colors).
-- At most 256 slots: colors past the 256th are in no slot, with a warning, and
-  their pixels are off-palette.
-- Slots are always opaque. A translucent or fully transparent pixel in
-  `palette.png` still makes a slot of its RGB, but its alpha is ignored, with a
-  warning. To draw translucent, pass an alpha to the draw call:
-  `gfx.rect_fill(x, y, w, h, gfx.COLOR_RED, 0.5)`.
-- Live-reloads like `sprites.png`. Save a new `palette.png` over the old one and
-  the running game flips colors immediately.
-- Slot indices outside the palette range render as magenta (`255,0,255,255`) —
-  the existing "unknown color" sentinel. If your palette has 8 colors,
-  `gfx.COLOR_RED` (slot 9) and higher will be magenta. Define your own constants
-  in Lua for non-default palettes.
-- Bundled into `nekomata export` automatically when present.
-- Custom color palettes do not apply to the Pause menu colors.
-
-**Recommended pattern: name your own slots when using a custom color palette.**
-The built-in `gfx.COLOR_*` constants are named after Pico-8's slot ordering
-(slot 9 = `COLOR_RED`). With a custom palette, slot 9 might be a navy blue or a
-teal. The names don't match the colors anymore. Define your own constants once
-at the top of your project and use them everywhere:
+With your own palette, give its slots names of your own. This is
+[sweetie16](https://lospec.com/palette-list/sweetie-16):
 
 ```lua
--- e.g. for sweetie16
 local COLOR = {
-  NIGHT = 1, PURPLE = 2, RED = 3,    ORANGE = 4,
-  YELLOW = 5, LIME = 6,  GREEN = 7,  TEAL = 8,
-  NAVY = 9,  BLUE = 10,  SKY = 11,   CYAN = 12,
+  NIGHT = 1, PURPLE = 2, RED = 3, ORANGE = 4,
+  YELLOW = 5, LIME = 6, GREEN = 7, TEAL = 8,
+  NAVY = 9, BLUE = 10, SKY = 11, CYAN = 12,
   WHITE = 13, SILVER = 14, GRAY = 15, SHADOW = 16,
 }
 
-gfx.clear(COLOR.NIGHT)
-gfx.rect_fill(x, y, w, h, COLOR.RED)
+function _draw()
+  gfx.clear(COLOR.NIGHT)
+  gfx.rect_fill(20, 20, 40, 40, COLOR.RED)
+end
 ```
 
-Workflow tip: `palette.png` loads directly into Aseprite's palette panel with
-one click ("Edit → Preferences → Palette → Load"), so the same file drives both
-your engine colors and the swatches you paint with.
+The `gfx.COLOR_*` constants still work, but they are numbers of slots, named after
+Pico-8's colors. In sweetie16, `gfx.COLOR_RED` is slot 9, a navy blue.
 
-See
 [`examples/palette_swap`](https://github.com/nekomata-engine/nekomata/tree/main/examples/palette_swap)
-for a runnable demo (ships sweetie16, uses a `COLOR` table for its named slots).
+is a game with this palette.
+
+## Custom palettes (`palette.png`)
+
+Put a `palette.png` at the root of your project. Each pixel is one slot. They count from
+left to right, then down, and the top-left pixel is slot 1.
+
+- **It can be any rectangle.** 16×1 and 4×4 pixels both make 16 colors, and 16×2 makes 32.
+- **One pixel for each color.** On lospec.com, download the "1px cells" version. In the
+  others, each color is a block of many pixels.
+- **At most 256 slots.** Colors after the 256th are in no slot, with a warning, and their
+  pixels in your art are [off-palette](#palette-edits-paletteeditslua).
+- **Slots are opaque.** A transparent pixel makes a slot of its color, without the
+  transparency, and gives a warning. To draw something see-through, pass an `alpha`:
+  `gfx.rect_fill(x, y, w, h, gfx.COLOR_RED, 0.5)`.
+- A slot that the palette doesn't have draws in magenta, `(255, 0, 255)`. With 8 colors,
+  that is `gfx.COLOR_RED` (slot 9) and all after it.
+- The pause menu keeps its own colors.
+- Saving a new `palette.png` changes the colors of the running game at once.
+- `nekomata export` includes it.
+
+Aseprite can load `palette.png` as its palette too, so you paint with the colors your
+game draws.
 
 ## Palette edits (`palette/edits.lua`)
 
-`palette.png` (or Pico-8's 16 colors without one) is the **source palette**: the
-colors your sprites and images are painted in. `palette/edits.lua` changes the
-palette the game draws with on top of it, and the art follows, the way
-recoloring a slot works in Pico-8: every pixel painted in a slot's source color
-draws in the slot's new color. Neither `sprites.png`, your images nor
-`palette.png` is touched.
+This file changes the palette, and your art follows, as when you recolor a slot in
+Pico-8. The [palette editor](art-editors.md#palette-editor) writes it for you.
+
+Your art is painted in the colors of the **source palette**: `palette.png`, or Pico-8's
+colors without one. When a slot gets a new color, every pixel painted in its source color
+draws in the new one. The files `sprites.png`, `palette.png` and your images don't change.
 
 The file lists the whole palette, in order:
 
@@ -78,36 +69,32 @@ return {
 }
 ```
 
-- **Recolor:** `{ from = n, color = "rrggbb" }` draws every pixel of source
-  slot `n` in the new color, in the sprite sheet and in every image.
-- **Reorder:** listing source slots in another order changes their slot numbers
-  (what `gfx.clear(2)` or a tint by slot draws) but not how the art looks.
-- **Delete:** a source slot left out of the list is deleted. Its pixels draw as
-  painted, as off-palette pixels.
-- **Add:** `{ color = "rrggbb" }` adds a slot with no source pixels, for colors
-  you only draw from code.
-- At most 256 slots, and each source slot is listed at most once.
+- **Recolor:** `{ from = n, color = "rrggbb" }` draws every pixel of source slot `n` in
+  the new color, in the sprite sheet and in every image.
+- **Reorder:** listing the source slots in another order changes their numbers, so
+  `gfx.clear(2)` or a tint draws another color. The art looks the same.
+- **Delete:** a source slot that isn't in the list is deleted. Its pixels become
+  off-palette.
+- **Add:** `{ color = "rrggbb" }` adds a slot with no source pixels, for a color that you
+  only draw from code.
 
-Without the file nothing is recolored. With it or without it:
+The list has at most 256 slots, and each source slot at most once.
 
-- **Off-palette pixels** (a color in no kept source slot) draw as painted and
-  follow no recolor. Each sheet or image with any gives one warning when it
-  loads.
-- If two source slots share a color, its pixels belong to the lower slot, with
-  a warning.
+**Off-palette pixels** have a color that is in no source slot, or in a deleted one. They
+draw as painted, and no recolor changes them. Each sheet or image that has some gives one
+warning when it loads. This is so without the file too.
 
-With it:
+**Two source slots with the same color:** the pixels belong to the lower slot, with a
+warning. This is so without the file too.
 
-- Slot lookups follow the edited palette: `gfx.clear`, shapes, text, tints and
-  flashes by slot, and `gfx.get_px` / `gfx.get_spr_px`, which return a pixel's
-  current slot. The pause menu keeps its own colors.
-- The sheet editor's cell edits apply after the palette edits: their `remap`
-  and `transparent` slots name slots of the edited palette, and they never
-  catch an off-palette pixel.
-- A file that doesn't read, or a bad entry in it, gives a warning, never an
-  error: a bad entry is skipped, and a file that doesn't read leaves the
-  palette as the source palette.
-- It live-reloads like `palette.png` (without restarting your script), and
-  `nekomata export` bundles it on every platform.
-- `font.png` is not recolored.
-- The tools window's [palette editor](art-editors.md#palette-editor) writes it for you.
+**What follows the edited palette:** `gfx.clear`, shapes, text, tints and flashes, and the
+slot that `gfx.get_px` and `gfx.get_spr_px` return. `font.png` isn't recolored.
+
+**With the sheet editor's cell edits:** they come after the palette edits. Their `remap`
+and `transparent` name slots of the edited palette, and never change an off-palette pixel.
+
+**Mistakes in the file** give a warning, never an error. A bad entry is skipped. If the
+whole file can't be read, the palette is the source palette.
+
+Saving the file changes the running game at once, without restarting your script.
+`nekomata export` includes it on every platform.

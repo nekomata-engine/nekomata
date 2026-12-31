@@ -49,6 +49,12 @@
       // The engine starts the sound again when the player returns to the tab.
       addEventListener("visibilitychange", () => held && pauseGame());
 
+      // The engine puts its canvas in full screen, and takes it out again if this
+      // page says that something is. Here the page around it does both, for the
+      // game and the buttons it puts there. So this page never has anything in
+      // full screen, and the engine always comes here. The same on every release.
+      canvas.requestFullscreen = async () => send({ fullScreen: true });
+
       var Module = {
         canvas,
         noInitialRun: true,

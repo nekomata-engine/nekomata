@@ -137,7 +137,7 @@ actions, so read `input.BTN1` and the others in your game, not only raw keys lik
 
 Without `touch_buttons` or `touch_stick`, the site guesses: it adds a button for
 each input that your code names, and leaves out all raw keys if there are more
-than 8.
+than 8. It also adds a pause button for the pause menu.
 
 If your game is played by touching the picture, list its `touch` controls in
 `item.json`, as in [Covers](#covers). Then the site adds no buttons. A game that

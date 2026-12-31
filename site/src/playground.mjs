@@ -16,6 +16,7 @@ let running; // the one screen with a game in it, playing or paused
 const onPhone = () => matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
 
 const inFullScreen = () => document.fullscreenElement ?? document.webkitFullscreenElement;
+const canFullScreen = () => document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? false;
 const leaveFullScreen = () => (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
 
 class Screen {
@@ -50,7 +51,12 @@ class Screen {
     };
     this.releasePad = () => [...fingers.keys()].forEach((id) => move(id));
     pad.addEventListener("pointerdown", (e) => move(e.pointerId, under(e)));
-    pad.addEventListener("pointermove", (e) => fingers.has(e.pointerId) && move(e.pointerId, under(e) ?? fingers.get(e.pointerId)));
+    pad.addEventListener("pointermove", (e) => {
+      if (!fingers.has(e.pointerId)) return;
+      const button = under(e);
+      // Only a finger that lands on the pause button presses it, as in the engine.
+      if (button && !button.matches(".pause")) move(e.pointerId, button);
+    });
     for (const end of ["pointerup", "pointercancel"]) addEventListener(end, (e) => move(e.pointerId));
     // Keeps the browser from selecting, zooming or taking the game's focus.
     for (const start of ["touchstart", "mousedown", "contextmenu"]) pad.addEventListener(start, (e) => e.preventDefault(), { passive: false });
@@ -101,6 +107,7 @@ class Screen {
   }
 
   end() {
+    this.lift?.abort();
     this.frame?.remove();
     this.frame = undefined;
     this.paused = false;
@@ -137,6 +144,7 @@ class Screen {
     if (!this.el.classList.contains("started")) this.end();
     else {
       this.releasePad?.();
+      this.lift?.abort();
       this.frame.contentWindow.pauseGame();
       this.paused = true;
       this.button.textContent = "Continue";
@@ -158,7 +166,29 @@ class Screen {
   fullScreen() {
     if (this.paused) this.resume();
     else if (!this.frame) this.start();
+    this.enlarge();
+  }
+
+  /** Puts the game and its buttons in the browser's full screen. */
+  enlarge() {
     (this.el.requestFullscreen ?? this.el.webkitRequestFullscreen)?.call(this.el);
+  }
+
+  /** What the Fullscreen option in the game's pause menu does. */
+  toggleFullScreen() {
+    this.lift?.abort();
+    if (inFullScreen()) return void leaveFullScreen();
+    if (navigator.userActivation?.isActive ?? true) return this.enlarge();
+    // The browser wants a gesture, and a touch counts as one when the finger
+    // lifts. The engine acts when it lands.
+    this.lift = new AbortController();
+    const once = { capture: true, signal: this.lift.signal };
+    for (const page of [window, this.frame.contentWindow]) {
+      page.addEventListener("pointerup", () => {
+        this.lift.abort();
+        this.enlarge();
+      }, once);
+    }
   }
 
   hear(message) {
@@ -169,6 +199,7 @@ class Screen {
       this.frame.contentWindow.postMessage({ bundle: this.pending }, location.origin);
     }
     if (message.started) this.el.classList.add("started");
+    if (message.fullScreen && !this.paused) this.toggleFullScreen();
     if (message.line && !ROUTINE.test(message.line)) this.onLine(message.line);
   }
 }
@@ -357,6 +388,7 @@ export function startScreens() {
   addEventListener("touchstart", () => document.documentElement.classList.add("touch"), { once: true, passive: true });
   // A page that was reloaded during a game starts without it.
   if (history.state?.game) history.back();
+  if (!canFullScreen()) for (const button of document.querySelectorAll('[data-do="full"]')) button.hidden = true;
   for (const el of document.querySelectorAll(".screen")) {
     const screen = new Screen(el);
     const around = el.closest(".playground");

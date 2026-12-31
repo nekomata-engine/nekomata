@@ -214,6 +214,13 @@ test("a project's tests neither add nor remove a touch button", () => {
 });
 
 const NINE_KEYS = [..."QERTYUIOP"].map((k) => `input.key_held(input.KEY_${k})`).join(" ");
+test("guessed buttons come with a pause button, unless the game turned the pause menu off", () => {
+  const read = "input.held(input.BTN1)";
+  assert.equal(decide({ "main.lua": read }).pad.pause.code, 27);
+  assert.equal(decide({ "main.lua": `function _config() return { pause_menu = false } end ${read}` }).pad.pause, undefined);
+  assert.equal(decide({ "main.lua": `-- pause_menu = false\n${read}`, "tests.lua": "pause_menu = false" }).pad.pause.code, 27);
+});
+
 const NONE = { pad: undefined, leftOut: [] };
 
 test("a game that has the engine draw its buttons gets none from the site", () => {

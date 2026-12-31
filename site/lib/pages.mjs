@@ -7,6 +7,7 @@ import { html, raw } from "./html.mjs";
 import { KINDS, LICENSES } from "./community.mjs";
 import { DEVICES } from "./cover.mjs";
 import { codeBlock } from "./manual.mjs";
+import { forwardScript } from "./moved.mjs";
 import { highlight } from "../src/highlight.mjs";
 import { VISUALS, soundButton } from "./visuals.mjs";
 
@@ -127,7 +128,7 @@ const sceneCards = (scenes, prefix, link) => html`<ul class="cards three">${scen
 
 const install = (id, name, command, on) => html`<div class="install"${!on && raw(" hidden")} id="install-${id}" data-name="${name}">${codeBlock(command, "sh")}</div>`;
 
-export function homePage({ hero, demo, sounds, examples, items, version }) {
+export function homePage({ hero, demo, sounds, examples, items, about3d, version }) {
   // One of each kind that has a picture and can be used in a game.
   const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound && i.kind.id !== "games").slice(0, 5);
   const poly3d = items.find((i) => i.id === "libraries/poly3d");
@@ -168,7 +169,7 @@ ${poly3d && html`<section class="wrap" id="scenes-3d">
   <h2>Simple 3D</h2>
   <p class="lead">Nekomata is a 2D engine, but it can also draw simple 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo to go to the next scene.</p>
   ${sceneCards(poly3d.demo.scenes, "", poly3d.page)}
-  <p><a href="manual/graphics.html#3d-with-a-triangle-batch">Read about 3D in the manual</a></p>
+  <p><a href="${about3d}">Read about 3D in the manual</a></p>
 </section>`}
 
 <section class="wrap">
@@ -257,12 +258,15 @@ export function manualIndex({ groups, version }) {
   });
 }
 
+const hasCheatsheet = (groups) => groups.some((g) => g.chapters.some((c) => c.slug === "cheatsheet"));
+
+// The cheatsheet comes first, unless the manual lists it as a chapter.
 const sidebar = (groups, here) => html`<details class="contents" open><summary>Contents</summary><nav aria-label="Manual">
-  <a href="cheatsheet.html"${here === "cheatsheet" && raw(' aria-current="page"')}>Cheatsheet</a>
+  ${!hasCheatsheet(groups) && html`<a href="cheatsheet.html"${here === "cheatsheet" && raw(' aria-current="page"')}>Cheatsheet</a>`}
   ${groups.map((g) => html`<h2>${g.title}</h2>${g.chapters.map((c) => html`<a href="${c.slug}.html"${c.slug === here && raw(' aria-current="page"')}>${c.title}</a>`)}`)}
 </nav></details>`;
 
-export function chapterPage({ chapter, groups, next, sounds, version }) {
+export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   const toc = chapter.toc.filter((t) => t.depth === 2);
   return page({
     title: chapter.title,
@@ -271,7 +275,7 @@ export function chapterPage({ chapter, groups, next, sounds, version }) {
     here: "manual",
     version,
     body: html`<div class="wrap manual">
-  ${sidebar(groups, chapter.slug)}
+  ${sidebar(groups, chapter.slug)}${moved && forwardScript(moved)}
   <article>
     <h1 id="${chapter.id}">${chapter.title}</h1>
     ${chapter.blurb && html`<p class="lead">${chapter.blurb}</p>`}

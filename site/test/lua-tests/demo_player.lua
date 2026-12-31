@@ -5,6 +5,7 @@ local DemoPlayer = {}
 
 local pressed
 local held = {}
+local tilt = { x = 0, y = 0 }
 
 -- Presses each action in turn, for one frame.
 function DemoPlayer.press(...)
@@ -19,7 +20,17 @@ end
 -- Holds these actions down until the next call. Without any, it lets go.
 function DemoPlayer.hold(...)
   held = {}
+  tilt = { x = 0, y = 0 }
   for _, action in ipairs({ ... }) do held[action] = true end
+end
+
+-- Tilts the left stick until the next call, or the next `hold`. As in the engine,
+-- it holds the directions too.
+function DemoPlayer.tilt(x, y)
+  DemoPlayer.hold()
+  tilt = { x = x, y = y }
+  held[input.LEFT], held[input.RIGHT] = x < 0, x > 0
+  held[input.UP], held[input.DOWN] = y < 0, y > 0
 end
 
 function DemoPlayer.wait_until(what, done)
@@ -38,6 +49,11 @@ function DemoPlayer.start(script)
     input.pressed = function(action) return action == pressed end
     ---@diagnostic disable-next-line: duplicate-set-field
     input.held = function(action) return action == pressed or held[action] or false end
+    ---@diagnostic disable-next-line: duplicate-set-field
+    input.stick = function(n)
+      if n == 1 then return tilt.x, tilt.y end
+      return 0, 0
+    end
     script()
     print("played to the end")
     while true do coroutine.yield() end

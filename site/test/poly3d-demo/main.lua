@@ -5,7 +5,7 @@
 require("demo")
 
 local DemoPlayer = require("demo_player")
-local hold, press, wait_until = DemoPlayer.hold, DemoPlayer.press, DemoPlayer.wait_until
+local hold, tilt, press, wait_until = DemoPlayer.hold, DemoPlayer.tilt, DemoPlayer.press, DemoPlayer.wait_until
 
 -- As exported for a phone: the longest hints, and buttons over the picture.
 local demo_config = _config
@@ -66,6 +66,11 @@ local function meet(kind)
   end
 end
 
+-- Fails unless a stick tilted halfway did about half of what a button does.
+local function expect_half(what, value, whole)
+  assert(math.abs(value - whole / 2) < 0.05, what .. " is " .. value .. " of " .. whole)
+end
+
 local function fly()
   local ship = State.ship
   local x, y = ship.x, ship.y
@@ -75,6 +80,12 @@ local function fly()
   wait_until("the ship at the bottom left", function() return ship.x < x and ship.y < y - 3 end)
   hold()
   wait_until("the ship level again", function() return math.abs(ship.yaw) + math.abs(ship.pitch) < 0.01 end)
+
+  tilt(0.5, 0)
+  for _ = 1, 60 do coroutine.yield() end
+  expect_half("the ship's lean", ship.yaw, 0.45)
+  hold()
+  wait_until("the ship level once more", function() return ship.yaw < 0.01 end)
 
   meet("dart")
   local score = State.score
@@ -124,6 +135,9 @@ local function race()
   wait_until("the turn to the right", function() return kart.yaw > 1 end)
   hold(input.LEFT)
   wait_until("the turn to the left", function() return kart.yaw < 0 end)
+  tilt(-0.5, 0)
+  for _ = 1, 60 do coroutine.yield() end
+  expect_half("the kart's turn", kart.turn, -1)
   hold()
   wait_until("the kart on the grass", function() return kart.is_off_road end)
 
@@ -160,6 +174,9 @@ local function explore()
   local yaw = eye.yaw
   hold(input.LEFT)
   wait_until("the turn to the left", function() return eye.yaw < yaw - 1 end)
+  tilt(0.5, 0)
+  for _ = 1, 60 do coroutine.yield() end
+  expect_half("the viewer's turn", State.turn, 1)
   stand_at(6, 6)
   hold(input.BTN1, input.LEFT)
   for _ = 1, 90 do coroutine.yield() end

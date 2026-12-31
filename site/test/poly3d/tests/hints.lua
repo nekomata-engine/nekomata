@@ -9,7 +9,9 @@ local function with_input(options, check)
   local platform, config, source, touch_pressed, mapping_for =
     neko.PLATFORM, _config, input.last_source, input.touch_pressed, input.mapping_for
   neko.PLATFORM = options.platform or "web"
-  _config = function() return { touch_buttons = options.has_overlay and { input.BTN1 } or nil } end
+  _config = function()
+    return { touch_buttons = options.has_overlay and { input.BTN1 } or nil, touch_stick = options.touch_stick }
+  end
   local now = { source = input.SOURCE_KEYBOARD, is_touching = false }
   ---@diagnostic disable: duplicate-set-field
   input.last_source = function() return now.source end
@@ -45,6 +47,10 @@ tests["elsewhere the hints name keys until the first touch, and touch buttons fr
     now.is_touching = false
     expect_hints(hud, "D-pad", "Button 1")
   end)
+end
+
+tests["with the touch stick for moving, the hints name it"] = function()
+  with_input({ platform = "android", touch_stick = "left" }, function(hud) expect_hints(hud, "Stick", "Button 1") end)
 end
 
 tests["without a touch overlay the hints name keys, as the website's own buttons do"] = function()

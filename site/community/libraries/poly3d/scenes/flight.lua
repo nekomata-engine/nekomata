@@ -6,6 +6,7 @@
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
 local Sound = require("scenes.sound")
+local Steering = require("scenes.steering")
 
 local Flight = {}
 
@@ -146,14 +147,9 @@ local function hit_ship()
   end
 end
 
--- 1, 0 or -1 for two opposite buttons.
-local function axis(minus, plus)
-  return (input.held(plus) and 1 or 0) - (input.held(minus) and 1 or 0)
-end
-
 local function update_ship(dt)
   local ship, eye = State.ship, State.eye
-  local right, up = axis(input.LEFT, input.RIGHT), axis(input.DOWN, input.UP)
+  local right, up = Steering.read()
   -- The ship leans into a turn, and flies where its nose points.
   local ease = math.min(dt * 7, 1)
   ship.yaw = util.lerp(ship.yaw, right * 0.45, ease)

@@ -6,6 +6,7 @@
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
 local Sound = require("scenes.sound")
+local Steering = require("scenes.steering")
 local TRACK = require("scenes.track")
 
 local Race = {}
@@ -150,12 +151,13 @@ local function steer_along(kart, side)
 end
 
 local function drive_player(kart, dt)
-  local steer = (input.held(input.RIGHT) and 1 or 0) - (input.held(input.LEFT) and 1 or 0)
+  local steer, up = Steering.read()
   local was_boosting = kart.is_boosting
   kart.is_boosting = input.held(input.BTN1) and kart.boost > 0
   if kart.is_boosting and not was_boosting and kart.boost > 0.05 then Sound.play("fx_boost") end
   kart.boost = util.clamp(kart.boost + (kart.is_boosting and -0.6 or 0.12) * dt, 0, 1)
-  drive(kart, steer, input.held(input.DOWN) and 0.3 or kart.is_boosting and 1.4 or 1, dt)
+  local brake = math.max(-up, 0)
+  drive(kart, steer, util.lerp(kart.is_boosting and 1.4 or 1, 0.3, brake), dt)
 end
 
 -- Rivals keep to their own side of the road, and wait a little for a player who

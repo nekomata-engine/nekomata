@@ -7,6 +7,7 @@
 local Hud = require("scenes.hud")
 local Poly3D = require("poly3d")
 local Sound = require("scenes.sound")
+local Steering = require("scenes.steering")
 local STATUE = require("models.cat") -- a mesh in a file of its own
 
 local Room = {}
@@ -179,14 +180,10 @@ local function is_blocked(x, z)
   return false
 end
 
--- 1, 0 or -1 for two opposite buttons.
-local function axis(minus, plus)
-  return (input.held(plus) and 1 or 0) - (input.held(minus) and 1 or 0)
-end
-
 local function update_viewer(dt)
   local eye = State.eye
-  local ahead, across, ease = axis(input.DOWN, input.UP), axis(input.LEFT, input.RIGHT), math.min(dt * 10, 1)
+  local across, ahead = Steering.read()
+  local ease = math.min(dt * 10, 1)
   local is_sidestep = input.held(input.BTN1)
   State.ahead = util.lerp(State.ahead, ahead, ease)
   State.sideways = util.lerp(State.sideways, is_sidestep and across or 0, ease)

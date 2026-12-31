@@ -1,297 +1,408 @@
 # Models
 
-A **model** is the sound source every part plays: a synthesis method ported
-from Mutable Instruments Plaits, shaped by three controls that each mean
-something different per model. A part without `model` plays `synth.VA`.
+A **model** is what makes a part's sound: one of 23 ways to generate it, from
+plain oscillators to drums. Pick one with `model`. Without it a part plays
+`synth.VA`.
+
+This game plays the models one after another. Press right for the next one and
+`BTN1` to hear it again:
 
 ```lua
-synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
-            morph = 0.6, shape = synth.AHD, decay = 300 })
-```
-
-- `synth.VA`, virtual analog: two classic oscillators mixed. `timbre` brings in
-  a square, from a thin pulse to an even square and then hard-synced for a
-  tearing, vocal edge. `morph` shapes the other oscillator from a triangle
-  (`0`) through notched saws, then fades it out toward `1`, leaving the square.
-  `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
-  down) through a fifth, an octave and an octave and a fifth to two octaves.
-  In tune everywhere. Keep `timbre` below `0.5` for clean pulses (around
-  `0.3` is hollow and reedy) and push it past `0.6` for sync leads; a slow
-  LFO on `timbre` is pulse-width modulation. One of the loudest models.
-- `synth.WAVESHAPING`: a triangle wave bent through a waveshaper and then
-  folded back on itself, for hollow to metallic tones. `harmonics` picks the
-  waveshaper's curve (a straight line at `0.5`, rounder or bumpier either
-  side), `timbre` folds harder for more overtones, `morph` skews the triangle
-  toward a ramp. Gentle below `timbre = 0.3`, growling between
-  `0.4` and `0.6`, glassy and metallic above; an envelope on `timbre` makes a
-  fold that opens on the attack and settles. In tune, about as loud as
-  `synth.VA`.
-- `synth.FM2`, two-operator FM: one sine bends the phase of another, for
-  bells, electric pianos and basses. `harmonics` sets the frequency ratio
-  between them, lingering on musical ratios; `timbre` how deep the bending
-  goes; `morph` adds feedback, grittier below `0.5` and noisier above.
-  The ratio sits still on whole ratios only: `harmonics` around `0.23`
-  plays 1:1 (saw-like), around `0.47` plays 2:1 (hollow, clarinet-like), and
-  just above each (`0.25`, `0.5`) a slightly detuned ratio beats against the
-  note and reads a few cents sharp. `timbre` between `0.2` and `0.5` suits
-  keys and basses, above `0.6` bells and clangs; an envelope on `timbre`
-  falling from the attack is the classic FM pluck. One of the loudest models.
-- `synth.FORMANT`: short bursts of a sine restarted on every cycle of the
-  note, which sound like a vowel or a resonant filter. `timbre` sets the
-  burst's frequency (the formant), `harmonics` the ratio of a second formant
-  (below `0.5` the plain note bleeds in), `morph` the shape of each burst.
-  A slow LFO on `timbre` makes it talk. Low notes play slightly sharp (about
-  ten cents at C2), so tune bass parts by ear. A little quieter than
-  `synth.VA`.
-- `synth.ADDITIVE`: 24 sine harmonics whose levels form a peak. `timbre`
-  moves the peak up the harmonic series, `morph` narrows it from a broad
-  spread to a single harmonic, `harmonics` ripples it. Keep `timbre`
-  low (below `0.4`) for a sound whose pitch is the note: a narrow peak high
-  up is heard as that harmonic, an octave or more above. Its aux output is
-  an organ, eight drawbar-like harmonics. Some 4 dB quieter than `synth.VA`.
-- `synth.WAVETABLE`: a grid of single-cycle waves, read smoothly between
-  neighbours. `timbre` and `morph` pick a column and a row of an 8 by 8
-  bank, `harmonics` the bank; past the middle it goes back down the banks
-  and steps between waves instead of blending them. The first bank
-  (`harmonics` below `0.25`) is soft and quiet, 6 dB or more under
-  `synth.VA`; the banks from `0.3` up are brighter and louder. A slow LFO on
-  `morph` sweeps through the waves. The aux output is the same sound at 5-bit
-  resolution, a lo-fi edge.
-- `synth.CHORDS`: a four-note chord on one note. `harmonics` picks the chord
-  (octaves, fifth, sus4, minor, minor 7th, 9th and 11th, 6/9, major 9th,
-  major 7th, major), `timbre` its inversion, `morph` its sound, from organ
-  through string machine to wavetables. A chord has no single pitch:
-  use it for pads and stabs over a bass, and play the root as `freq`. A
-  slower attack (tens of ms) makes it a pad. About as loud as `synth.VA`.
-- `synth.SPEECH`: sung vowels. `morph` picks the vowel, `timbre` shifts the
-  formants (a smaller or larger throat), `harmonics` moves from a filtered
-  pulse (`0`) through 8-bit SAM-style sines (`0.5`) to LPC (`1`), the
-  speaking-toy technique, which starts each note on a short consonant. Given
-  `words`, it speaks them instead (see below). A slow LFO or an
-  envelope on `morph` moves through the vowels over a note, which is what
-  makes it sound like singing. The SAM range is the quietest (about 9 dB
-  under `synth.VA` at full level, and `timbre` and `morph` don't change that);
-  LPC, from `harmonics = 0.7` up, is some 12 dB louder. Raise a SAM part with
-  `amp` rather than the controls.
-- `synth.VA_VCF`, virtual analog with a filter: one oscillator, plus a
-  sub-oscillator an octave down, through a resonant low-pass filter that
-  saturates when pushed. `timbre` opens the filter. `harmonics` sets the
-  resonance, none at `0.5` and rising toward either end; below `0.5` the
-  filter is steeper (four poles), above it gentler but peakier. `morph` goes
-  from a saw (`0`) to a square (`0.5`), narrows it to a thin pulse (`0.75`)
-  and widens it back, bringing in the sub-oscillator near either end. The aux
-  output is the filter's high-pass instead. The cutoff tracks the
-  note: `timbre = 0.2` sits on the fundamental and each `0.1` above opens it
-  an octave, so `0.3` to `0.5` is a usual bass or lead range. An AHD
-  envelope on `timbre` is the classic filter sweep. In tune, about as loud as
-  `synth.VA`.
-- `synth.PHASE_DISTORTION`, phase distortion in the style of Casio's CZ
-  synths: a sine read with a bent phase. A second oscillator does the
-  bending; `harmonics` sets its pitch against the note (snapping to musical
-  ratios), `timbre` how hard it bends, from a pure sine at `0` to a bright,
-  resonant buzz, and `morph` skews its shape. On the main output the bending
-  oscillator restarts with every cycle of the note, which sounds like a
-  resonant filter sweeping; on the aux output it runs free, which gives
-  clangorous, bell-like tones. The loudest model at its defaults, a
-  couple of dB over `synth.VA`; an envelope on `timbre` is the CZ's filter
-  sweep. In tune.
-- `synth.WAVE_TERRAIN`, wave terrain synthesis: a point travels in a circle
-  over a landscape of hills and valleys, and the height under it is the
-  sound. `harmonics` picks the landscape, five smooth ones made of sines and
-  then three built from stacks of wavetables, blending between neighbours.
-  `timbre` sets the circle's size, from a small one (a soft, near-sine tone)
-  to one that crosses the whole landscape (rich and bright), and `morph`
-  slides it across the landscape, centred near `0.5`. The aux output reads the
-  heights through a sine, a brighter, folded tone. The sine landscapes
-  (`harmonics` below about `0.6`) are smooth and vocal; a slow LFO on `morph`
-  makes them shimmer. In tune, about as loud as `synth.VA`.
-- `synth.STRING_MACHINE`, a 1970s string ensemble: a four-note chord of
-  organ-style voices, each a mix of saws and squares an octave apart, through
-  a low-pass filter and a lush three-voice chorus. `harmonics` picks the
-  chord (octaves, fifths, sus4, minor and major chords up to elevenths),
-  `morph` the mix of stops, from bright saws (string-like) to squares
-  (organ-like), and `timbre` the filter's brightness; the chorus is strongest
-  at either end of `timbre` and off at `0.5`. The chord's notes alternate
-  between the main and aux outputs, so the two are different blends of the
-  same ensemble, like a stereo pair. Its lowest chord note sits an
-  octave over `freq`, so play it an octave down (`transpose = -12`) to land
-  on the note. Quiet: about 9 dB under `synth.VA` at full level. A slow attack
-  (100 ms and more) and long release make the classic string pad.
-- `synth.CHIPTUNE`, a game console's sound chip: a chord of square waves,
-  each hard-synced to its note, over a 32-step triangle bass. `harmonics`
-  picks the chord as for `synth.STRING_MACHINE`, `timbre` its voicing (each
-  step lifts the lowest note an octave), and `morph` the squares' sync, from
-  thin pulses (`0`) through plain squares (`0.5`) to buzzing, vocal ones
-  (`1`). The aux output is the bass alone, an octave below the note.
-  Like the string machine its chord sits an octave over `freq`. Some 4 dB
-  quieter than `synth.VA`.
-- `synth.SIX_OP`, 6-op FM: plays a DX7 voice, six sine waves bending each
-  other's phase in one of the DX7's 32 arrangements, each with its own
-  envelope. The voice is the `dx7` option. `harmonics` is how hard the note is
-  struck: a voice designed to respond to velocity gets louder and brighter
-  toward `1`, one that isn't sounds the same at any setting. `timbre` brightens
-  the voice above `0.5` and darkens it below; `morph` lengthens its envelopes
-  below `0.5` and shortens them above. The voice shapes its own decay, so
-  left without an envelope it plays as designed (see the struck models below).
-  Loudness follows `harmonics` for a voice that responds to velocity: the
-  shipped `"e_piano"` plays about 9 dB louder at `0.9` than at `0.1`. In
-  tune, since every shipped voice uses whole ratios for its carriers; see
-  [Writing a DX7 voice](speech-and-dx7.md#writing-a-dx7-voice) to make your own.
-
-`dx7` (string) picks the voice `synth.SIX_OP` plays. nekomata ships four of its
-own: `"e_piano"` (the default), `"bell"`, `"bass"` and `"brass"`. To play a
-voice of yours, convert it from a DX7 `.syx` file, either a single-voice dump or
-a 32-voice bank:
-
-```sh
-nekomata dx7 bank.syx            # lists the bank's 32 voices
-nekomata dx7 bank.syx --voice 5  # prints voice 5 as a dx7 field
-```
-
-The printed line, `dx7 = "…", -- NAME`, goes straight into the options table,
-or into one of its `parts`: each part plays its own voice. Its 310 hex digits
-are the voice. A file that isn't a DX7 voice dump, or whose
-checksum doesn't match, is refused with the reason.
-
-```lua
-synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8 })
-```
-
-`words` (list of strings) gives `synth.SPEECH` words to speak, recorded by you
-and encoded the way 1980s speaking toys stored theirs (LPC-10: 25 ms frames of
-loudness, pitch and ten filter coefficients, about 200 bytes a second). Record
-each word as a WAV file (mono is best; any common sample rate, 8-, 16-, 24- or
-32-bit), then turn it into a **word file**:
-
-```sh
-nekomata word hello.wav -o words/hello.lua
-```
-
-A word file is a Lua module returning the word as hex digits. List up to 32
-of them in a speech part with `require`:
-
-```lua
-local greet = {
-  model = synth.SPEECH, freq = 100,
-  words = { require("words.hello"), require("words.goodbye") },
+Models = {
+  "VA", "WAVESHAPING", "FM2", "FORMANT", "ADDITIVE", "WAVETABLE", "CHORDS",
+  "SPEECH", "VA_VCF", "PHASE_DISTORTION", "WAVE_TERRAIN", "STRING_MACHINE",
+  "CHIPTUNE", "SWARM", "FILTERED_NOISE", "PARTICLE", "STRING", "MODAL",
+  "BASS_DRUM", "SNARE", "HI_HAT", "RIDE", "SIX_OP",
 }
-synth.sfx(greet)                                       -- "hello"
-synth.sfx({ model = synth.SPEECH, freq = 100, harmonics = 1,
-            words = greet.words })                     -- "goodbye"
+
+function _init()
+  State = { index = 1 }
+end
+
+function _update()
+  local next_one = input.pressed(input.RIGHT)
+  if next_one then
+    State.index = State.index % #Models + 1
+  end
+  if next_one or input.pressed(input.BTN1) then
+    synth.sfx({ model = synth[Models[State.index]], freq = 220,
+                harmonics = 0.5, timbre = 0.3, morph = 0.6, decay = 600 })
+  end
+end
+
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  gfx.text("synth." .. Models[State.index], 10, 10, gfx.COLOR_WHITE)
+end
 ```
 
-With `words`, `harmonics` picks the word: the words share its range equally,
-so with two words `0..0.5` is the first and `0.5..1` the second. Each note
-speaks the word once from its start. `morph` is how much of your recording's
-own intonation plays: at `0` the word is spoken on the note's pitch alone, at
-`1` it rises and falls as you said it, `freq = 100` playing it at the pitch you
-recorded. `timbre` shifts the formants as for the vowels, and speeds the word
-up or slows it down toward either end. A word shapes its own loudness, so left
-without an envelope it plays out in full and the voice ends after it (see the
-struck models below). A string that isn't an encoded word is an error.
+Every model has the same three controls, `harmonics`, `timbre` and `morph`,
+`0..1` each (default `0.5`). They mean something different on each model. Every
+model also has a second output, which `aux` blends in (see
+[Tone](synth.md#tone)). An LFO or an envelope on a control brings most models to
+life: see [Modulators](synth.md#modulators).
 
-No recording at hand? Nekomata ships [factory words](speech-and-dx7.md#factory-words).
+The models come from Mutable Instruments Plaits, except `synth.RIDE`, which is
+nekomata's own. How loud each one plays is [at the
+end](#how-loud-each-model-is).
 
-Noise models: textures and effects, pitched loosely by `freq`.
+## Held models
 
-- `synth.SWARM`, eight sawtooth voices scattered around the note in short
-  grains. `harmonics` spreads their pitches apart, from a unison chorus at `0`
-  to a wide cluster. `timbre` sets how often new grains start, from a lazy
-  drift to a busy flutter. `morph` shapes the grains, from short separate blips
-  at `0` to long glides that overlap into one moving tone at `1`. Each note-on
-  starts the grains together, in a burst that slows down. The aux output plays
-  the same grains as sines. Its pitch is a cloud around the note,
-  never a clear one. A slow attack lets the burst bloom into a pad. A little
-  quieter than `synth.VA`.
-- `synth.FILTERED_NOISE`, noise through a resonant filter whose cutoff is the
-  note. `timbre` is the noise itself: slow random steps at `0`, a gritty
-  sample-and-hold buzz in between, smooth hiss toward `1`. `harmonics` turns
-  the filter from low-pass (`0`) through band-pass (`0.5`) to high-pass (`1`).
-  `morph` adds resonance until the filter whistles at the note: wind, surf,
-  engines, steam. The aux output runs the noise through two band-passes
-  instead, the second up to two octaves from the note as `harmonics` sets.
-  From `morph = 0.6` up the whistle has a pitch you can play; a slow LFO on
-  `harmonics` makes it gust. About as loud as `synth.VA`.
-- `synth.PARTICLE`, random clicks, each ringing a filter tuned near the note.
-  `timbre` sets how many: a sparse crackle at `0`, rain toward `1`. `harmonics`
-  scatters each click's pitch around the note, up to four octaves. `morph` is
-  two controls in one: below `0.5` it smears the clicks into a reverb-like wash
-  (most at `0`); above `0.5` it makes the filters ring longer, until each click
-  is a tiny bell. The aux output is the bare clicks. Very quiet when
-  sparse: about 20 dB under `synth.VA` at its defaults. Turn `timbre` up
-  (`0.8` and over) for a level that sits with the other models.
+These sound for as long as their envelope lets them.
 
-Struck models: each note-on strikes them and they fade out by themselves, like
-the instruments they imitate. Give one no envelope (no `shape`, envelope times
-or `mods`) and it plays at full level, so what you hear is its own decay: a
-`synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
-away, and `synth.stop` fades it out over a second. The model holds its note
-for a second, then releases it as a note-off would (or sooner, on
-`synth.stop`): a struck model doesn't notice, but a sustaining `synth.SIX_OP`
-voice goes into its release, so `synth.sfx({ model = synth.SIX_OP, dx7 =
-"brass" })` ends by itself. To hold such a part longer, give it an `ADSR`. A
-part that never gets loud enough to hear (at `amp = 0`, say) ends after that
-second too. `synth.SIX_OP` works the same way, and the [low-pass gate](synth.md#tone)
-leaves all of them alone. An envelope you do give still applies, so a short
-`decay` cuts the tail off on purpose.
+### `synth.VA`: virtual analog
 
-- `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
-  buzzing, sitar-like bridge below `0.25`, a plain string around it, then
-  stiffer and more bell-like toward `1`, with a little roughness at the top.
-  `timbre` brightens the pluck and the string's tone. `morph` sets how long it
-  rings; near `1` it rings on. Three strings take turns, so a new note lets the
-  last one keep ringing. The aux output is the burst of noise that plucks it.
-  It plays in tune with `harmonics` below about `0.3`; from `0.35` the
-  stiffer string goes flat (about 70 cents at `0.4`, more above) and from
-  `0.7` the pitch is lost. Quiet at its defaults (some 18 dB under
-  `synth.VA`): a bright, long pluck (`timbre` and `morph` around `0.8`) is
-  where it is loud and in tune.
-- `synth.MODAL`, a struck object, its partials tuned like a bar, a plate or a
-  bell. `harmonics` stretches the partials, from squeezed and wooden at `0`
-  through harmonic (around `0.3`) to wide and bell-like toward `1`. `timbre`
-  brightens the strike. `morph` sets how long it rings, from a dull knock to a
-  long chime. The aux output is the strike alone. Its strike peaks hard:
-  from `timbre` of about `0.2` up a single note goes past full scale (its
-  defaults peak 5 dB over it, softened by the mix's soft clip), so keep
-  `timbre` low or turn `amp` down. Around `harmonics = 0.3` it is in tune;
-  from about `0.6` the partials are too stretched to hear a pitch.
-- `synth.BASS_DRUM`, a kick in the style of the 808. `harmonics` adds a pitch
-  punch to the attack, then past `0.5` drives it into distortion. `timbre`
-  brightens it, from a soft thump to a clicky kick. `morph` sets its decay,
-  from a tight knock to a long boom. Its pitch (`freq`) sits low: try 40 to
-  80 Hz. The aux output is a 909-style kick: a swept sine with a click.
-  `harmonics` also bends the pitch: above `0.3` the punch lifts the note by
-  20 to 100 cents. Loudness grows with `harmonics` too, from about 9 dB under
-  `synth.VA` at `0.2` to its level at `0.9`, where the drive takes over.
-- `synth.SNARE`, a snare in the style of the 808: a drum body under a burst of
-  noise. `harmonics` mixes from all body at `0` to all noise at `1`. `timbre`
-  tunes the body, from one deep mode to a brighter, ringing set of them.
-  `morph` sets its decay. The aux output is a 909-style snare. More
-  noise is louder: `harmonics` from `0.5` to `0.7` sits with the other models,
-  and above `0.7` with a long `morph` it peaks past full scale. No clear
-  pitch; tune the body by `freq` and `timbre` together.
-- `synth.HI_HAT`, a hi-hat in the style of the 808: a metallic cluster of
-  square waves. `harmonics` blends in plain noise for a softer hat. `timbre`
-  brightens it. `morph` opens it, from a closed tick at `0` to a long open
-  hat. The aux output is a harsher hat of ring-modulated oscillators, cut
-  short once it falls to half level. The quietest drum: `harmonics`
-  near `1` with `timbre` low is its loudest, still a dB or two under the
-  other drums, and `morph` changes its length far more than its level.
-- `synth.RIDE`, a ride cymbal, and nekomata's own model rather than one of
-  Plaits': a stick's clear ping over a wash in three bands that fade apart,
-  the high ones first, so it darkens as it rings. `harmonics` takes the wash
-  from pure metal at `0` to noise at `1`. `timbre` goes from dark to bright.
-  `morph` sets its decay, from a short choke at `0` to a ring of about four
-  seconds at `1`. The aux output is the wash alone, so a little `aux` makes a
-  washier ride. `freq` tunes the ping and the metal: middle C is a ride's tip,
-  a few notes lower its bell. For a crash, play a recording with a
-  [sample part](samples.md).
+Two classic oscillators mixed. In tune everywhere.
 
-How loud each model plays, measured headless at middle C with `amp = 1`: a held model at its
-defaults with an `ADSR` envelope at full sustain, a struck model at its
-defaults over its own decay. RMS is in dB below full scale; the last column is
-what picking the model in the [instrument editor](instrument-editor.md) sets
-(its **model init**, below).
+- `timbre` brings in a square: a thin pulse, then an even square, then a square
+  hard-synced for a tearing, vocal edge.
+- `morph` shapes the other oscillator, from a triangle at `0` through notched
+  saws. Toward `1` it fades out and leaves the square.
+- `harmonics` detunes the other oscillator: in unison at `0.5`, then up or down
+  through a fifth, an octave, and an octave and a fifth, to two octaves.
+- `aux` is two hard-synced oscillators.
+
+Keep `timbre` below `0.5` for clean pulses (around `0.3` is hollow and reedy),
+and above `0.6` for sync leads. A slow LFO on `timbre` is pulse-width
+modulation.
+
+### `synth.WAVESHAPING`: folded triangle
+
+A triangle bent by a waveshaper, then folded back on itself, for hollow to
+metallic tones. In tune.
+
+- `harmonics` picks the waveshaper's curve: a straight line at `0.5`, rounder or
+  bumpier on either side.
+- `timbre` folds harder, for more overtones: gentle below `0.3`, growling from
+  `0.4` to `0.6`, glassy and metallic above.
+- `morph` skews the triangle toward a ramp.
+- `aux` folds a sine, in another way.
+
+An envelope on `timbre` makes a fold that opens on the attack and settles.
+
+### `synth.FM2`: two-operator FM
+
+One sine bends the phase of another, for bells, electric pianos and basses.
+
+- `harmonics` sets the frequency ratio between them, and stays longer on musical
+  ratios. Only whole ratios sit still: around `0.23` it is 1:1 (like a saw),
+  around `0.47` it is 2:1 (hollow, like a clarinet). Just above each (`0.25`,
+  `0.5`) a slightly detuned ratio beats against the note and sounds a few cents
+  sharp.
+- `timbre` sets how far the phase bends: `0.2` to `0.5` for keys and basses,
+  above `0.6` for bells and clangs.
+- `morph` adds feedback, grittier below `0.5` and noisier above.
+- `aux` is a sine an octave down, bent by the main sound.
+
+An envelope on `timbre` that falls from the attack is the classic FM pluck.
+
+### `synth.FORMANT`: vowel-like bursts
+
+Short bursts of a sine, restarted on every cycle of the note. It sounds like a
+vowel or a resonant filter.
+
+- `timbre` sets the burst's frequency (the formant).
+- `harmonics` sets the ratio of a second formant. Below `0.5` the plain note
+  bleeds in.
+- `morph` sets the shape of each burst.
+- `aux` makes the formant in another way, with a synced sine.
+
+A slow LFO on `timbre` makes it talk. Low notes play slightly sharp, about ten
+cents at C2, so tune bass parts by ear.
+
+### `synth.ADDITIVE`: sine harmonics
+
+24 sine harmonics whose levels form a peak.
+
+- `timbre` moves the peak up the harmonics.
+- `morph` narrows the peak, from a broad spread to a single harmonic.
+- `harmonics` adds ripples to it.
+- `aux` is an organ, with eight harmonics like drawbars.
+
+Keep `timbre` below `0.4` for a sound whose pitch is the note. A narrow peak
+high up is heard as that harmonic, an octave or more above.
+
+### `synth.WAVETABLE`: a grid of waves
+
+Single-cycle waves in banks of 8 by 8, blended with their neighbours.
+
+- `timbre` and `morph` pick a column and a row of the bank.
+- `harmonics` picks the bank. Past the middle it goes back down the banks, and
+  steps between waves instead of blending them.
+- `aux` is the same sound at 5-bit resolution, for a lo-fi edge.
+
+The first bank (`harmonics` below `0.25`) is soft, 6 dB or more quieter than
+`synth.VA`. The banks from `0.3` up are brighter and louder. A slow LFO on
+`morph` sweeps through the waves.
+
+### `synth.CHORDS`: four-note chords
+
+A chord on one note.
+
+- `harmonics` picks the chord: octaves, fifth, sus4, minor, minor 7th, minor
+  9th, minor 11th, 6/9, major 9th, major 7th, major.
+- `timbre` picks its inversion.
+- `morph` goes from organ through string machine to wavetables.
+- `aux` is the root of the chord alone.
+
+A chord has no single pitch. Use it for pads and stabs over a bass, with the
+root as `freq`. An attack of tens of ms makes it a pad.
+
+### `synth.SPEECH`: sung vowels
+
+- `morph` picks the vowel.
+- `timbre` shifts the formants, for a smaller or larger throat.
+- `harmonics` picks how the voice is made: a filtered pulse at `0`, 8-bit sines
+  in the style of SAM at `0.5`, and LPC at `1`, the technique of speaking toys,
+  which starts each note on a short consonant.
+- `aux` is the raw sound, before it is shaped into a vowel.
+
+A slow LFO or an envelope on `morph` moves through the vowels over a note, which
+makes it sound like singing. The SAM range is the quietest, whatever `timbre`
+and `morph` are; LPC, from `harmonics = 0.7` up, is some 12 dB louder. To make a
+SAM part louder, use `amp` and not the controls.
+
+With `words` it speaks words instead: see [Speech and DX7
+voices](speech-and-dx7.md#speaking-your-own-words).
+
+### `synth.VA_VCF`: virtual analog with a filter
+
+One oscillator, with a second one an octave down, through a resonant low-pass
+filter that saturates when pushed. In tune.
+
+- `timbre` opens the filter, which follows the note: at `0.2` it sits on the
+  note, and each `0.1` more opens it an octave. `0.3` to `0.5` is usual for a
+  bass or a lead.
+- `harmonics` sets the resonance: none at `0.5`, more toward either end. Below
+  `0.5` the filter is steeper (four poles), above it gentler but with a higher
+  peak.
+- `morph` goes from a saw at `0` to a square at `0.5` and a thin pulse at
+  `0.75`, then widens it again. The lower oscillator comes in near either end.
+- `aux` is the filter's high-pass.
+
+An AHD envelope on `timbre` is the classic filter sweep.
+
+### `synth.PHASE_DISTORTION`: like Casio's CZ synths
+
+A sine read with a bent phase; a second oscillator does the bending. In tune.
+
+- `harmonics` sets the second oscillator's pitch against the note, snapping to
+  musical ratios.
+- `timbre` sets how hard it bends, from a pure sine at `0` to a bright, resonant
+  buzz.
+- `morph` skews the bend's shape.
+- `aux` lets the second oscillator run free, for clangorous, bell-like tones. On
+  the main output it restarts on every cycle of the note, which sounds like a
+  resonant filter sweeping.
+
+An envelope on `timbre` is the CZ's filter sweep.
+
+### `synth.WAVE_TERRAIN`: a circle over a landscape
+
+A point travels in a circle over hills and valleys, and the height under it is
+the sound. In tune.
+
+- `harmonics` picks the landscape, and blends between neighbours: five smooth
+  ones made of sines, then three made of wavetables. Those below about `0.6` are
+  smooth and vocal.
+- `timbre` sets the circle's size, from a small one (soft, almost a sine) to one
+  across the whole landscape (rich and bright).
+- `morph` slides the circle across the landscape, centred near `0.5`. A slow LFO
+  on it makes the smooth landscapes shimmer.
+- `aux` reads the heights through a sine, for a brighter, folded tone.
+
+### `synth.STRING_MACHINE`: a 1970s string ensemble
+
+A four-note chord of organ-like voices, each a mix of saws and squares an octave
+apart, through a low-pass filter and a three-voice chorus.
+
+- `harmonics` picks the chord: octaves, fifths, sus4, then minor and major
+  chords up to elevenths.
+- `morph` sets the mix, from bright saws (like strings) to squares (like an
+  organ).
+- `timbre` sets the filter's brightness. The chorus is strongest at either end
+  of it, and off at `0.5`.
+- `aux` is a different blend of the ensemble: the chord's notes alternate
+  between the two outputs, like a stereo pair.
+
+The lowest note of the chord is an octave above `freq`, so play it with
+`transpose = -12` to land on the note. An attack of 100 ms or more and a long
+release make the classic string pad.
+
+### `synth.CHIPTUNE`: a game console's sound chip
+
+A chord of square waves, each hard-synced to its note, over a 32-step triangle
+bass.
+
+- `harmonics` picks the chord, as for `synth.STRING_MACHINE`.
+- `timbre` picks the voicing: each step raises the lowest note an octave.
+- `morph` goes from thin pulses at `0` through plain squares at `0.5` to
+  buzzing, vocal ones at `1`.
+- `aux` is the bass alone, an octave below the note.
+
+The chord is an octave above `freq`, as in `synth.STRING_MACHINE`.
+
+## Noise models
+
+Textures and effects, which follow `freq` only loosely.
+
+### `synth.SWARM`: a cloud of saws
+
+Eight saw voices scattered around the note, in short grains. Its pitch is a
+cloud, never a clear note.
+
+- `harmonics` spreads their pitches, from a unison chorus at `0` to a wide
+  cluster.
+- `timbre` sets how often new grains start, from a slow drift to a busy flutter.
+- `morph` goes from short separate blips at `0` to long glides that overlap into
+  one moving tone at `1`.
+- `aux` plays the same grains as sines.
+
+Each note starts all its grains together, in a burst that slows down. A slow
+attack turns that into a pad.
+
+### `synth.FILTERED_NOISE`: wind, surf, engines, steam
+
+Noise through a resonant filter whose cutoff is the note.
+
+- `timbre` sets the noise: slow random steps at `0`, then a gritty
+  sample-and-hold buzz, then a smooth hiss toward `1`.
+- `harmonics` turns the filter from low-pass at `0` through band-pass at `0.5`
+  to high-pass at `1`. A slow LFO on it makes the wind gust.
+- `morph` adds resonance, until the filter whistles at the note. From `0.6` up
+  the whistle has a pitch you can play.
+- `aux` runs the noise through two band-passes instead, the second up to two
+  octaves from the note, as `harmonics` sets.
+
+### `synth.PARTICLE`: crackle and rain
+
+Random clicks, each ringing a filter tuned near the note.
+
+- `timbre` sets how many: a sparse crackle at `0`, rain toward `1`.
+- `harmonics` scatters each click's pitch around the note, up to four octaves.
+- `morph` below `0.5` smears the clicks into a wash like a reverb, most at `0`.
+  Above `0.5` it makes the filters ring longer, until each click is a tiny bell.
+- `aux` is the bare clicks.
+
+It is very quiet when sparse. With `timbre` at `0.8` and over, its level sits
+with the other models.
+
+## Struck models
+
+Each note strikes these, and they fade out by themselves, like the instruments
+they imitate. Give one no envelope (no `shape`, envelope times or `mods`), and
+you hear its own decay:
+
+- With `synth.sfx` it plays and ends by itself, once the sound has died away.
+- `synth.stop` fades it out over a second.
+- The model holds its note for a second at most, then releases it. Only
+  `synth.SIX_OP` notices, with a voice that sustains: it goes into its release,
+  so `synth.sfx({ model = synth.SIX_OP, dx7 = "brass" })` ends by itself. To
+  hold it longer, give it an `ADSR`.
+- A part that is never loud enough to hear (with `amp = 0`, for example) ends
+  after that second too.
+
+An envelope you do give still applies, so a short `decay` cuts the tail off. The
+[low-pass gate](synth.md#tone) does nothing on these models.
+
+### `synth.STRING`: a plucked string
+
+- `harmonics` changes what the string is made of: a buzzing, sitar-like bridge
+  below `0.25`, a plain string around it, then stiffer and more bell-like toward
+  `1`, with a little roughness at the top.
+- `timbre` brightens the pluck and the string.
+- `morph` sets how long it rings. Near `1` it rings on.
+- `aux` is the burst of noise that plucks it.
+
+Three strings take turns, so a new note lets the last one keep ringing. It is in
+tune with `harmonics` below about `0.3`. From `0.35` it goes flat (about 70
+cents at `0.4`, more above), and from `0.7` the pitch is lost. It is quiet at
+its defaults; with `timbre` and `morph` around `0.8` it is loud and in tune.
+
+### `synth.MODAL`: a struck bar, plate or bell
+
+- `harmonics` stretches the partials, from squeezed and wooden at `0` to wide
+  and bell-like toward `1`. Around `0.3` it is in tune. From about `0.6` you
+  can't hear a pitch.
+- `timbre` brightens the strike.
+- `morph` sets how long it rings, from a dull knock to a long chime.
+- `aux` is the strike alone.
+
+The strike peaks hard. From `timbre` of about `0.2` up, one note goes past full
+scale (by 5 dB at the defaults), and the mix softly clips it. Keep `timbre` low,
+or turn `amp` down.
+
+### `synth.BASS_DRUM`: an 808 kick
+
+- `harmonics` adds a punch to the attack, then past `0.5` drives it into
+  distortion. Above `0.3` the punch raises the note by 20 to 100 cents. It also
+  makes the kick louder: about 9 dB quieter than `synth.VA` at `0.2`, and as
+  loud at `0.9`.
+- `timbre` goes from a soft thump to a clicky kick.
+- `morph` sets its decay, from a tight knock to a long boom.
+- `aux` is a kick in the style of the 909: a swept sine with a click.
+
+Its pitch is low: try a `freq` of 40 to 80 Hz.
+
+### `synth.SNARE`: an 808 snare
+
+- `harmonics` goes from all drum body at `0` to all noise at `1`. More noise is
+  louder: `0.5` to `0.7` sits with the other models. Above `0.7` with a long
+  `morph` it peaks past full scale.
+- `timbre` tunes the body, from one deep mode to a brighter, ringing set of
+  them.
+- `morph` sets its decay.
+- `aux` is a snare in the style of the 909.
+
+It has no clear pitch. Tune the body with `freq` and `timbre` together.
+
+### `synth.HI_HAT`: an 808 hi-hat
+
+A metallic cluster of square waves.
+
+- `harmonics` blends in plain noise, for a softer hat.
+- `timbre` brightens it.
+- `morph` opens it, from a closed tick at `0` to a long open hat. It changes the
+  length far more than the level.
+- `aux` is a harsher hat of ring-modulated oscillators, cut short once it falls
+  to half its level.
+
+It is the quietest drum. It is loudest with `harmonics` near `1` and a low
+`timbre`, still a dB or two under the other drums.
+
+### `synth.RIDE`: a ride cymbal
+
+A stick's clear ping over a wash in three bands. The high bands fade first, so
+it darkens as it rings.
+
+- `harmonics` takes the wash from pure metal at `0` to noise at `1`.
+- `timbre` goes from dark to bright.
+- `morph` sets its decay, from a short choke at `0` to about four seconds at
+  `1`.
+- `aux` is the wash alone, so a little `aux` makes a washier ride.
+
+`freq` tunes the ping and the metal: middle C is the ride's tip, a few notes
+lower its bell. For a crash, play a recording with a [sample part](samples.md).
+
+### `synth.SIX_OP`: a DX7 voice
+
+6-op FM: six sine waves that bend each other's phase, arranged and shaped by a
+DX7 voice. The `dx7` option picks it, see [Playing a DX7
+voice](speech-and-dx7.md#playing-a-dx7-voice). In tune with every voice that
+ships with nekomata.
+
+- `harmonics` is how hard the note is struck. A voice made to respond to it gets
+  louder and brighter toward `1`: `"e_piano"` plays about 9 dB louder at `0.9`
+  than at `0.1`. Another voice sounds the same at any setting.
+- `timbre` brightens the voice above `0.5` and darkens it below.
+- `morph` makes its envelopes longer below `0.5` and shorter above.
+
+## How loud each model is
+
+Measured at middle C with `amp = 1`. A held model plays at its defaults with an
+`ADSR` envelope at full sustain. A struck model plays at its defaults over its
+own decay. RMS is in dB below full scale. The last column is the **model init**:
+what picking the model in the [instrument editor](instrument-editor.md) sets.
 
 | Model                    | Own decay | RMS at defaults | Model init: harmonics, timbre, morph; level; modulators |
 | ------------------------ | --------- | --------------- | ------------------------------------------------------- |
@@ -319,14 +430,15 @@ what picking the model in the [instrument editor](instrument-editor.md) sets
 | `synth.CHIPTUNE`         | no        | -15.5           | 0.0, 0.5, 0.3; ADSR 2/200/0.8/150                        |
 | `synth.RIDE`             | yes       | -22.1           | 0.4, 0.5, 0.7; its own decay                             |
 
-A struck model's number is over a short, loud decay and a held one's over a
-second that includes the release, so compare within each group. The
-spread is wide: a sustained `synth.PHASE_DISTORTION` at full level is some 20
-dB louder than a sparse `synth.PARTICLE`. `amp` (up to `8`) and `volume`
-balance them in a mix.
+A struck model's number is over a short, loud decay, and a held model's over a
+second that includes the release. So compare numbers within each group only.
 
-Each **model init** sits within 3 dB of the `synth.VA` init's loudness, about
--21 dB RMS by the measure above, so switching models in the editor compares
-sounds rather than levels. Held models reach that with a low sustain, which
-makes most of them start as plucks that still hold while the key is down:
-raise the sustain (and lower `amp` or `volume`) for a pad or an organ.
+The differences are large: at full level `synth.PHASE_DISTORTION` is some 20 dB
+louder than a sparse `synth.PARTICLE`. Balance them in a mix with `amp` (up to
+`8`) and `volume`.
+
+Every model init is within 3 dB of the loudness of the one for `synth.VA`, about
+-21 dB RMS measured as above. So switching models in the editor compares sounds
+and not levels. Held models get there with a low sustain, so most of them start
+like plucks that still hold while the key is down. For a pad or an organ, raise
+the sustain, and lower `amp` or `volume`.

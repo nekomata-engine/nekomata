@@ -33,7 +33,7 @@ remapping built in.
 
 - [Synth](manual/synth.md): Playing sounds with `synth`: instruments, modulators and tone.
 - [Models](manual/models.md): The sound sources of the synth, one by one.
-- [Speech and DX7 voices](manual/speech-and-dx7.md): The words that ship with Nekomata, and how to write a DX7 voice.
+- [Speech and DX7 voices](manual/speech-and-dx7.md): Speaking words, and playing and writing DX7 voices.
 - [Samples](manual/samples.md): Playing `.wav` files from `sfx/`.
 - [Reverb, delay and pan](manual/reverb-delay-pan.md): Placing sounds in a room, and the settings of the reverb and the delay.
 - [Songs](manual/songs.md): Writing and playing music with `song`: rows, chains and phrases.

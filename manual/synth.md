@@ -1,99 +1,177 @@
 # Synth
 
-Sound generated and mixed on the audio thread: tones from the models, and
-`.wav` files under `sfx/` played as [samples](samples.md). A voice can sustain
-like music as readily as it fires a one-shot effect; `examples/jumper.lua` uses
-it for both a bass riff and a sustained pad chord progression, and
-`examples/sound` plays `.wav` sound effects. See also `examples/presets`, which plays every
-factory preset, every [factory word](speech-and-dx7.md#factory-words) and a short demo song per genre. The tools window's [instrument editor](instrument-editor.md) shapes
-a voice's opts by ear and saves them as an instrument file you `require`.
+`synth` makes sounds: tones from the synth's [models](models.md), and `.wav`
+files played as [samples](samples.md). A sound can be a short effect or a held
+note of music.
 
-A voice is started on one of two volume buses, matching the two pause-menu
-sliders, so the player's sliders attenuate the sounds they expect:
+This game plays a jump sound each time you press `BTN1`, and a low note for as
+long as you hold `BTN2`:
 
-- `synth.sfx(opts)` starts a voice on the **SFX** bus (the pause-menu SFX
-  slider). Use it for sound effects (jumps, coins, lasers).
-- `synth.music(opts)` starts a voice on the **Music** bus (the pause-menu Music
-  slider). Use it for synthesized music (bass lines, pads, arps).
+```lua
+function _init()
+  State = { note = nil }
+end
 
-Both take the same `opts` and return a voice `id`. The choice of bus is the only
-difference; pick the one that matches how a player thinks of the sound, so the
-right slider controls it. All `opts` fields are optional:
+function _update()
+  if input.pressed(input.BTN1) then
+    -- A square wave that slides up an octave.
+    synth.sfx({ freq = 220, morph = 1, slide = 12, decay = 150 })
+  end
+  if input.pressed(input.BTN2) then
+    State.note = synth.music({ freq = 110, shape = synth.ADSR, release = 200 })
+  end
+  if input.released(input.BTN2) and State.note then
+    synth.stop(State.note)
+    State.note = nil
+  end
+end
 
-- `model` (integer): the model constant the voice plays (default `synth.VA`;
-  see [Models](models.md)). Any other number is an error.
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  gfx.text("BTN1: jump   BTN2: hold a note", 10, 10, gfx.COLOR_WHITE)
+end
+```
+
+The table given to `synth.sfx` describes the sound. Every field is optional, so
+`synth.sfx({})` plays a sound too. The [instrument editor](instrument-editor.md)
+shapes a sound by ear and saves it as a file you `require`.
+
+More to listen to: `examples/jumper.lua` plays a bass riff and held chords,
+`examples/sound` plays `.wav` sound effects, and `examples/presets` plays every
+factory preset, every [factory word](speech-and-dx7.md#factory-words) and a
+short demo song per genre.
+
+## Playing and stopping sounds
+
+Each sound that plays is a **voice**, with an `id`.
+
+- `synth.sfx(opts)` starts a voice and returns its `id`. Use it for sound
+  effects: the SFX slider of the pause menu sets its loudness.
+- `synth.music(opts)` does the same, with the pause menu's Music slider. Use it
+  for music you play note by note: bass lines, pads, arpeggios. This slider is
+  the only difference from `synth.sfx`.
+- `synth.stop(id)` releases the voice: it fades out over its `release` time. It
+  does nothing if the voice has ended. A sound that ends by itself doesn't need
+  it.
+- `synth.stop_all()` releases every voice, on both sliders.
+- `synth.is_playing(id)` is `true` from the call that started the voice until it
+  ends. A voice ends when it runs out, when its fade after `synth.stop` is over,
+  or when a newer note takes its place (see [How many voices play at
+  once](#how-many-voices-play-at-once)). It is `false` for an unknown id. There
+  is no check by instrument: keep the ids you need.
+
+The pause menu pauses the synth and resumes it, together with the music files. A
+[reset](live-reload.md#reset) releases every voice.
+
+## Changing a playing voice
+
+These work on any voice, whichever function started it. Each does nothing if the
+voice has ended.
+
+- `synth.set_freq(id, hz)` changes its pitch at once, without a click. Call it
+  every frame for a glide between notes, a vibrato or a siren.
+- `synth.set_volume(id, volume)` changes its volume, `0..1`. The pause menu's
+  slider still applies on top. The change takes about 5 ms, so it doesn't click.
+- `synth.set_pan(id, pan)` moves it left (`-1`) or right (`1`) of its
+  instrument's [pan](reverb-delay-pan.md#pan); `0` is the instrument's own
+  place. Every part moves together: the value is added to each part's own `pan`,
+  and the sum is kept within `-1..1`. The change takes about 5 ms, or none on a
+  voice that hasn't sounded yet (right after `synth.sfx`). Call it every frame
+  to make a sound follow something across the screen.
+
+`synth.space(name)` switches the reverb and the delay to another
+[space](reverb-delay-pan.md#spaces), and `synth.space()` goes back to the
+default one.
+
+## Notes to frequencies
+
+`freq` is in Hz. Two functions turn a note into its frequency:
+
+- `util.note(name)` takes a note name: a letter `A` to `G` (upper or lower
+  case), an optional `#` or `b`, and an octave, such as `"A3"`, `"C#4"` or
+  `"Db4"`. `"A4"` is 440 Hz and `"C4"` is middle C. A rest, `"-"`, or `nil`
+  gives `0`. Any other text is an error.
+- `util.midi_to_freq(midi)` takes a MIDI note number, where `69` (the default)
+  is A4.
+
+```lua
+synth.sfx({ freq = util.note("C4") })
+synth.sfx({ freq = util.midi_to_freq(60) }) -- the same note
+```
+
+To play whole melodies, write a [song](songs.md).
+
+## Sound options
+
+These are the fields of the table given to `synth.sfx` and `synth.music`. A
+song's instruments take the same ones.
+
+The note:
+
+- `freq` (number): its frequency in Hz (default `440`).
+- `volume` (number): `0..1` (default `1`).
+- `reverb`, `delay_send` (number): how much of the sound goes to the
+  [reverb](reverb-delay-pan.md#reverb) and to the
+  [delay](reverb-delay-pan.md#delay), `0..1` each (default `0`).
+- `pan` (number): where it sits, from `-1` (left) to `1` (right) (default `0`).
+  See [Pan](reverb-delay-pan.md#pan).
+- `parts` (list): up to two sounds in one, see [Instruments](#instruments).
+
+What makes the sound:
+
+- `model` (integer): the [model](models.md) to play (default `synth.VA`).
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
-  each (default `0.5`).
-- `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](models.md)).
-- `words` (list of strings): words `synth.SPEECH` speaks, from
-  `nekomata word` (see [Models](models.md)).
-- `filter`, `cutoff`, `resonance`, `amp`, `aux`, `low_pass_gate`,
-  `gate_decay`, `gate_color`: the model's tone (see [Tone](#tone) below).
-- `freq` (number): frequency in Hz (default `440`).
-- `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
+  each (default `0.5`). What they do depends on the model.
+- `dx7` (string): the [DX7 voice](speech-and-dx7.md#playing-a-dx7-voice) that
+  `synth.SIX_OP` plays.
+- `words` (list of strings): the
+  [words](speech-and-dx7.md#speaking-your-own-words) that `synth.SPEECH` speaks.
+- `sample` (string): a `.wav` file to play in place of a model, with its own
+  fields. See [Samples](samples.md).
+- `filter`, `cutoff`, `resonance`, `amp`, `aux`, `degrade`, `low_pass_gate`,
+  `gate_decay`, `gate_color`: see [Tone](#tone).
 
-- `shape` (integer): envelope constant, one of `synth.AHD` (default),
-  `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
-  one-shots); `ADSR` sustains until `synth.stop(id)`. A struck model, or a
-  part behind the low-pass gate, can go without an envelope and shape its own
-  decay (see the struck models in [Models](models.md), and `low_pass_gate` in
-  [Tone](#tone)).
-- `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
-- `sustain` (number): `0..1` ADSR sustain level (default `1`).
-- `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
-  `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
-  song's glide between notes is a different thing: the `PSL` step command
-  (see [Step commands](step-commands.md)).
-- `slide_ms` (number): slide window in ms (defaults to `decay`).
-- `mods` (list): up to four modulators, in place of the envelope and slide
-  above (see [Modulators](#modulators) below).
+How its level changes over time, its **envelope**:
 
-The id-based controls are bus-agnostic (they act on a voice by `id` regardless
-of which bus it plays on):
+- `shape` (integer), one of:
+  - `synth.AHD` (the default): rises over `attack`, stays for `hold`, falls to
+    silence over `decay`, and ends by itself.
+  - `synth.DRUM`: the same, but the fall is fast at first and then slower.
+  - `synth.ADSR`: rises over `attack`, falls to `sustain` over `decay`, and
+    stays there until `synth.stop`. Then it fades over `release`.
+- `attack`, `hold`, `decay`, `release` (number): times in ms (defaults `4`, `0`,
+  `120` and `30`). `hold` is for all three shapes. `release` is the fade after
+  `synth.stop`, for all three too.
+- `sustain` (number): the level `synth.ADSR` stays at, `0..1` (default `1`).
 
-- `synth.stop(id)` releases the voice with this `id` into its envelope release.
-  A no-op if no live voice matches; self-terminating one-shots do not need it.
-- `synth.stop_all()` releases every active synth voice (both buses).
-- `synth.is_playing(id)` is `true` while the voice with this `id` still
-  sounds: from the `synth.sfx` or `synth.music` call that started it until it
-  runs out, is stolen by a newer note, or a `synth.stop` has released it to
-  silence (its release tail still counts). `false` for an unknown id. There is
-  no check by instrument: keep the ids you need.
-- `synth.set_freq(id, hz)` moves a sounding voice to a new pitch at once,
-  click-free (continuous oscillator phase). Call it every frame for portamento,
-  vibrato, or sirens.
-- `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
-  (`0..1`), on top of its bus volume. The change ramps in over about 5 ms, so
-  it doesn't click.
-- `synth.set_pan(id, pan)` moves a voice left or right of its instrument's
-  [pan](reverb-delay-pan.md#pan) (`-1` hard left, `1` hard right, `0` the instrument's own place).
-  It moves every part together: they add up with each part's own `pan`,
-  clamped to `-1..1`. The change glides over about 5 ms, and
-  lands at once on a voice that hasn't sounded yet (right after `synth.sfx`).
-  Call it every frame to make a sound follow something across the screen.
-- `synth.space(name)` switches the reverb and the delay to another
-  [space](reverb-delay-pan.md#spaces); `synth.space()` goes back to the default.
+Some sounds shape their own level, so they play in full without these fields: a
+[struck model](models.md#struck-models), spoken words, a sample, and a part with
+the [low-pass gate](#tone).
 
-Up to 128 voices play at once across both buses; one more note-on steals the
-quietest, always a whole instrument. A device that can't mix them all in time
-plays fewer: when the mixer is about to fall behind, the quietest voices fade
-out, and new notes take the place of the quietest until it has time to spare
-again. It never goes under 16 voices, which every target plays whatever their
-instruments. So count on 16, and keep the voices past them for sounds that a
-slow phone can do without. Light voices, of one part without reverb or delay,
-cost a fraction of heavy ones. `synth.is_playing(id)` tells whether a voice is
-still there. The synth is paused and resumed alongside music by the pause menu, and
-`synth.stop_all` runs on game reset so a held tone never survives the wipe.
+A pitch slide, or your own modulation:
+
+- `slide` (number): semitones the pitch moves by, up (`+`) or down (`-`), and
+  then stays at (default `0`). It is the quick way to a jump, a coin or a laser.
+  A song's glide between notes is a different thing: the `PSL` [step
+  command](step-commands.md).
+- `slide_ms` (number): how long the slide takes, in ms (default: the `decay`
+  time).
+- `mods` (list): up to four [modulators](#modulators), in place of the envelope
+  and the slide.
+
+A number that isn't one of the constants, for `model`, `filter`, `shape` or a
+modulator's fields, is an error.
 
 ## Instruments
 
-The `opts` above describe one sound, a **part**. An **instrument** layers up to
-two parts that sound together from one note-on, as one voice with one id: list
-them under `parts`, and keep `freq` and `volume` at the top, where they belong
-to the whole instrument. A table without `parts` is an instrument of one part.
+The options above describe one sound, a **part**. An **instrument** can have two
+parts that sound together as one voice, with one id. List them under `parts`.
+The fields of the note (`freq`, `volume`, `reverb`, `delay_send`, `pan`) stay at
+the top and belong to the whole instrument. A table without `parts` is an
+instrument of one part.
 
 ```lua
--- A land thud: a falling square and a short noise burst, one id.
+-- A land thud: a falling square and a short noise burst.
 synth.sfx({ freq = 110, parts = {
   { model = synth.VA, morph = 1, decay = 120, slide = -12 },
   { model = synth.PARTICLE, harmonics = 0, timbre = 1, decay = 60, pin = 3000 },
@@ -105,45 +183,49 @@ synth.sfx({ freq = 988, parts = {
 } })
 ```
 
-`synth.VA` at `morph = 1`, with `harmonics` and `timbre` at their default
-`0.5`, is a plain square; `synth.PARTICLE` at `harmonics = 0`, `timbre = 1`,
-pinned high, is a hiss.
+In these, `synth.VA` with `morph = 1` and the other controls at `0.5` is a plain
+square wave. `synth.PARTICLE` with `harmonics = 0`, `timbre = 1` and a high
+`pin` is a hiss.
 
-Each part takes every field above but `freq` and `volume`, plus where it sits
-against the note:
+A part takes every other field above, and these, which place it against the
+note:
 
 - `transpose` (number): semitones from the note (default `0`).
 - `detune` (number): cents from the note, on top of `transpose` (default `0`).
-  Two parts detuned a few cents apart beat against each other.
-- `pin` (number): a fixed pitch in Hz the part plays on every note, ignoring
-  the note, `synth.set_freq` and a song's glide (its own `slide` still
-  bends it). For a noise or click layer that shouldn't follow the melody.
-- `delay` (number): ms after the note-on before the part starts (default `0`).
-- `pan` (number): how far left or right of the instrument's [pan](reverb-delay-pan.md#pan) the
-  part sits (default `0`).
+  Two parts a few cents apart beat against each other.
+- `pin` (number): a fixed pitch in Hz that the part plays on every note. It
+  ignores the note, the part's `transpose` and `detune`, `synth.set_freq` and a
+  song's glide. The part's own `slide` still bends it. Use it for a noise or a
+  click that shouldn't follow the melody.
+- `delay` (number): ms after the start of the note before the part starts
+  (default `0`).
+- `pan` (number): how far left or right of the instrument's
+  [pan](reverb-delay-pan.md#pan) the part sits (default `0`).
 
-`synth.stop` releases every part, and cancels a part still waiting out its
-delay: it never starts. A song step's note ending (the next note, a rest)
-doesn't cancel it: the late part starts on time and plays the note for as
-long as it was held, then releases. `synth.set_freq` moves every unpinned part and keeps
-each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
-than two parts is an error.
+`synth.stop` releases every part. A part that is still waiting for its `delay`
+never starts. `synth.set_freq` moves every part without a `pin`, and keeps their
+`transpose` and `detune`. `synth.set_volume` changes both parts. An empty
+`parts`, or more than two, is an error.
 
-A song plays instruments too (`instruments` in `song.compile`).
-Its step volume scales both parts, a rest releases both, and a `PSL` glide
-moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
-beside `parts` timed the retired step slide, and is an error now (see
-[Migrating from the step slide](migrating.md#migrating-from-the-step-slide)); a part's own
-`slide_ms` is its slide's window.
+A [song](songs.md) plays instruments too, listed in `instruments` of
+`song.compile`:
+
+- A step's volume changes both parts, and a rest releases both.
+- A `PSL` glide moves every part without a `pin`, and keeps their `transpose`
+  and `detune`.
+- When a step's note ends (at the next note or a rest), a part still waiting for
+  its `delay` isn't cancelled. It starts on time, plays for as long as the note
+  was held, then releases.
+
+A `slide_ms` beside `parts` is an error, see [Migrating from the step
+slide](migrating.md#migrating-from-the-step-slide). Put it in a part, where it
+times that part's `slide`.
 
 ## Modulators
 
-Each part has four **modulator** slots. Each aims an envelope at one parameter
-and moves it by up to an `amount` as the envelope rises and falls. The flat
-`shape`/`attack`/.../`slide` fields above are shorthand for two of them: the
-envelope aimed at the level, and the slide aimed at the pitch. To use the slots
-yourself, give `mods`, a list of up to four tables (mixing it with the flat
-envelope or slide fields is an error):
+A **modulator** moves one thing about a part while it plays: its level, its
+pitch, or one of its controls. It is an envelope, which runs once per note, or
+an **LFO**, which repeats. A part has up to four, listed in `mods`:
 
 ```lua
 synth.sfx({
@@ -157,108 +239,120 @@ synth.sfx({
 })
 ```
 
-Each entry's fields are optional:
+The `shape`, `attack` to `release`, and `slide` fields of a part are short for
+two modulators, an envelope on the level and one on the pitch. A part that has
+`mods` as well as any of those fields is an error.
 
-- `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
-- `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
-  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
-  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
-  [sample](samples.md) part's `synth.DEGRADE`, `synth.START`,
-  `synth.LOOP_START` or `synth.LENGTH` (which move nothing on a model
-  part), or `synth.PAN`, the part's [pan](reverb-delay-pan.md#pan).
-- `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
-  `1 - amount + amount * envelope`, so `1` follows the envelope all the way
-  and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
-  semitones (`+` up, `-` down). For the model, tone and sample controls,
-  `-1..1`, added to the control and kept within `0..1`. For `PAN`, `-1..1`,
-  added to where the instrument, the part and `synth.set_pan` place it and
-  kept within `-1..1`; pan modulators on one part add up and move only that
-  part. The filter follows its
-  modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
-  every sample.
-- `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
-  the same defaults as the flat fields. A `hold` of `synth.FOREVER` (the same
-  as `math.huge`) holds forever, and an instrument file keeps it: the editor
-  writes a slide turned into a modulator that way, so it never snaps back.
+Every modulator takes these, both optional:
 
-An `ADSR` modulator holds its sustain while the note is held and releases on
-`synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
-modulator aimed elsewhere runs its course whatever the note does: a pitch drop
-finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
-runs out. A part whose level never runs out is a held note, like an `ADSR`
-one: a `LEVEL` envelope at an amount below `1` (its level settles at `1 -
-amount`), a level LFO, or no level modulator at all. It plays until
-`synth.stop` (or its song's note-off), then fades out over 5 ms.
-An attack of a few ms starts a sound without a click.
+- `dest`: what it moves, one of:
+  - `synth.LEVEL` (the default) and `synth.PITCH`;
+  - the model's controls `synth.HARMONICS`, `synth.TIMBRE` and `synth.MORPH`;
+  - the [tone](#tone) controls `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`
+    and `synth.DEGRADE`;
+  - `synth.PAN`, the part's [pan](reverb-delay-pan.md#pan);
+  - a [sample](samples.md)'s `synth.START`, `synth.LOOP_START` and
+    `synth.LENGTH`, which do nothing on a model.
+- `amount` (number, default `1`): how far it moves it.
+  - For `LEVEL`, `0..1`. The level is multiplied by
+    `1 - amount + amount * envelope`: at `1` it follows the envelope all the
+    way, at `0.5` it dips to half. Several level modulators multiply.
+  - For `PITCH`, semitones, up (`+`) or down (`-`).
+  - For `PAN`, `-1..1`, added to the place the instrument, the part and
+    `synth.set_pan` give it. The sum is kept within `-1..1`. Several pan
+    modulators add up, and they move only their part.
+  - For the other controls, `-1..1`, added to the control. The sum is kept
+    within `0..1`.
 
-An entry with an `lfo` field is an **LFO** instead of an envelope: it repeats
-a contour for as long as the part sounds, starting its cycle at the note-on.
-It takes `dest` and `amount` as above, and swings the destination by up to
-`amount` either way (`PITCH` with `amount = 0.3` is a gentle vibrato). Aimed
-at `LEVEL`, it dips the level from full by up to `amount` (a tremolo). An LFO
-never ends a part.
+An envelope also takes `shape`, `attack`, `hold`, `decay`, `sustain` and
+`release`, with the meaning and defaults they have in [Sound
+options](#sound-options). A `hold` of `synth.FOREVER` (the same as `math.huge`)
+never ends. An instrument file can hold it: the instrument editor writes it when
+it turns a slide into a modulator, so that the pitch stays where the slide took
+it.
 
-- `lfo`: the shape, one of `synth.LFO_TRIANGLE`, `synth.LFO_SINE`,
-  `synth.LFO_RAMP_UP`, `synth.LFO_RAMP_DOWN`, `synth.LFO_SQUARE` (up for half
+An **LFO** is a modulator with an `lfo` field. It repeats for as long as the
+part sounds, and starts its cycle with the note. It moves its `dest` by up to
+`amount` either way: `PITCH` with `amount = 0.3` is a gentle vibrato. On `LEVEL`
+it only dips, from full level by up to `amount`, which is a tremolo. It takes:
+
+- `lfo`: its shape, one of `synth.LFO_TRIANGLE`, `synth.LFO_SINE`,
+  `synth.LFO_RAMP_UP`, `synth.LFO_RAMP_DOWN` or `synth.LFO_SQUARE` (up for half
   the cycle, down for the other half).
 - `rate` (number, default `1`): cycles a second.
-- `sync`: instead of `rate`, a beat division the cycle lasts, locked to the
-  tempo: `synth.SYNC_4_1`, `SYNC_2_1`, `SYNC_1_1` (four bars, two, one),
-  `SYNC_1_2`, `SYNC_1_4` (one beat), `SYNC_1_8`, `SYNC_1_16`, `SYNC_1_32`, and
-  the triplets `SYNC_1_4T`, `SYNC_1_8T`, `SYNC_1_16T`. In a song the tempo
-  is the song's (its `bpm`, or the last `TPO`); played with `synth.sfx` or
-  `synth.music`, which have no song clock, it is 120 bpm.
+- `sync`: how many beats a cycle lasts, in place of `rate`. One of
+  `synth.SYNC_4_1` (four bars), `SYNC_2_1`, `SYNC_1_1` (one bar), `SYNC_1_2`,
+  `SYNC_1_4` (one beat), `SYNC_1_8`, `SYNC_1_16`, `SYNC_1_32`, or the triplets
+  `SYNC_1_4T`, `SYNC_1_8T` and `SYNC_1_16T`. In a song it follows the song's
+  tempo (its `bpm`, or the last `TPO` command). With `synth.sfx` and
+  `synth.music` the tempo is 120 bpm.
+
+An LFO with both `rate` and `sync`, or with an envelope's fields, is an error.
+So is an envelope with `rate` or `sync`.
 
 ```lua
 -- A bass whose filter opens and closes once a beat.
-{ dest = synth.CUTOFF, amount = 0.4, lfo = synth.LFO_TRIANGLE, sync = synth.SYNC_1_4 }
+synth.music({ freq = 55, filter = synth.LOWPASS, cutoff = 0.5, mods = {
+  { shape = synth.ADSR, dest = synth.LEVEL, release = 200 },
+  { lfo = synth.LFO_TRIANGLE, dest = synth.CUTOFF, amount = 0.4, sync = synth.SYNC_1_4 },
+} })
 ```
+
+**When a note is released.** An `ADSR` envelope holds its `sustain` until
+`synth.stop`, then fades. Any envelope on the level fades at `synth.stop` too.
+An `AHD` or `DRUM` envelope on something else runs to its end: a pitch drop
+finishes after the stop.
+
+**When a part ends.** A part ends once a `LEVEL` envelope with `amount` `1` runs
+out. An LFO never ends a part. With `mods` but no such envelope, the part is a
+held note: it plays until `synth.stop`, or the end of its note in a song, then
+fades out over 5 ms. That is the case with no level modulator, with only a level
+LFO, or with a `LEVEL` envelope below `1`, whose level settles at `1 - amount`.
+
+An `attack` of a few ms starts a sound without a click. The filter follows its
+modulators every 12 samples (a quarter of a millisecond), and `AUX` follows them
+on every sample.
 
 ## Tone
 
-A model's sound then passes through its tone controls, in this order: the
-degrade, the aux crossfade, the low-pass gate, the filter, the amp. Every
-control is `0..1`. Each part of an instrument has its own tone, set among its
-part fields, and runs it on its own sound before the parts are summed: two
-parts can carry two different filters.
+The tone fields change a part's sound after its model or sample made it. They
+apply in this order: `degrade`, `aux`, the low-pass gate, the filter, `amp`.
+Each part of an instrument has its own, so two parts can have two different
+filters. Every one is `0..1`, except where it says otherwise.
 
-- `aux`: every model has a second, **aux output** with a variant of its sound.
-  `aux` crossfades from the main output (`0`, the default) to the aux one
-  (`1`).
-- `degrade`: lowers the part's sample rate for a lo-fi crunch, as the M8's
-  DEGRADE does, whether the part plays a model or a [sample](samples.md). Above
-  `0` (the default, off) the part holds each frame of its sound for longer.
-  Each step of `1/6` doubles the hold, from one mixer sample at `0` to 64 at
-  `1` (750 Hz), so `1/6` plays at 24 kHz, like an early sampling drum machine,
-  and `0.5` holds each frame for 8. The pitch and the length stay.
-- `low_pass_gate` (boolean): `true` turns on the **low-pass gate**, ported
-  from Plaits: each note-on strikes it, and it closes a low-pass filter and the
-  level together, like a plucked string. `gate_decay` sets how long it takes to
-  close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
-  much of the top it lets through as it closes (dark at `0`, bright at `1`;
-  default `0.5`). Off (the default), the level comes only from the envelope
-  (or the `LEVEL` modulators). On, the gate shapes the level: give the part no
-  envelope (no `shape`, envelope times or `mods`) and its level is full, so
-  the gate alone shapes the pluck and the voice ends once the gate has closed.
-  An envelope you do give shapes the level on top of the gate. The struck
-  models (`synth.STRING` to `synth.HI_HAT`, `synth.SIX_OP` and
-  `synth.RIDE`) shape their own decay, so the gate leaves them alone, as
-  Plaits does.
-- `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
-  cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
-  `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
-  number is an error.
+- `degrade`: a rough, lo-fi sound (default `0`, off). It lowers the part's
+  sample rate, as the DEGRADE of the M8 tracker does, by holding each frame of
+  the sound for longer. Each step of `1/6` doubles how long, from one mixer
+  sample at `0` to 64 at `1` (750 Hz). So `1/6` plays at 24 kHz, like an early
+  sampling drum machine, and `0.5` holds each frame for 8 samples. Pitch and
+  length stay the same.
+- `aux`: every model has a second output, the **aux output**, with a variant of
+  its sound. `aux` blends from the main output at `0` (the default) to the aux
+  output at `1`.
+- `low_pass_gate` (boolean, default `false`): the **low-pass gate** makes a
+  sound like a plucked string. Each note opens it, then it closes a low-pass
+  filter and the level together. It comes from Mutable Instruments Plaits.
+  - `gate_decay`: how long it takes to close, from a few ms at `0` to seconds at
+    `1` (default `0.5`).
+  - `gate_color`: how much treble it lets through as it closes, from dark at `0`
+    to bright at `1` (default `0.5`).
+  - Without an envelope (no `shape`, envelope times or `mods`), the gate alone
+    shapes the level, and the voice ends once the gate has closed. An envelope
+    you give applies on top.
+  - It does nothing on the [struck models](models.md#struck-models), on spoken
+    words and on samples.
+- `filter`: the filter's type (default: no filter).
+  - `synth.LOWPASS` keeps what is below the cutoff.
+  - `synth.HIGHPASS` keeps what is above it.
+  - `synth.BANDPASS` keeps a band around it.
+  - `synth.NOTCH` drops a band around it.
 - `cutoff`: where the filter acts, from 16 Hz at `0` to 16 kHz at `1` (the
-  default), an octave per `0.1`.
-- `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
-  default). It narrows the band of `BANDPASS` and `NOTCH`.
-- `amp`: the part's level (default `1`), to balance two parts, or the part
-  against other sounds. Below `1` it turns the part down; up to `8` it makes
-  up a quiet model's level (the mix soft-clips what goes past full scale).
-
-[Modulators](#modulators) can sweep `cutoff`, `resonance`, `aux` and `degrade`
-(`dest = synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, `synth.DEGRADE`); a
-`LEVEL` modulator moves the level `amp` sets. A part's modulators move only its own tone.
+  default). Each `0.1` is an octave.
+- `resonance`: how much the filter rings at its cutoff (default `0`, none). It
+  makes the band of `BANDPASS` and `NOTCH` narrower.
+- `amp`: the part's level, `0..8` (default `1`). Use it to balance two parts, or
+  to make a quiet model louder. What goes past full scale in the mix is softly
+  clipped.
 
 ```lua
 -- A plucked, darkened bass.
@@ -273,3 +367,20 @@ synth.sfx({ freq = 220, parts = {
     resonance = 0.6, amp = 0.4 },
 } })
 ```
+
+[Modulators](#modulators) can move `cutoff`, `resonance`, `aux`, `degrade`, and
+the level that `amp` sets. They move only the tone of their own part.
+
+## How many voices play at once
+
+Count on 16 voices. Every device plays 16, whatever their instruments.
+
+Up to 128 can play at once, across `synth.sfx`, `synth.music` and songs. One
+more note takes the place of the quietest voice, always a whole instrument. A
+slow device plays fewer: when it is about to fall behind, the quietest voices
+fade out, and new notes take the place of the quietest until it has time to
+spare again. So keep the voices past 16 for sounds that a slow phone can do
+without.
+
+A voice of one part, without reverb or delay, costs a fraction of a heavier one.
+`synth.is_playing(id)` tells whether a voice is still there.

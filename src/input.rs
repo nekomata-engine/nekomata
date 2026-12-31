@@ -668,6 +668,24 @@ unsafe extern "C" {
     fn neko_touch_id(i: i32) -> i32;
     fn neko_touch_x(i: i32) -> f64;
     fn neko_touch_y(i: i32) -> f64;
+    // 1 when the browser's main pointer is a finger, else 0.
+    fn neko_touch_is_main_pointer() -> i32;
+}
+
+/// Whether the player's main pointer is a finger, as on a phone or tablet:
+/// always on Android, what the browser says on the web, never on desktop.
+/// A laptop with a touch screen counts as a mouse.
+pub fn main_pointer_is_finger() -> bool {
+    #[cfg(web)]
+    {
+        // SAFETY: a call into the JS library that takes nothing and
+        // returns a plain value.
+        unsafe { neko_touch_is_main_pointer() != 0 }
+    }
+    #[cfg(not(web))]
+    {
+        cfg!(android)
+    }
 }
 
 impl RawTouches {

@@ -10,10 +10,11 @@ import { paletteColors } from "../lib/cover.mjs";
 import { SITE, moveInto, submodules } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
-import { padFor } from "../lib/pad.mjs";
+import { leftOutWarning, touchButtons } from "../lib/pad.mjs";
 import { wavPeaks } from "../lib/wav.mjs";
 import { readBundle, writeBundle } from "../src/bundle.mjs";
 import { highlight } from "../src/highlight.mjs";
+import { byTabOrder } from "../src/tab-order.mjs";
 
 const GROUPS = [{ title: "Start", chapters: [{ slug: "begin", title: "Begin", blurb: "", take: ["Install"] }] }];
 const manual = (text, groups = GROUPS) => parseManual(text, groups, []);
@@ -182,13 +183,91 @@ test("a cover without its own colors takes them from the palette", () => {
   assert.equal(paletteColors(["#101010", "#202020"]), undefined);
 });
 
-test("a game gets touch buttons for the keys it reads, unless it brings its own", () => {
-  const labels = (lua) => padFor(lua)?.keys.map((k) => k.label).join("");
-  assert.equal(labels("input.held(input.BTN1) input.key_held(input.KEY_4)"), "J4");
-  assert.deepEqual(padFor("input.held(input.LEFT)").arrows.map((k) => k.code), [65]);
-  assert.equal(padFor("gfx.clear(0) -- input.BTN1"), undefined);
-  assert.equal(padFor("function _config() return { touch_buttons = { input.BTN1 } } end input.BTN1"), undefined);
-  assert.equal(labels("if _config().touch_buttons ~= nil or config.touch_buttons == true then input.pressed(input.BTN1) end"), "J");
+// --- A game's touch buttons ---
+
+const NINE_KEYS = [..."QERTYUIOP"].map((k) => `input.key_held(input.KEY_${k})`).join(" ");
+/** The answer for a game that gets no buttons and no warning. */
+const NONE = { pad: undefined, leftOut: [] };
+
+/** What the site decides for a game with these files. */
+const decide = (files, item) =>
+  touchButtons(writeBundle(new Map(Object.entries(files).map(([name, text]) => [name, new TextEncoder().encode(text)]))), item);
+/** The labels and key codes of the buttons a game with this main.lua gets. */
+const buttons = (lua) => {
+  const { pad } = decide({ "main.lua": lua });
+  return pad && [...pad.arrows, ...pad.keys].map(({ label, code }) => [label, code]);
+};
+
+test("a game gets touch buttons for the inputs its code names", () => {
+  assert.deepEqual(buttons("input.held(input.LEFT) input.held(input.BTN1) input.key_held(input.KEY_4)"), [["\u25c0", 65], ["J", 74], ["4", 52]]);
+  assert.deepEqual(decide({ "main.lua": "", "src/ship.lua": "input.held(input.BTN2)" }).pad.keys.map((k) => k.label), ["K"]);
+});
+
+test("a game that reads no input gets no touch buttons", () => {
+  assert.deepEqual(decide({ "main.lua": "gfx.clear(0) -- input.BTN1" }), NONE);
+});
+
+test("a project's tests neither add nor remove a touch button", () => {
+  const main = "input.held(input.BTN1)";
+  for (const file of ["tests.lua", "tests/ship.lua", "tests/more/ship.lua"]) {
+    for (const lua of ["input.held(input.LEFT)", "return { touch_buttons = { input.BTN2 } }"]) {
+      assert.deepEqual(decide({ "main.lua": main, [file]: lua }), decide({ "main.lua": main }), `${file}: ${lua}`);
+    }
+  }
+  assert.deepEqual(decide({ "main.lua": main, "src/tests.lua": "input.held(input.BTN2)" }).pad.keys.map((k) => k.label), ["J", "K"], "only the project's own");
+});
+
+test("guessed buttons come with a pause button, unless the game turned the pause menu off", () => {
+  const read = "input.held(input.BTN1)";
+  assert.equal(decide({ "main.lua": read }).pad.pause.code, 27);
+  assert.equal(decide({ "main.lua": `function _config() return { pause_menu = false } end ${read}` }).pad.pause, undefined);
+  assert.equal(decide({ "main.lua": `-- pause_menu = false\n${read}`, "tests.lua": "pause_menu = false" }).pad.pause.code, 27);
+});
+
+test("a game that has the engine draw its buttons gets none from the site", () => {
+  for (const setting of ["touch_buttons = { input.BTN1 }", "touch_stick = true"]) {
+    assert.deepEqual(decide({ "main.lua": `function _config() return { ${setting} } end ${NINE_KEYS}` }), NONE, setting);
+  }
+  assert.deepEqual(buttons("if _config().touch_buttons ~= nil or config.touch_buttons == true then input.pressed(input.BTN1) end"), [["J", 74]]);
+});
+
+test("a game whose item.json lists touch controls gets no buttons, and no warning", () => {
+  const game = { "main.lua": `input.held(input.BTN1) ${NINE_KEYS}` };
+  const controls = { keyboard: [["J", "Fire"]] };
+  assert.deepEqual(decide(game, { controls: { ...controls, touch: [["Tap", "Fire"]] } }), NONE);
+  for (const item of [{}, { controls }]) assert.deepEqual(decide(game, item), decide(game));
+  assert.equal(decide(game).pad.keys.length, 1);
+});
+
+test("the shoulder buttons and Select get touch buttons that press the engine's default keys", () => {
+  assert.deepEqual(buttons("input.L1 input.R1 input.L2 input.R2 input.SELECT"), [["U", 85], ["O", 79], ["7", 55], ["9", 57], ["Tab", 9]]);
+  assert.deepEqual(buttons("input.L1 input.KEY_U input.LEFT input.KEY_A"), [["\u25c0", 65], ["U", 85]], "one button for each key");
+});
+
+test("a raw key the site has no button for is in the build's warning, unless an action's button presses it", () => {
+  const { pad, leftOut } = decide({ "main.lua": "input.KEY_X input.KEY_LSHIFT input.KEY_F1 input.KEY_TAB input.KEY_SEMICOLON" });
+  assert.deepEqual(pad.keys.map((k) => k.label), ["X"]);
+  assert.deepEqual(leftOut, ["LSHIFT", "F1", "TAB", "SEMICOLON"]);
+  assert.deepEqual(decide({ "main.lua": "input.BTN4 input.SELECT input.KEY_TAB input.KEY_SEMICOLON" }).leftOut, []);
+  assert.deepEqual(decide({ "main.lua": "input.KEY_F1" }), { pad: undefined, leftOut: ["F1"] });
+});
+
+test("a game that names more than 8 raw keys gets none of them, and the build says which", () => {
+  const eight = NINE_KEYS.replace("input.KEY_Q", "0");
+  assert.equal(buttons(eight).length, 8);
+  assert.deepEqual(decide({ "main.lua": eight }).leftOut, []);
+
+  const { pad, leftOut } = decide({ "main.lua": `input.held(input.L1) ${NINE_KEYS} input.key_held(input.KEY_SPACE)` });
+  assert.deepEqual(pad.keys.map((k) => k.label), ["U"]);
+  assert.deepEqual(leftOut, ["Q", "E", "R", "T", "Y", "I", "O", "P", "SPACE"], "U has L1's button");
+  assert.deepEqual(decide({ "main.lua": NINE_KEYS }).pad, undefined);
+  const others = decide({ "main.lua": `input.BTN4 input.SELECT ${NINE_KEYS} input.KEY_SEMICOLON input.KEY_TAB input["KEY_" .. k] "input.KEY_"` });
+  assert.deepEqual(others.leftOut, [..."QERTYUIOP"], "BTN4 and SELECT press ; and Tab");
+
+  const warning = leftOutWarning("Geoarena", ["E", "SPACE"]);
+  assert.match(warning, /Geoarena/);
+  assert.match(warning, /KEY_E, KEY_SPACE/);
+  assert.match(warning, /set touch_buttons/);
 });
 
 const CHANGELOG = `# Changelog
@@ -277,4 +356,18 @@ test("the changelog page shows the published release, with main's wording when m
   assert.deepEqual(shown([main, tag], "1.0.0"), ["1.0.0", "edited"]);
   assert.deepEqual(shown([tag, main], "2.0.0"), ["2.0.0", "next"]);
   assert.deepEqual(shown([main, tag], "3.0.0-dev"), ["2.0.0", "next"]);
+});
+
+test("the editor lists the code before the instruments and songs", () => {
+  const names = ["instruments/kick.lua", "scenes/race.lua", "sends.lua", "songs/race.lua", "poly3d.lua", "sprites/edits.lua", "main.lua", "models/cat.lua"];
+  assert.deepEqual(names.sort(byTabOrder), [
+    "main.lua",
+    "poly3d.lua",
+    "models/cat.lua",
+    "scenes/race.lua",
+    "instruments/kick.lua",
+    "sends.lua",
+    "songs/race.lua",
+    "sprites/edits.lua",
+  ]);
 });

@@ -412,8 +412,9 @@ details, no specs.
 - **Touch overlay** — on-screen buttons, and optionally **touch
   sticks**, drawn over the game that a **touch point** presses like
   gamepad buttons, so a game built on input actions plays on a touch
-  screen unchanged. Hidden until the first **touch point** lands, except
-  on Android, where it shows from the first frame.
+  screen unchanged. Shows from the first frame on Android and in a
+  browser whose main pointer is a finger, and elsewhere once the first
+  **touch point** lands.
   _Avoid_: virtual gamepad, touch controls.
 - **Touch stick** — an analog stick on the **touch overlay**, if the game
   asks for it: the left one is stick 1 and fires the directions, in place
@@ -421,8 +422,13 @@ details, no specs.
   of the window, on no overlay button, becomes its centre, and the drag
   from there is the stick's reading.
   _Avoid_: virtual stick, virtual joystick, thumbstick.
-- **Pause button** — the **touch overlay**'s built-in button that opens
-  the **pause menu**. It belongs to the engine: games can't read it.
+- **Pause button** — the on-screen button that opens the **pause menu**.
+  The **touch overlay** has a built-in one, which games can't read. The
+  one among the **guessed buttons** presses Esc, which a game can read.
+- **Guessed buttons** — the on-screen buttons the website adds for a game
+  that doesn't set up the **touch overlay**, from the inputs its code
+  names. They press keys, and the page draws them, not the engine.
+  _Avoid_: touch buttons (they include the touch overlay's), touch pad.
 
 ## Pause menu
 

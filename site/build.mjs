@@ -10,7 +10,7 @@ import { pngColors, pngSize } from "./lib/png.mjs";
 import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
-import { padFor } from "./lib/pad.mjs";
+import { leftOutWarning, touchButtons } from "./lib/pad.mjs";
 import * as pages from "./lib/pages.mjs";
 import { wavPeaks } from "./lib/wav.mjs";
 import { zip } from "./lib/zip.mjs";
@@ -50,18 +50,14 @@ function shotOf(name) {
   return "images/no-shot.png";
 }
 
-/** All the Lua of a game, a file or a folder. */
-function luaText(path) {
-  const files = extname(path) === ".lua" ? [path] : readdirSync(path, { recursive: true }).filter((f) => f.endsWith(".lua")).map((f) => join(path, f));
-  return files.map((f) => readFileSync(f, "utf8")).join("\n");
-}
-
-/** Bundles a game and describes it for the pages. */
-function makeGame({ id, path, title, blurb = "", page, extra, on = engine, player = "engine/player.html" }) {
+/** Bundles a game and describes it for the pages. `item` is its item.json. */
+function makeGame({ id, path, title, blurb = "", page, extra, item, on = engine, player = "engine/player.html" }) {
   const bundle = `games/${id}.neko`;
   on.bundle(path, join(OUT, bundle), extra);
+  const { pad, leftOut } = touchButtons(readFileSync(join(OUT, bundle)), item);
+  if (leftOut.length) console.warn(leftOutWarning(title, leftOut));
   const file = extname(path) === ".lua" ? path : join(path, "main.lua");
-  return { id, title, blurb, bundle, player, page, shot: shotOf(id), pad: padFor(luaText(path)), source: { name: "main.lua", text: readFileSync(file, "utf8") } };
+  return { id, title, blurb, bundle, player, page, shot: shotOf(id), pad, source: { name: "main.lua", text: readFileSync(file, "utf8") } };
 }
 
 // --- Examples ---
@@ -117,7 +113,7 @@ function pinnedEngine(version) {
 function describe(item) {
   const file = (name) => join(item.dir, name);
   item.page = `community/${item.id}.html`;
-  const shared = { id: `community-${item.kind.id}-${item.slug}`, title: item.title };
+  const shared = { id: `community-${item.kind.id}-${item.slug}`, title: item.title, item };
   if (item.kind.id === "games") {
     item.game = makeGame({ ...shared, path: item.project, on: pinnedEngine(item.engine), player: `engine/${item.engine}/player.html` });
     item.shot = item.game.shot;
@@ -184,7 +180,7 @@ community.forEach(describe);
 const manual = parseManual(readFileSync(join(engine.source, "NEKOMATA_MANUAL.md"), "utf8"), GROUPS, LEFT_OUT);
 for (const c of manual.chapters) c.games = (c.games ?? []).map((id) => examples.get(id)).filter(Boolean);
 
-const hero = makeGame({ id: "rooftops", path: ROOFTOPS, title: "Rooftops" });
+const hero = makeGame({ id: "rooftops", path: ROOFTOPS, title: "Rooftops", item: rooftops });
 const demo = makeGame({ id: "bounce", path: join(SITE, "games/bounce"), title: "Bouncing cats" });
 write("index.html", pages.homePage({
   hero, demo, version, items: community,
@@ -209,7 +205,7 @@ for (const item of community) write(item.page, pages.itemPage({ item, version })
 
 // --- Files served as they are ---
 
-for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs"]) copy(join(SITE, "src", f), f);
+for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs", "tab-order.mjs"]) copy(join(SITE, "src", f), f);
 copyRuntime(engine, "engine");
 copy(join(engine.source, "docs/images"), "images");
 copy(join(SITE, "src/art"), "images");

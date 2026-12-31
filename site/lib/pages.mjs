@@ -80,11 +80,16 @@ const cover = (item, prefix) => (start) => html`<div class="cover" style="${cove
     ${DEVICES.filter((d) => item.cover.controls[d]).map((d) => html`<ul class="controls for-${d}" aria-label="Controls, ${d}">${item.cover.controls[d].map(([input, action]) => html`<li><kbd>${input}</kbd> ${action}</li>`)}</ul>`)}
   </div>`;
 
-/** Buttons under the screen on touch devices, for a game without its own. */
-function touchPad({ arrows, keys }) {
-  const button = ({ name, label, code }) => html`<button type="button" tabindex="-1" class="key-${name}" data-key="${code}">${label}</button>`;
+const pauseIcon = (label) => html`<svg viewBox="0 0 10 10" width="20" height="20" role="img" aria-label="${label}"><path d="M1 0h3v10H1zM6 0h3v10H6z" fill="currentColor"/></svg>`;
+
+/** The guessed buttons, which touch devices show: under the picture, or over
+    it. The pause button is missing in a game without the pause menu. */
+function touchPad({ arrows, keys, pause }) {
+  const press = (kind, code, label) => html`<button type="button" tabindex="-1" class="${kind}" data-key="${code}">${label}</button>`;
+  const button = ({ name, label, code }) => press(`key-${name}`, code, label);
   return html`<div class="pad" role="group" aria-label="Touch buttons">
     <div class="arrows">${arrows.map(button)}</div>
+    ${pause && press("pause", pause.code, pauseIcon(pause.label))}
     <div class="letters">${keys.map(button)}</div>
   </div>`;
 }

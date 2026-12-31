@@ -396,9 +396,10 @@ struct Session {
     finger_tracker: crate::touch::FingerTracker,
     /// The **touch overlay** from `_config().touch_buttons` and
     /// `_config().touch_stick`: hit-tested every frame between the touch
-    /// points and the swallow, drawn over the window once a touch has
-    /// revealed it. Lives on the session, so
-    /// it stays visible across live reloads and resets.
+    /// points and the swallow, drawn over the window from the first
+    /// frame where the main pointer is a finger, elsewhere once a touch
+    /// has revealed it. Lives on the session, so it stays visible across
+    /// live reloads and resets.
     touch_overlay: crate::touch_overlay::TouchOverlay,
     /// In-game rolling GIF recorder: always holding the last ~5s of
     /// rendered frames in memory; F9 / Cmd+G writes the current buffer
@@ -500,8 +501,8 @@ impl Session {
             palette_stamp,
             show_debug: false,
             display_logged: false,
-            // Android always has a touch screen, so its overlay shows from
-            // the start.
+            // On a phone the player needs the buttons before the first
+            // touch, so the overlay shows from the start.
             touch_overlay: {
                 let config = game.config();
                 let overlay = crate::touch_overlay::TouchOverlay::new(
@@ -509,7 +510,7 @@ impl Session {
                     config.pause_menu,
                 )
                 .with_sticks(config.touch_stick);
-                if cfg!(android) {
+                if input::main_pointer_is_finger() {
                     overlay.shown_from_first_frame()
                 } else {
                     overlay

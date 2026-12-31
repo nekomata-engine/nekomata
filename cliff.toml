@@ -67,6 +67,8 @@ sort_commits = "oldest"
 # quotes enough of the subject to match no later commit, and ends in `.*`.
 commit_preprocessors = [
   # 4.5.0
+  { pattern = '^docs\(manual\): messages, agent guidance and documents lead to the.*', replace = "feat(init): the manual in your project is one file per chapter, in `manual/`, with `NEKOMATA_MANUAL.md` as the contents page" },
+  { pattern = '''^docs\(api\): the manual's cheatsheet lists everything in the API, and.*''', replace = "feat(api): the manual's cheatsheet lists every function, constant, option and field of the API" },
   { pattern = '^feat\(site\): give games touch buttons for L1, R1, L2, R2 and Select, and.*', replace = "feat(site): the touch buttons the website adds to a game include L1, R1, L2, R2 and Select" },
   { pattern = '^feat\(site\): touch buttons include a pause button and stay in full.*', replace = "feat(site): the touch buttons the website adds to a game include one for the pause menu" },
   # 4.4.0

@@ -8,6 +8,7 @@ const BUTTONS = [
   ["BTN1", "J", 74], ["BTN2", "K", 75], ["BTN3", "L", 76], ["BTN4", ";", 59],
   ["L1", "U", 85], ["R1", "O", 79], ["L2", "7", 55], ["R2", "9", 57], ["SELECT", "Tab", 9],
 ];
+const PAUSE = { name: "pause", label: "Pause menu", code: 27 }; // Esc, which a game can't remap
 const NAMED = { SPACE: ["Space", 32], ENTER: ["Enter", 13], ESCAPE: ["Esc", 27], TAB: ["Tab", 9], SEMICOLON: [";", 59] };
 const MAX_KEYS = 8; // a game that reads more wants a keyboard
 
@@ -22,7 +23,8 @@ function codeOf(bundle) {
 
 /** Decides a game's buttons from the bundle visitors play and its item.json,
     if it has one. `pad` holds the buttons to add, or is undefined if there
-    are none. `leftOut` names the raw keys that have no button because the
+    are none. Its `pause` opens the pause menu, unless the game has that menu
+    turned off. `leftOut` names the raw keys that have no button because the
     game reads too many. */
 export function touchButtons(bundle, item) {
   const none = { pad: undefined, leftOut: [] };
@@ -50,7 +52,7 @@ function guess(code) {
   const tooMany = raw.length > MAX_KEYS;
   if (!tooMany) keys.push(...missing.filter((k) => k.code).map((k) => ({ ...k, name: k.name.toLowerCase() })));
   return {
-    pad: arrows.length || keys.length ? { arrows, keys } : undefined,
+    pad: arrows.length || keys.length ? { arrows, keys, pause: /\bpause_menu\s*=\s*false\b/.test(code) ? undefined : PAUSE } : undefined,
     leftOut: tooMany ? missing.map((k) => k.name) : [],
   };
 }

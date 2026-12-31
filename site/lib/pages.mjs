@@ -81,10 +81,11 @@ const cover = (item, prefix) => (start) => html`<div class="cover" style="${cove
   </div>`;
 
 /** Buttons under the screen on touch devices, for a game without its own. */
-function touchPad({ arrows, keys }) {
+function touchPad({ arrows, keys, pause }) {
   const button = ({ name, label, code }) => html`<button type="button" tabindex="-1" class="key-${name}" data-key="${code}">${label}</button>`;
   return html`<div class="pad" role="group" aria-label="Touch buttons">
     <div class="arrows">${arrows.map(button)}</div>
+    ${pause && html`<button type="button" tabindex="-1" class="pause" data-key="${pause.code}" aria-label="${pause.label}"><svg viewBox="0 0 10 10" width="20" height="20" aria-hidden="true"><path d="M1 0h3v10H1zM6 0h3v10H6z" fill="currentColor"/></svg></button>`}
     <div class="letters">${keys.map(button)}</div>
   </div>`;
 }

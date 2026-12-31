@@ -68,19 +68,21 @@ test("a touch device plays with the buttons under the game", () =>
 
 /** Adds touch buttons one by one, up to what a game with every action and 8
     keys gets, and lists the counts at which one is too small, over another, or
-    outside the strip or the window. */
+    outside the strip or the window. The pause button may be outside the strip. */
 const misplacedButtons = (page) =>
   page.evaluate(() => {
     const letters = document.querySelector(".letters");
     const found = [];
     while (letters.children.length < 17) {
       const strip = document.querySelector(".pad").getBoundingClientRect();
-      const boxes = [...document.querySelectorAll(".pad button")].map((b) => b.getBoundingClientRect());
+      const boxes = [...document.querySelectorAll(".pad button:not(.pause)")].map((b) => b.getBoundingClientRect());
+      const pause = document.querySelector(".pause").getBoundingClientRect();
+      if (pause.top < 0 || pause.right > innerWidth || pause.width < 50 || pause.height < 50) found.push(`pause at ${letters.children.length}`);
       const inside = (b) => b.top >= strip.top && b.bottom <= strip.bottom && b.left >= 0 && b.right <= innerWidth && b.width >= 50 && b.height >= 50;
       const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
       const filled = document.querySelector(".fills");
       const inWindow = !filled || (strip.top >= 0 && strip.bottom <= innerHeight);
-      if (!inWindow || !boxes.every((b, i) => inside(b) && boxes.slice(i + 1).every((o) => apart(b, o)))) found.push(letters.children.length);
+      if (!inWindow || !boxes.every((b, i) => inside(b) && apart(b, pause) && boxes.slice(i + 1).every((o) => apart(b, o)))) found.push(letters.children.length);
       letters.append(Object.assign(document.createElement("button"), { textContent: "Space" }));
     }
     return found;
@@ -89,6 +91,27 @@ const misplacedButtons = (page) =>
 test("a game's touch buttons fit under it on a narrow phone, however many it has", () =>
   visit("play/snake.html", { viewport: { width: 360, height: 660 }, hasTouch: true, isMobile: engine !== "firefox" }, async (page) => {
     assert.deepEqual(await misplacedButtons(page), []);
+  }));
+
+test("a tablet has the pause button between the others, and a finger that slides over it doesn't open the menu", () =>
+  visit("play/snake.html", tablet, async (page) => {
+    await run(page, COUNTER, "tap");
+    await logs(page, "update 30");
+    assert.deepEqual(await misplacedButtons(page), []);
+    const strip = await page.locator(".pad").boundingBox();
+    const pause = await page.locator(".pause").boundingBox();
+    assert.ok(pause.y >= strip.y && pause.y + pause.height <= strip.y + strip.height);
+    await page.evaluate(() => {
+      const send = (type, selector) => {
+        const { x, y } = document.querySelector(selector).getBoundingClientRect();
+        document.elementFromPoint(x + 25, y + 25).dispatchEvent(new PointerEvent(type, { pointerId: 9, bubbles: true, clientX: x + 25, clientY: y + 25 }));
+      };
+      send("pointerdown", ".key-right");
+      send("pointermove", ".pause");
+    });
+    await page.waitForTimeout(200);
+    assert.ok(await page.evaluate(() => document.querySelector(".key-right.down") && !document.querySelector(".pause.down")));
+    assert.ok(await goesOn(page));
   }));
 
 test("the touch button of each action fires that action in the game", () =>
@@ -465,31 +488,32 @@ test("going back pauses the game and its sound where the page was, and Continue 
     await page.waitForFunction(() => document.querySelector(".log").textContent.startsWith("update 10\n"));
   }));
 
+/** How many times the engine draws in 400 ms. */
+const draws = (page) =>
+  player(page).evaluate(async () => {
+    const gl = document.querySelector("canvas").getContext("webgl2") ?? document.querySelector("canvas").getContext("webgl");
+    const { drawElements } = Object.getPrototypeOf(gl);
+    let count = 0;
+    gl.drawElements = function (...args) {
+      count++;
+      return drawElements.apply(this, args);
+    };
+    await new Promise((done) => setTimeout(done, 400));
+    delete gl.drawElements;
+    return count;
+  });
+
 test("a community game on an older engine pauses and goes on too", () =>
   visitOnPhone("community/games/rooftops.html", upright, async (page) => {
     await page.locator(".start").tap();
     await page.locator(".screen.started").waitFor();
     assert.match(player(page).url(), /\/engine\/\d+\.\d+\.\d+\//);
-    /** How many times the engine draws in 400 ms. */
-    const draws = () =>
-      player(page).evaluate(async () => {
-        const gl = document.querySelector("canvas").getContext("webgl2") ?? document.querySelector("canvas").getContext("webgl");
-        const { drawElements } = Object.getPrototypeOf(gl);
-        let count = 0;
-        gl.drawElements = function (...args) {
-          count++;
-          return drawElements.apply(this, args);
-        };
-        await new Promise((done) => setTimeout(done, 400));
-        delete gl.drawElements;
-        return count;
-      });
-    assert.ok((await draws()) > 0);
+    assert.ok((await draws(page)) > 0);
     await page.goBack();
-    assert.equal(await draws(), 0);
+    assert.equal(await draws(page), 0);
     assert.deepEqual([...new Set(await sound(page))], ["suspended"]);
     await page.locator(".start").tap();
-    assert.ok((await draws()) > 0);
+    assert.ok((await draws(page)) > 0);
     assert.ok((await sound(page)).includes("running"));
   }));
 
@@ -591,6 +615,159 @@ test("Full screen starts or continues the game, and the first back leaves only f
       await page.goBack();
       assert.equal(await page.locator(".start").textContent(), "Continue");
     });
+  }
+});
+
+// --- The pause menu ---
+
+/** Whether the counting game updates. The pause menu stops it. */
+async function goesOn(page) {
+  await page.waitForTimeout(200);
+  const before = await updates(page);
+  await page.waitForTimeout(600);
+  return (await updates(page)) > before;
+}
+
+/** Chooses Fullscreen in the pause menu of a running game, with its guessed
+    buttons. */
+async function menuFullScreen(page) {
+  for (const button of [".pause", ".key-down", ".key-btn1", ".key-down", ".key-down", ".key-btn1"]) {
+    await hold(page, button);
+    await page.waitForTimeout(100);
+  }
+}
+async function closeMenu(page) {
+  for (let i = 0; i < 2; i++) { // the settings, then the menu
+    await hold(page, ".pause");
+    await page.waitForTimeout(100);
+  }
+}
+const isFull = (page, yes) => page.waitForFunction((yes) => Boolean(document.fullscreenElement?.matches(".screen")) === yes, yes);
+
+for (const phone of PHONES) {
+  test(`the pause button opens and closes the pause menu on a phone ${phone.name}`, () =>
+    visitOnPhone("play/snake.html", phone, async (page) => {
+      await run(page, COUNTER, "tap");
+      await logs(page, "update 30");
+      await hold(page, ".pause");
+      assert.equal(await goesOn(page), false);
+      await hold(page, ".pause");
+      assert.equal(await goesOn(page), true);
+    }));
+
+  test(`the menu's Fullscreen keeps the guessed buttons on a phone ${phone.name}, and turns off again`, { skip: engine === "webkit" }, () =>
+    visitOnPhone("play/snake.html", phone, async (page) => {
+      await run(page, COUNTER.replace("n = n + 1", 'n = n + 1 if input.pressed(input.BTN1) then print("button down") print("update " .. n) end'), "tap");
+      await logs(page, "update 30");
+      await menuFullScreen(page);
+      await isFull(page, true);
+      assert.deepEqual(await misplacedButtons(page), []);
+      await closeMenu(page);
+      assert.equal(await goesOn(page), true);
+      await hold(page, ".key-btn1");
+      await logs(page, "button down");
+      await menuFullScreen(page);
+      await isFull(page, false);
+      await assertFills(page, phone.viewport);
+      await closeMenu(page);
+      assert.equal(await goesOn(page), true);
+
+      // The first "back" leaves full screen, the second returns to the page.
+      await menuFullScreen(page);
+      await isFull(page, true);
+      await page.evaluate(() => history.back());
+      await isFull(page, false);
+      await page.waitForFunction(() => history.state?.game);
+      assert.equal(await page.locator(".screen.fills.started").count(), 1);
+      await page.goBack();
+      assert.equal(await page.locator(".start").textContent(), "Continue");
+    }));
+}
+
+test("the menu's Fullscreen works in a community game on an older engine", { skip: engine === "webkit" }, () =>
+  visitOnPhone("community/games/geoarena.html", upright, async (page) => {
+    await page.locator(".start").tap();
+    await page.locator(".screen.started").waitFor();
+    assert.match(player(page).url(), /\/engine\/4\.0\.0\//);
+    while (!(await draws(page))) await page.waitForTimeout(100);
+    await page.waitForTimeout(300);
+    await menuFullScreen(page);
+    await isFull(page, true);
+    await assertFills(page, upright.viewport);
+    await hold(page, ".key-btn1");
+    await isFull(page, false);
+  }));
+
+test("the menu's Fullscreen works on a tablet, with many buttons at the bottom", { skip: engine === "webkit" }, () =>
+  visit("play/snake.html", tablet, async (page) => {
+    await run(page, COUNTER, "tap");
+    await logs(page, "update 30");
+    await menuFullScreen(page);
+    await isFull(page, true);
+    await misplacedButtons(page); // adds buttons
+    const { y, height } = await page.locator(".letters").boundingBox();
+    assert.ok(tablet.viewport.height - y - height < 20, `the letters end at ${y + height}`);
+    await hold(page, ".key-btn1");
+    await isFull(page, false);
+  }));
+
+test("the menu's Fullscreen works by keyboard on a computer", { skip: engine === "webkit" }, () =>
+  visit("play/snake.html", desktop, async (page) => {
+    await run(page, COUNTER, "click");
+    await logs(page, "update 30");
+    const press = async (...keys) => {
+      for (const key of keys) {
+        await page.keyboard.press(key, { delay: 80 });
+        await page.waitForTimeout(80);
+      }
+    };
+    await press("Escape", "s", "j", "s", "s", "j");
+    await isFull(page, true);
+    assert.equal(await page.locator(".pad").isVisible(), false);
+    await press("j");
+    await isFull(page, false);
+    await press("p", "p");
+    assert.equal(await goesOn(page), true);
+  }));
+
+// Chromium's own touches: a browser takes one as a gesture, which full screen
+// needs, only when the finger lifts. The engine acts when it lands.
+test("the menu's Fullscreen works with the engine's own buttons, also long after the last touch", { skip: engine !== "chromium" }, () =>
+  visitOnPhone("play/jumper.html", upright, async (page) => {
+    await run(page, PROBE_OWN.replace("input.LEFT }", "input.LEFT, input.DOWN }"), "tap");
+    await logs(page, "running");
+    const cdp = await page.context().newCDPSession(page);
+    const touch = async (x, y) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await page.waitForTimeout(200);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(200);
+    };
+    const { width, height } = upright.viewport;
+    // By the proportions in src/touch_overlay.rs, like engineButton.
+    const pause = [width / 2, width * 0.09];
+    const down = [width * 0.23, height - width * 0.11];
+    const btn1 = engineButton(upright.viewport);
+    await touch(width / 2, height / 2); // shows the buttons
+    for (const at of [pause, down, btn1, down, down]) await touch(...at);
+    await page.waitForFunction(() => !navigator.userActivation.isActive, undefined, { polling: 200 });
+    await touch(...btn1);
+    await isFull(page, true);
+    await touch(...btn1);
+    await isFull(page, false);
+    assert.equal(await page.locator(".screen.fills.started").count(), 1);
+  }));
+
+test("the page has no Full screen button where the browser has no full screen", async () => {
+  const off = (page) => page.addInitScript(() => {
+    for (const name of ["fullscreenEnabled", "webkitFullscreenEnabled"]) Object.defineProperty(Document.prototype, name, { get: () => undefined });
+  });
+  for (const path of ["play/snake.html", "community/games/rooftops.html"]) {
+    await visit(path, upright.options, async (page) => {
+      assert.equal(await button(page, "full").isVisible(), false);
+      assert.equal(await button(page, "stop").isVisible(), true);
+    }, off);
+    if (engine !== "webkit") await visit(path, desktop, async (page) => assert.equal(await button(page, "full").isVisible(), true));
   }
 });
 

@@ -155,7 +155,8 @@ counts:
    draws its own (ADR 0047).
 2. Its `item.json` lists `touch` controls: none.
 3. Any other game: a button for each action and raw key that its Lua names, or
-   none if it names no input.
+   none if it names no input. They come with a pause button, which presses Esc,
+   unless `_config` has `pause_menu = false`.
 
 The buttons press the engine's default keys, so a game with `default_keys` in
 its `_config` needs `touch_buttons` too. A game that names more than 8 raw keys
@@ -177,8 +178,12 @@ it, so it also works for games on an older release. The button on the picture
 then says "Continue". Stop, Run and starting another game end a paused game.
 
 "Full screen" starts a game or continues a paused one, in the browser's full
-screen. On a phone, the first "back" there leaves full screen, and the second
-returns to the page.
+screen. The button is hidden in a browser that has none, like an iPhone's. The
+pause menu's Fullscreen option does the same: `player.html` replaces
+`requestFullscreen` on the engine's canvas and tells the page, which puts the
+game and its buttons in full screen together, or takes them out. This works on
+every release of the engine. On a phone, the first "back" there leaves full
+screen, and the second returns to the page.
 
 ### Connections
 

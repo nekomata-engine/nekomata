@@ -1,111 +1,141 @@
 # Tools window
 
-`nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
-tools. The path is optional; pass a project directory (or a `.lua` file) to load
-its assets: `sprites.png`, `palette.png` and `sfx/`, and the instrument, song
-and animation files under `instruments/`, `songs/` and `animations/`.
-Without a path the tools open the current directory. The window opens on the
-Instr tab.
+The tools window has editors for a project's instruments, songs, palette, sprite
+sheet and animations. It runs on desktop, beside your code editor and the game.
+
+1. Run `nekomata tools path/to/my_game`. Without a path, it opens the current
+   directory.
+2. Click a tab at the top to pick a tool.
+3. Change something. Every finished change is saved to its file at once, and a
+   game running in `nekomata dev` reloads that file.
+
+| Tab     | What it does                                                          |
+| ------- | --------------------------------------------------------------------- |
+| Instr   | [Instrument editor](instrument-editor.md). The window opens on this tab |
+| Song    | [Song editor](song-editor.md)                                         |
+| Palette | [Palette editor](art-editors.md#palette-editor)                       |
+| Sheet   | [Sheet editor](art-editors.md#sheet-editor)                           |
+| Anim    | [Animation editor](art-editors.md#animation-editor)                   |
+| Saves   | [Shows the game's save data](#saves)                                  |
+| Sends   | [Edits the reverb and the delay](#sends)                              |
+
+## Opening a project or a file
+
+`nekomata tools [path]` takes a project directory or a `.lua` file. It loads the
+project's `sprites.png`, `palette.png` and `sfx/`, and the files under
+`instruments/`, `songs/` and `animations/`. The window is 1280×720 when it opens.
 
 To start on one file, pass it: `nekomata tools my_game/instruments/kick.lua`
-opens the project in `my_game` with the kick in the Instr tab. A song file
-opens in the Song tab and an animation file in the Anim tab. The file has to be
-right in the project's `instruments/`, `songs/` or `animations/` folder; any
-other file of a project but `main.lua` is an error. Your code editor can do the
-same, see
+opens the project in `my_game` with the kick in the Instr tab. A song file opens
+in the Song tab, and an animation file in the Anim tab. The file has to be right
+in the project's `instruments/`, `songs/` or `animations/` folder. Any other file
+of a project except `main.lua` is an error. Your code editor can open files this
+way too: see
 [Opening a file in the tools window](code-editors.md#opening-a-file-in-the-tools-window).
 
-Switch tools by clicking the tab buttons, left to right:
+## Keys in every tab
 
-| Tab     | Section                                 |
-| ------- | --------------------------------------- |
-| Instr   | [Instrument editor](instrument-editor.md) |
-| Song    | [Songs](song-editor.md)                         |
-| Palette | [Palette editor](art-editors.md#palette-editor)       |
-| Sheet   | [Sheet editor](art-editors.md#sheet-editor)           |
-| Anim    | [Animation editor](art-editors.md#animation-editor)   |
-| Saves   | [Saves](#saves)                         |
-| Sends   | [Sends](#sends)                         |
+| Key        | Does                                                                |
+| ---------- | ------------------------------------------------------------------- |
+| **Ctrl+Z** | Undoes the last change, in every tab but Saves                      |
+| **Escape** | Cancels what is open in the tab. With nothing to cancel, asks "Close the tools window?" |
+| **Enter**  | Confirms what you type. In the close question, closes the window    |
 
-No key switches tabs: the number keys are left to the tabs, such as the
-piano's sharps in Instr and Song.
+- Escape cancels text being typed: a name, a knob's exact value, a hex color, an
+  animation event name, or a step's volume or command. It also closes a list that
+  is open in Instr. In Song it goes up a level towards the song grid, and drops a
+  selection on the grid.
+- In the close question, a second **Escape** keeps the window open. The question
+  doesn't appear while a mouse button is held. Closing the window by its title bar
+  never asks.
+- No key switches tabs. The number keys belong to the tabs: in Instr and Song they
+  are the piano's sharps.
 
-**Escape** first cancels what is open in the tab: text being typed (a file,
-animation or phrase name, a knob's exact value, a hex color, an animation event
-name, or a step volume or command) or a picker in Instr. In Song it also goes up
-a level away from the song grid, and drops a selection on it. With nothing left
-to cancel, Escape asks "Close the tools window?": **Enter** closes it, **Escape**
-stays. It doesn't ask while a mouse button is held. Closing the window by its
-title bar never asks.
+## Knobs
 
-The Instr and Song tabs, which play sound, show a master volume knob in the
-header. It scales everything the tools window plays and is never saved.
+The knobs work the same in every tab:
 
-The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua` or `palette/edits.lua`, or add, edit or remove an instrument, song or
-animation file, and the tools pick it up within a second.
+| Input                | Does                                                        |
+| -------------------- | ----------------------------------------------------------- |
+| Drag up or down      | Turns the knob                                              |
+| Wheel over it        | Turns the knob                                              |
+| Hold **Ctrl**        | Turns in fine steps                                         |
+| Hold **Shift**       | Snaps to round values                                       |
+| Double-click         | Opens a box for an exact value: **Enter** sets it, **Escape** cancels |
+| Right-click          | Resets to the default value (in Palette, to the source color's) |
 
-The editor tabs (Instr, Song, Anim, Sheet, Palette and Sends) save every finished change to its
-file at once; there is no save button. A game running in `nekomata dev` reloads
-the file like any other module. Each editor writes its files whole, as plain
-data with a header comment, so hand edits that aren't plain data are lost on the
-next save. A file the editor can't read as plain data opens read-only, with the
-reason shown, and is never overwritten.
+While you drag, the cursor hides and stays in place, so a drag never runs out of
+screen. It comes back on the knob when you let go. Nothing else in the window
+reacts to the mouse until then: letting go over a button doesn't press it.
 
-In the Instr, Song and Anim tabs, a file changed outside the tools window (in
-your text editor, say) is re-read, and undo starts over from it. A change that
-lands while you're turning a knob waits until you let go; your version is then
-saved over it, and a toast says so. If the open file is deleted or moved away,
-the file now at its place in the list opens.
+The Instr and Song tabs play sound, so they show a master volume knob in the
+header. It scales everything the tools window plays and is never saved. It has no
+box for an exact value.
+
+## How changes are saved
+
+The Instr, Song, Palette, Sheet, Anim and Sends tabs have no save button.
+
+- Each editor writes its files whole, as plain data with a header comment. Hand
+  edits that aren't plain data are lost on the next save.
+- A file the editor can't read as plain data opens read-only, with the reason
+  shown. It is never overwritten.
+- The tools reload files that change outside the window, within a second: a WAV in
+  `sfx/`, `sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua`,
+  `palette/edits.lua`, and any instrument, song or animation file you add, edit or
+  remove.
+- In the Instr, Song and Anim tabs, undo starts over from a file that changed
+  outside. A change that arrives while you turn a knob waits until you let go. Your
+  version is then saved over it, and a toast says so.
+- If the open file is deleted or moved away, the file now at its place in the list
+  opens.
 
 ## Saves
 
-The save inspector. Reads the project's `_config().game_id` and shows the
-current `save.json` contents alongside the resolved file path. Useful for
-debugging save formats and inspecting state between runs without leaving the
-editor.
+Shows the game's save data, to check a save format or the state between runs. It
+reads the project's `_config().game_id` and shows the path and the contents of the
+current `save.json`, as the engine wrote it.
 
-- Save JSON is shown raw; the engine already pretty-prints it on write.
-- **R** or the **Refresh** button rereads the file from disk; the inspector
-  doesn't auto-poll, so hit refresh after the running game has saved.
-- **Clear** deletes the save file. The next `neko.load()` returns `nil`.
-- **Open in File Manager** reveals the containing directory in the OS default
-  file manager (`xdg-open` on Linux, `open` on macOS, `explorer` on Windows).
+| Key or button              | Does                                                    |
+| -------------------------- | ------------------------------------------------------- |
+| **R** or **Refresh**       | Reads the file again. The tab doesn't do this by itself, so press it after the running game has saved |
+| **F** or **Open Folder**   | Shows the file's folder in the system's file manager (`xdg-open` on Linux, `open` on macOS, `explorer` on Windows) |
+| **Clear**                  | Deletes the save file. The next `neko.load()` returns `nil` |
 
 ## Sends
 
-Edits the project's [spaces](reverb-delay-pan.md#spaces): one knob for each setting of the
-reverb (**decay**, **tone**, **level**) and of the delay (**time**,
-**feedback**, **tone**, **width**, **level**) of the open space, each showing
-its value. The tab opens the default space, [`sends.lua`](reverb-delay-pan.md#sends-settings),
-with the project's settings, or the defaults when it has no `sends.lua`; a
-file is written on the first change. A problem the reader finds in the file (a
-value out of range, an unknown key) is listed under the knobs.
+Edits the project's [spaces](reverb-delay-pan.md#spaces): the settings of the
+reverb and the delay.
 
-The picker above the knobs lists the default space and every space file;
-click one to open it. The whole tools window plays through the open space. When
-the spaces fill more than three rows, scroll the picker with the wheel or its
-**^** and **v** arrows. **New** saves a copy of the open space under a name you
-type, **Rename** (or **Ctrl+R**) renames its file, and **Delete**, pressed twice,
-deletes it; the default space can't be renamed or deleted, and neither changes
-your `synth.space` calls.
+1. Click a space in the picker. The tab opens on the default space,
+   [`sends.lua`](reverb-delay-pan.md#sends-settings).
+2. Turn a [knob](#knobs). The reverb has **decay**, **tone** and **level**. The
+   delay has **time**, **feedback**, **tone**, **width** and **level**. Each knob
+   shows its value.
+3. To hear it, play an instrument in the
+   [instrument editor](instrument-editor.md) whose **reverb** or **delay_send**
+   level is turned up. The Sends tab plays nothing itself.
 
-The knobs work as the [instrument editor's](instrument-editor.md).
-**Ctrl+Z** undoes. Every finished change is saved at once, and a game running in `nekomata dev` and the instrument editor's preview
-pick up the new settings as soon as it is.
+The whole tools window plays through the open space. A new setting is heard there,
+and in a game running in `nekomata dev`, as soon as it is saved.
 
-The tab plays nothing itself: to hear the sends, preview an instrument whose
-**reverb** or **delay_send** level is turned up in the instrument editor.
+- Without a `sends.lua`, the tab shows the defaults and writes the file on the
+  first change.
+- A problem in the file, such as a value out of range or an unknown key, is listed
+  under the knobs.
+- When the spaces fill more than three rows, scroll the picker with the wheel or
+  its **^** and **v** arrows.
+- **New** saves a copy of the open space under a name you type.
+- **Rename**, or **Ctrl+R**, renames the open space's file.
+- **Delete**, pressed twice, deletes the open space's file.
+- The default space can't be renamed or deleted. Renaming and deleting don't
+  change your `synth.space` calls.
 
 ## Bring Your Own Tools
 
-Nekomata's tools window covers synth sound effects and music
-([Instruments](instrument-editor.md), [Songs](song-editor.md)) and sprite animation
-([Animation editor](art-editors.md#animation-editor)), but it has no sprite editor, `.wav`
-sound effect generator or map editor. You can find assets to use on
-[opengameart.org](https://opengameart.org/) and [itch.io](https://itch.io) or
-make your own. Here are some tools worth checking out that work well with
-Nekomata:
+The tools window has no sprite painter, `.wav` sound effect generator or map
+editor. You can find assets on [opengameart.org](https://opengameart.org/) and
+[itch.io](https://itch.io), or make your own. These tools work well with Nekomata:
 
 - **Sprite Editors**:
   - [Aseprite](https://www.aseprite.org/): an excellent pixel art editor

@@ -163,6 +163,23 @@ gets buttons for its actions only, and the build warns with the keys it left out
 
 ### Connections
 
+On a phone, a running game covers the browser window (`fillWindow` in
+`src/playground.mjs`). A phone is a device whose main pointer is a finger and
+whose screen's short side is under 600 px. This isn't the browser's full screen,
+so it works on iPhones too. The guessed buttons are under the picture, or over
+it when the phone is on its side.
+
+Starting a game there adds an entry to the browser's history, so "back" returns
+to the page and pauses the game, and another "back" leaves the page. A game that
+is still loading ends instead. `player.html` pauses a game by holding the
+browser's animation frames and suspending its audio. The engine takes no part in
+it, so it also works for games on an older release. The button on the picture
+then says "Continue". Stop, Run and starting another game end a paused game.
+
+"Full screen" starts a game or continues a paused one, in the browser's full
+screen. On a phone, the first "back" there leaves full screen, and the second
+returns to the page.
+
 A game on the site can connect to one server, the
 [leaderboard server](https://github.com/nekomata-engine/leaderboard), and only
 over `wss://` (ADR 0043). `player.html` has a Content Security Policy that blocks
@@ -176,7 +193,8 @@ no such limit.
 ## Tests of the pages
 
 `npm run test:browser` opens the built site and plays: by keyboard, by the
-touch buttons and by touching the game. It also tries the editor's buttons,
+touch buttons and by touching the game, on a desktop, a tablet, and a phone
+upright and sideways. It also tries the editor's buttons,
 the searches, the sounds and the copy buttons. It needs Playwright, like the
 pictures. `SITE_BROWSER=webkit npm run test:browser` picks another browser; the
 workflow runs Chromium and WebKit.

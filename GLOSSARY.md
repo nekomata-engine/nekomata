@@ -409,16 +409,17 @@ details, no specs.
   a 1-based index it keeps until it lifts, and reported in **game-space
   pixels**. On the **web build** a tap also counts as a mouse press.
   _Avoid_: touch slot (a slot can change while the finger is down).
-- **Touch overlay** — on-screen buttons, and optionally a **touch
-  stick**, drawn over the game that a **touch point** presses like
+- **Touch overlay** — on-screen buttons, and optionally **touch
+  sticks**, drawn over the game that a **touch point** presses like
   gamepad buttons, so a game built on input actions plays on a touch
   screen unchanged. Hidden until the first **touch point** lands, except
   on Android, where it shows from the first frame.
   _Avoid_: virtual gamepad, touch controls.
-- **Touch stick** — the **touch overlay**'s optional analog stick for
-  stick 2: a finger landing in the right half of the window, on no
-  overlay button, becomes its centre, and the drag from there is the
-  stick's reading.
+- **Touch stick** — an analog stick on the **touch overlay**, if the game
+  asks for it: the left one is stick 1 and fires the directions, in place
+  of the d-pad, and the right one is stick 2. A finger landing in its half
+  of the window, on no overlay button, becomes its centre, and the drag
+  from there is the stick's reading.
   _Avoid_: virtual stick, virtual joystick, thumbstick.
 - **Pause button** — the **touch overlay**'s built-in button that opens
   the **pause menu**. It belongs to the engine: games can't read it.

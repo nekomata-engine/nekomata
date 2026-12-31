@@ -507,12 +507,8 @@ impl Session {
                 let overlay = crate::touch_overlay::TouchOverlay::new(
                     config.touch_buttons,
                     config.pause_menu,
-                );
-                let overlay = if config.touch_stick {
-                    overlay.with_stick()
-                } else {
-                    overlay
-                };
+                )
+                .with_sticks(config.touch_stick);
                 if cfg!(android) {
                     overlay.shown_from_first_frame()
                 } else {

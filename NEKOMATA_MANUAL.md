@@ -42,10 +42,10 @@ remapping built in.
 
 ## Play
 
-- [Input](manual/input.md): Actions, key bindings, sticks and several players, with `input`.
-- [Mouse, touch and keyboard](manual/mouse-touch-keyboard.md): Reading the mouse and single keys.
-- [Helpers (`util`)](manual/util.md): Math, vectors, collisions, timers and state machines.
-- [Saves and menu](manual/saves-and-menu.md): Save data, pause menu items and platform info, with `neko`.
+- [Input](manual/input.md): Actions, sticks, several players and key bindings, with `input`.
+- [Mouse, touch and keyboard](manual/mouse-touch-keyboard.md): Reading the mouse, fingers on the screen and single keys.
+- [Helpers (`util`)](manual/util.md): Math, easing, vectors, collisions, menus, timers and state machines.
+- [Saves and menu](manual/saves-and-menu.md): Save data, pause menu rows, fullscreen and platform info, with `neko`.
 - [Game data](manual/game-data.md): Loading levels and dialogs from JSON and text files.
 - [Connections](manual/connections.md): Talking to a server over WebSocket, with `net`.
 

@@ -287,7 +287,7 @@ function gfx.tri_fill(x1, y1, x2, y2, x3, y3, color, alpha) end
 -- ## Graphics: text
 
 ---Draws text at (x, y) in the given color. Uses the bundled monogram
----font at its 16px design size (a 5×7 pixel font with 16px line height).
+---font (a 5×7 pixel font with 12px line height), or the project's `font.png`.
 ---`text` can be any value: numbers, booleans and nil render as `tostring`
 ---would, so debug values need no conversion.
 ---@param text  any     value to render

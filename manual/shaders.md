@@ -1,64 +1,104 @@
 # Shaders
 
-Post-process GLSL fragment shaders run as the final pass when the game's render
-target is blitted to the window. Use them for CRT effects, palette swaps,
-vignettes, color grading, and so on.
+A shader is a small program, written in GLSL, that changes the finished picture on the
+graphics card. Use one for a CRT screen, a vignette, or to change all the colors.
 
-Captures have a known limitation (see below).
-
-API:
-
-- `gfx.shader_set("name")`: activate `shaders/<name>.fs` (and an optional
-  `shaders/<name>.vs`).
-- `gfx.shader_set(nil)`: clear the active shader.
-- `gfx.shader_uniform("u_name", v)`: queue a uniform write. `v` may be a number
-  (float) or a 2/3/4-length numeric table (vec2/vec3/vec4). Call this every
-  frame inside `_update` or `_draw` for animated values.
+This one takes the color out of the picture and brings it back. It needs two files besides
+`main.lua`, because [platforms use two versions of GLSL](#shader-files):
 
 ```lua
-function _init() gfx.shader_set("crt") end
+function _init()
+  gfx.shader_set("gray")
+end
 
-function _draw(_dt)
-  gfx.shader_uniform("u_time", neko.elapsed)
-  gfx.shader_uniform("u_resolution", { neko.GAME_W, neko.GAME_H })
-  -- ... your normal gfx.* calls ...
+function _draw()
+  gfx.shader_uniform("u_amount", 0.5 + 0.5 * math.sin(neko.elapsed))
+  gfx.clear(gfx.COLOR_DARK_BLUE)
+  gfx.circ_fill(160, 90, 40, gfx.COLOR_ORANGE)
 end
 ```
 
-**Cross-platform shader files.** Desktop GL targets compile GLSL `#version 330`.
-GLES targets, the web, Android and Linux ARM (Raspberry Pi) builds, use GLSL ES
-`#version 100` (WebGL 1 / GLES 2). Include two files alongside each other to
-support both:
+`shaders/gray.fs`:
 
-- `shaders/<name>.fs`: desktop, `#version 330`, `in`/`out`, `texture(...)`,
-  custom `out vec4 finalColor`.
-- `shaders/<name>_es.fs`: GLES, `#version 100`, `precision mediump float;`,
-  `varying`, `texture2D(...)`, `gl_FragColor` output.
+```glsl
+#version 330
 
-GLES targets prefer `_es.fs` and fall back to `.fs`; desktop GL is the reverse.
-If only one is included, every platform that loads it runs that one, so ship the
-`_es.fs` variant if you want Raspberry Pi, web and Android support. The `fragTexCoord`,
-`fragColor`, and `texture0` inputs are provided by raylib on both targets. See
-`examples/shader/` for a runnable CRT effect plus a Game Boy palette swap with
-both variants of each.
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform float u_amount;
+out vec4 finalColor;
 
-**Live reload.** Saving the active shader's `.fs` or `.vs` file rebuilds it
-in-place. Cached uniforms are replayed onto the new shader. Compile errors print
-to the terminal and keep the previous shader live.
+void main() {
+  vec3 color = texture(texture0, fragTexCoord).rgb;
+  float gray = dot(color, vec3(0.299, 0.587, 0.114));
+  finalColor = vec4(mix(color, vec3(gray), u_amount), 1.0);
+}
+```
 
-**Bundling.** `nekomata export` walks `shaders/` and includes every `.fs` / `.vs`
-in the bundle, so shaders work the same in `nekomata dev`, `nekomata run`, `.neko`
-files, and fused exes on every platform.
+`shaders/gray_es.fs`:
 
-**Captures don't include the shader.** F8 / Cmd+F screenshots and F9 / Cmd+G GIF
-recording read the unshaded game render target, so post-process effects show up
-on screen but not in the saved file. Tradeoff: the shader runs at window
-resolution (CRT scanlines look smooth, not blocky) and captures stay at the
-game's 320x180 grid for clean shareable artifacts. If you need the shader baked
-into a capture, use your OS's screen recorder or screenshot tool against the
-game window.
+```glsl
+#version 100
 
-Shaders resources:
+precision mediump float;
 
-- [Raylib shaders demo](https://www.raylib.com/examples/shaders/loader.html?name=shaders_postprocessing)
-- [Raylib shaders source](https://github.com/raysan5/raylib/blob/master/examples/shaders/shaders_postprocessing.c)
+varying vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform float u_amount;
+
+void main() {
+  vec3 color = texture2D(texture0, fragTexCoord).rgb;
+  float gray = dot(color, vec3(0.299, 0.587, 0.114));
+  gl_FragColor = vec4(mix(color, vec3(gray), u_amount), 1.0);
+}
+```
+
+Both functions work in every callback:
+
+- `gfx.shader_set(name)`: runs the shader `shaders/<name>.fs` over the picture, with
+  `shaders/<name>.vs` too if there is one. `nil` turns it off. Call it once and not every
+  frame, because each call loads the files again. When there is no such file, the terminal
+  shows an error and no shader runs.
+- `gfx.shader_uniform(name, value)`: gives the shader a value, which it reads as a
+  `uniform`. A number becomes a `float`, and a table of 2, 3 or 4 numbers a `vec2`, `vec3`
+  or `vec4`. Any other value raises an error. A value stays until you set another one, so
+  call this every frame only for what changes. A name the shader doesn't have does
+  nothing. With no shader on, the value is lost, and a new shader starts without the old
+  one's values.
+
+[`examples/shader`](https://github.com/nekomata-engine/nekomata/tree/main/examples/shader) has a
+CRT effect and one with the Game Boy's colors, each for all platforms.
+
+## Shader files
+
+| File | Used on | Its GLSL |
+| --- | --- | --- |
+| `shaders/<name>.fs` | Windows, macOS and Linux | `#version 330`: `in` and `out`, `texture(...)`, and an `out vec4` such as `finalColor` for the result |
+| `shaders/<name>_es.fs` | the web, Android and Linux on ARM (Raspberry Pi) | `#version 100`, for WebGL 1 and GLES 2: `precision mediump float;`, `varying`, `texture2D(...)`, and `gl_FragColor` for the result |
+
+Write both if your game goes to the web, Android or a Raspberry Pi. When a platform's file is
+missing, the engine tries the other one, but the graphics card may refuse it because of its
+GLSL version. The game then runs without a shader. The same goes for `.vs` files.
+
+Three inputs are there on every platform: `texture0` is the picture, `fragTexCoord` the
+place in it, and `fragColor` the color it is drawn with, which is white.
+
+`nekomata export` includes every `.fs` and `.vs` file in `shaders/`.
+
+## Changing a shader while the game runs
+
+In `nekomata dev`, saving the active shader's `.fs` or `.vs` file loads it again and keeps the
+uniforms. If it doesn't compile, the terminal shows the error, and the last version that
+worked stays on.
+
+## Screenshots don't show the shader
+
+The shader runs on the picture at the window's size, so a CRT's lines are smooth.
+Screenshots (F8 or Cmd/Ctrl + F) and GIFs (F9 or Cmd/Ctrl + G) are saved at the game's size,
+320×180 by default, from before the shader. To record it, use your system's screenshot or
+recording tool on the window.
+
+## Learning more
+
+- [raylib's shader demo](https://www.raylib.com/examples/shaders/loader.html?name=shaders_postprocessing)
+- [Its source](https://github.com/raysan5/raylib/blob/master/examples/shaders/shaders_postprocessing.c)

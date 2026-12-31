@@ -1,88 +1,96 @@
 # Fonts
 
-Put a `font.png` at your project root to override the bundled monogram font used
-by `gfx.text` / `gfx.text_ex` / `neko.measure_text`. The PNG is a baked glyph
-atlas with metadata embedded as a zTXt chunk (see "Baking" below).
+A `font.png` in your project replaces the built-in font in the text your game draws. You
+make it from a `.ttf` or `.otf` file:
 
-Scope of the override is intentionally narrow:
+1. In your project's folder, run `nekomata font bake <font.ttf> <size>`. It writes
+   `font.png` there, next to your `main.lua`:
 
-- **Lua-drawn text uses the custom font.** Anything you draw with `gfx.text` or
-  `gfx.text_ex`.
-- **Engine UI uses the bundled font.** Pause menu, FPS overlay, error overlay,
-  tools window. So a wildly-sized custom font can't break engine layout.
+   ```bash
+   nekomata font bake my_font.ttf 12
+   ```
 
-The font's natural line height drives `neko.measure_text` and the per-glyph
-positioning, so a smaller custom font (e.g., Misaki Gothic 8×8) renders at 8 px
-and a larger one (Silver 5×9) renders at 21 px, both crisp at integer scales.
+2. Start the game again. A running game doesn't reload the font.
+3. Draw text as before, with `gfx.text` and `gfx.text_ex`. Nothing changes in your code.
 
-**Baking a font:**
+**The size** has to be the one the font was designed at, because a pixel font is only
+sharp there. Some of them: monogram `15`, Silver `18`, Misaki Gothic `8`, Geist Pixel `16`.
+
+`nekomata export` includes `font.png`. Without the file, the game uses the built-in font,
+monogram. It does so too when `font.png` isn't one that `nekomata font bake` wrote, and
+says so in the terminal.
+
+## What uses the font
+
+- **Your game's text:** `gfx.text`, `gfx.text_ex` and `neko.measure_text`.
+- **Not Nekomata's own text:** the pause menu, the debug overlay with the FPS, the error
+  overlay and the tools window keep the built-in font, so a font of another size can't
+  break them.
+
+Each font has its own line height, which `neko.measure_text` returns: Misaki Gothic's is 8
+pixels and Silver's is 21. Both stay sharp at a whole `scale`.
+
+## Japanese, Chinese and Korean
+
+The built-in font has Latin letters and part of Greek and Cyrillic
+([Credits](credits-and-license.md#credits)), but no Japanese, Chinese or Korean. For
+those, bake a pixel font that has them.
+[Silver](https://poppyworks.itch.io/silver) (CC-BY-4.0) has letters of about 5×9 pixels
+for many European languages, about 8,000 Chinese characters and about 2,000 Korean
+syllables:
 
 ```bash
-nekomata font bake <font.ttf> <size>
+nekomata font bake Silver.ttf 18
 ```
 
-Examples:
+[`examples/custom_font`](https://github.com/nekomata-engine/nekomata/tree/main/examples/custom_font)
+uses it to show English, Cyrillic, Greek, Japanese and Korean on one screen.
+
+## Choosing the scripts
+
+`font.png` holds every letter that the font has, from all the scripts below. Letters the
+font doesn't have take no space. To make the file smaller, choose with `--scripts`, a list
+with commas:
 
 ```bash
-# Drop into the current project (writes font.png in current working directory by default)
-nekomata font bake my_font.ttf 12
-
-# Skip the kanji block for a font that covers it
+# Everything but the Chinese characters, about 21,000
 nekomata font bake misaki_gothic.ttf 8 --scripts all,-cjk
 
-# Korean-only atlas (smaller output for a game that doesn't need other scripts)
+# Only what a Korean game needs
 nekomata font bake silver.ttf 18 --scripts latin,latin-ext,punct,korean
-
-# Write to a specific path
-nekomata font bake silver.ttf 18 --out my_proj/font.png
 ```
 
-Behavior:
+`all` is the default, `none` is the empty list, and a `-` in front of a name takes it out.
+The list can't start with a `-`.
 
-- Pass the font's **natural design size** as the size arg. Pixel fonts only
-  rasterize crisply at the size their designer drew them at; rendering at other
-  sizes goes through FreeType's outline scaler and looks slightly fuzzy. Common
-  sizes: monogram at `15`, Silver at `18`, Misaki Gothic at `8`, Geist Pixel at
-  `16`.
-- By default every supported script is included (Latin, Latin-ext, Greek,
-  Cyrillic, punctuation, arrows, math operators, box drawing, geometric shapes,
-  miscellaneous symbols, CJK punctuation, Hiragana, Katakana, Hangul,
-  Halfwidth/Fullwidth Forms, and CJK Unified Ideographs). Codepoints the font
-  doesn't cover are skipped via the font's cmap, so unused scripts cost nothing.
-- Use `--scripts` to narrow or expand the set. Pass a comma-separated list of
-  names; `all` (default) and `none` are special values, and a `-` prefix
-  subtracts. Known names: `latin`, `latin-ext`, `greek`, `cyrillic`, `punct`,
-  `arrows`, `math` (alias: `math-ops`), `box-drawing` (alias: `box`),
-  `geometric` (alias: `shapes`), `symbols` (alias: `misc-symbols`), `cjk-punct`,
-  `hiragana`, `katakana`, `hangul` (alias: `korean`), `cjk` (alias: `han`),
-  `halfwidth`. Examples: `--scripts all,-cjk` to drop the Han ideographs (~21k
-  codepoints), or `--scripts latin,korean` for a focused atlas. The
-  arrows/math/box-drawing/geometric/symbols blocks add only a few KB when the
-  font covers them; subtract any you don't need (e.g. `--scripts all,-symbols`).
-- `--no-cjk` is a deprecated alias for `--scripts all,-cjk`. It still works but
-  prints a warning and will be removed in a future major release.
-- Output is a single `font.png` with metadata in a zTXt chunk. Drop it next to
-  your `main.lua` and the engine picks it up automatically.
-- Bakes are reproducible: the same TTF + scripts + size yields byte-identical
-  output.
+| Name | Also | What it holds |
+| --- | --- | --- |
+| `latin` | | the letters, digits and signs of English |
+| `latin-ext` | | the accented letters of other languages, Vietnamese too |
+| `greek` | | Greek |
+| `cyrillic` | | Cyrillic |
+| `punct` | | more punctuation, such as curly quotes |
+| `arrows` | | arrows |
+| `math` | `math-ops` | mathematical signs |
+| `box-drawing` | `box` | lines and blocks for drawing boxes |
+| `geometric` | `shapes` | geometric shapes |
+| `symbols` | `misc-symbols` | other symbols |
+| `cjk-punct` | | Japanese and Chinese punctuation |
+| `hiragana` | | Hiragana |
+| `katakana` | | Katakana |
+| `hangul` | `korean` | Korean |
+| `halfwidth` | | half-width and full-width forms |
+| `cjk` | `han` | Chinese characters, which Japanese uses too |
 
-Behavior of the project drop-in:
+`arrows`, `math`, `box-drawing`, `geometric` and `symbols` add only a few KB when the font
+has them.
 
-- Missing `font.png` → engine uses the bundled monogram font (current default).
-- Bundled into `nekomata export` automatically when present.
+## Other options
 
-**Asian-language support:** the bundled monogram font covers Latin and part
-of Greek and Cyrillic ([Credits](credits-and-license.md#credits)) but no CJK. For Japanese, Chinese, or Korean text, grab a pixel
-font that covers the scripts you need and bake it:
+- `--out <path>` writes the file somewhere else:
+  `nekomata font bake silver.ttf 18 --out my_proj/font.png`.
+- `--no-cjk` is the old way to write `--scripts all,-cjk`. It still works, with a warning,
+  and a future major version removes it.
 
-```bash
-# Silver: 5x9-ish with broad European + ~8k CJK ideographs + ~2k Hangul.
-# Download from https://poppyworks.itch.io/silver (CC-BY-4.0).
-nekomata font bake Silver.ttf 18
-# Drop the resulting font.png next to your project's main.lua.
-```
-
-See
-[`examples/custom_font`](https://github.com/nekomata-engine/nekomata/tree/main/examples/custom_font)
-for a working Silver-based demo that renders English, Cyrillic, Greek, Japanese,
-and Korean on the same screen.
+The same font, size and scripts always make exactly the same file. It holds the picture of
+the letters, and their measures in a zTXt chunk of the PNG.

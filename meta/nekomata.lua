@@ -1716,6 +1716,17 @@ function input.touch_held(i) end
 ---@return boolean
 function input.touch_released(i) end
 
+---True while the player sees the touch overlay, the on-screen buttons and
+---sticks a game gets from `_config().touch_buttons` and `touch_stick`.
+---Check it each frame to name them in a hint, where
+---`input.mapping_for(action)` would name a key: in a browser the overlay
+---can appear while the game runs. Stays true when the player picks up a
+---gamepad, so check `input.last_source()` too. False in `_init`, on
+---native desktop, in `nekomata check`, and for the buttons the website
+---adds to a game that asks for no overlay.
+---@return boolean
+function input.touch_overlay_visible() end
+
 -- ## Input: keys
 
 ---@class Nekomata.Input
@@ -1800,17 +1811,6 @@ function input.touch_released(i) end
 ---@param key integer  one of the input.KEY_* constants
 ---@return boolean
 function input.key_pressed(key) end
-
----True while the player sees the touch overlay, the on-screen buttons and
----sticks a game gets from `_config().touch_buttons` and `touch_stick`.
----Check it each frame to name them in a hint, where
----`input.mapping_for(action)` would name a key: in a browser the overlay
----can appear while the game runs. Stays true when the player picks up a
----gamepad, so check `input.last_source()` too. False in `_init`, on
----native desktop, in `nekomata check`, and for the buttons the website
----adds to a game that asks for no overlay.
----@return boolean
-function input.touch_overlay_visible() end
 
 ---Returns true while the given keyboard key is held.
 ---

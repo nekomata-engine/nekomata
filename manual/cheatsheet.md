@@ -289,9 +289,8 @@ data.phrases.<name> -- A phrase: one track's steps, with its own step rate and t
 data.phrases.<name>.steps -- a step string such as "A3, -, C#4, &", or a table of them
 data.phrases.<name>.steps_per_beat? -- steps per beat of the song's tempo (default 4)
 data.phrases.<name>.instrument? -- the name of one of the song's instruments; optional when the first step names one
-data.phrases.<name>.steps[n] -- One step of a phrase's token array, as a table
-data.phrases.<name>.steps[n].note? -- a note ("A3"), "-" (rest) or "&" (tie)
-data.phrases.<name>.steps[n][1]? -- the note, written first instead of as note
+data.phrases.<name>.steps[n] -- One step of a phrase's token array, as a table ({ note = "A3", volume = 0.8 })
+data.phrases.<name>.steps[n].note -- a note ("A3"), "-" (rest) or "&" (tie)
 data.phrases.<name>.steps[n].volume? -- step volume, 0 to 1
 data.phrases.<name>.steps[n].cmd? -- step command in the first command column: type and two hex digits, "KIL03"
 data.phrases.<name>.steps[n].cmd2? -- step command in the second command column

@@ -1,42 +1,19 @@
 # Songs
 
-Synth music arranged as a **song** (ADR 0028): rows by up to 8 **tracks**,
-where each cell names a **chain** or is empty, a chain is a list of
-**phrases**, and a phrase is one track's steps with its own step rate and
-instrument. A song is written as data, the same shape a song file under
-`songs/` holds. Songs play on the **Music** bus (the pause-menu Music
-slider), keep time with the audio rather than the frame rate, and pause with
-the pause menu. The tools window's [Song tab](song-editor.md) writes song files you
-`require`.
+`song` plays music made of notes, on the instruments of the [synth](synth.md). A
+song is a Lua table. You can write it by hand, or in the tools window's
+[song editor](song-editor.md), which saves it as a file in `songs/` that you
+`require`. For music from audio files, see [Music files](sound-files.md).
 
-Rows line up in time (ADR 0036): every track plays the same row at the
-same time. A track plays its chain's entries in turn, each phrase
-transposed by its entry's `transpose`. A row lasts as long as its longest
-chain, in beats; a shorter chain starts again to fill the row and is cut
-off where the row ends. An empty song cell is silence for its row, so a
-track can come in late or drop out for a few rows, and a row of empty song
-cells takes no time.
+The parts of a song, from small to large:
 
-Each row can carry **row markers**, keys on its table beside its song cells,
-acting at the row's end: `loop_start = true` marks where a loop goes back
-to, `loop_back = true` sends play to the nearest loop start at or above
-it (or to row 0 without one), and `stop = true` ends the song. Without a
-marker play goes on to the next row, and after the last row the song
-stops. Several loop start and loop back pairs divide a song into
-sections: an intro, a loop, an ending.
-[`examples/sections`](https://github.com/nekomata-engine/nekomata/tree/main/examples/sections)
-plays a level song in sections and switches between them with `song.jump`.
-
-```lua
-rows = {
-  { "intro", "pad" },                       -- plays once
-  { "verse", "drums", loop_start = true },
-  { "chorus", "drums", loop_back = true },  -- back to the verse
-},
-```
-
-A song that still has the older `loop` field is an error; see
-[Migrating from `loop`](migrating.md#migrating-from-loop).
+- A **step** is a note, a rest or a tie.
+- A **phrase** is a list of steps for one track, with its own speed and
+  instrument.
+- A **chain** is a list of phrases, played one after the other.
+- A **row** has a place for a chain on each **track**, up to 8. This place is a
+  **song cell**. The tracks of a row play at the same time.
+- A **song** is a list of rows, played from top to bottom.
 
 ```lua
 local TUNE = {
@@ -46,7 +23,7 @@ local TUNE = {
     lead = { model = synth.VA, shape = synth.ADSR, volume = 0.35 },
   },
   phrases = {
-    -- Half-time bass under a lead in triplets.
+    -- Two steps a beat for the bass, three for the lead.
     ["01"] = { steps = "A2, -, E2, -", steps_per_beat = 2, instrument = "bass" },
     ["02"] = {
       -- The last step plays the bass, and so would any after it.
@@ -56,22 +33,22 @@ local TUNE = {
     },
   },
   chains = {
-    -- The bass, then the bass a fourth up: four beats on track 1.
+    -- The bass, then the same five semitones up: four beats.
     ["01"] = { "01", { phrase = "01", transpose = 5 } },
+    -- Two beats.
     ["02"] = { "02" },
   },
   rows = {
-    -- Row 1 lasts track 1's four beats, track 2's two-beat chain playing
-    -- twice under it; on row 2 track 1 rests for two beats, then the
-    -- song loops back to row 1.
+    -- Four beats, as long as chain 01. Chain 02 plays twice.
     { "01", "02" },
+    -- Track 1 rests for two beats. Then the song goes back to the first row.
     { false, "02", loop_back = true },
   },
 }
 
-TuneStale = true -- a live reload or reset re-runs this file
+TuneStale = true -- a live reload or a reset runs this line again
 
-function _update(dt)
+function _update()
   if TuneStale then
     Tune = song.compile(TUNE)
     song.play(Tune)
@@ -80,117 +57,206 @@ function _update(dt)
 end
 
 function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
   local _, _, step = song.position(Tune, 1)
-  if step then gfx.text("lead step " .. step, 4, 4) end
+  if step then gfx.text("lead step " .. step, 4, 4, gfx.COLOR_WHITE) end
 end
 ```
 
-- `song.compile(data)` — checks a song and returns an integer handle.
-  Everything is checked here, so a mistake shows up while you develop: an
-  unknown phrase, chain or instrument name, a bad step, or a row of more
-  than 8 tracks is an error that names what is wrong and where (`phrase
-  '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
-  track 2: unknown chain '04'`).
-  - `bpm` beats per minute (default `120`).
-  - `instruments` maps a name to an instrument: the same fields as
-    `synth.sfx` opts, often `require("instruments.<name>")` of an
-    instrument file.
-  - `phrases` maps a name to a phrase: `steps` (see "Steps" below);
-    `steps_per_beat` (default `4`); and `instrument`, the name of the
-    instrument it starts on. A step table can name one too
-    (`{ note = "C4", instrument = "bass" }`): see "An instrument per step"
-    below.
-  - `chains` maps a name to a list of entries, each a phrase's name or
-    `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
-    shifts every note of the phrase, up or down.
-  - `rows` is a list of rows, each a list of up to 8 song cells, left to right
-    (`song.play`, `song.jump`, `song.row` and `song.position` count them
-    from 0):
-    a chain's name, or `false` (or `""`) for an empty one, and the row
-    markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
-    Another key on a row, a marker that isn't a boolean, or a loop whose
-    rows hold no chain is an error naming the row.
-  - A song that still has the retired `loop` field is an error naming
-    `nekomata migrate` (see [Migrating from `loop`](migrating.md#migrating-from-loop)).
-- `song.play(handle, row)` — starts the song at once from row `row`,
-  0-based, or from its first row without one; a playing song plays on.
-  At most 8 songs play at once: playing another while 8 play does nothing
-  and logs a warning.
-- `song.jump(handle, row)` — moves a playing song to row `row`, 0-based,
-  when the row it's on ends, so a game changes section on the beat. The
-  jump wins over that row's `loop_back` and `stop`, and after it the
-  target row's own markers apply. A second jump before the row ends
-  replaces the first. On a song that isn't playing it does nothing.
-  Both `song.play` and `song.jump` raise an error on a row the song
-  doesn't have (`song.jump: row 4 is past the song's 3 rows (0 to 2)`).
-- `song.stop(handle)` — stops one song and releases its voices.
-- `song.stop_all()` — stops every song. Live reload and reset already call
-  it, and every handle is dead afterwards, so recompile (as above).
-- `song.row(handle)` — the row the song is on, 0-based, the same for
-  every track: nothing before it plays and once it has ended. Poll it to
-  sync to a section.
-- `song.position(handle, track)` — where track `track` (0 to 7, a row's
-  song cells from the left) is: the song's row, the entry of that row's chain,
-  and the step of that entry's phrase, all 0-based: the step that last
-  started, even when a `DEL` holds back what it plays or a `HOP` started
-  the phrase part-way in. Every track reports the same row. A track silent
-  on its row (an empty song cell, or after a `HOPFF`) gives `row, nil, nil`;
-  a song not yet played, one that has ended, or a dead handle gives
-  nothing. Safe to poll
-  each frame to sync visuals.
+A live reload and a [reset](live-reload.md#reset) stop every song, and the
+handles from before stop working. That's why the example compiles its song in
+`_update` when `TuneStale` is set.
 
-Each track plays its phrase at the phrase's `steps_per_beat` against the
-song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
-and one at 3 plays triplets. Every track starts on the same sample and
-keeps time on its own, so the tracks meet exactly on every beat, and every
-track starts the next row on the same sample. Once a song has ended, at a
-`stop` or after its last row, its handle goes.
-A chain whose phrases step at different rates stays on the beat too: each
-phrase starts exactly where the one before it ended. A `TPO` step command
-in any phrase sets the whole song's tempo, on every track, from its step on
-(see `TPO` under step commands).
+## Writing a song
 
-**An instrument per step.** A step table can name one of the song's
-instruments: `{ note = "G4", instrument = "bass" }`. The step plays it, and
-so does every step after it that names none, until a step names another.
-Before the first step that names one, the phrase plays its starting
-`instrument`; a phrase whose first step names one needs no starting one.
-Each time a phrase starts, it starts on its own instrument again,
-whichever its last pass, or the phrase before it, ended on, so a phrase
-sounds the same on its own as in a song. Every note retriggers on its
-instrument as usual: a tie (`"&"`) holds the note before it, on that
-note's instrument, and a `PSL` glides into its note, legato on the same
-instrument and from a fresh voice into another. A rest or tie can name an
-instrument too, for the notes after it. An unknown name is an error naming
-the step (`phrase '02': step 6: unknown instrument 'bas'`).
+`song.compile(data)` checks a song and returns its handle, an integer. A mistake
+in the song raises an error here, not while it plays: see [Errors](#errors).
 
-**Steps.** A phrase's `steps` is a **step string**: comma-separated tokens,
-one per step. A token is a note in scientific pitch (`"A3"`, `"C#4"`,
-`"Db4"`), a rest `"-"` (releases the voice), or a tie `"&"` (holds the
-previous note). It may instead be an array of tokens, where any element can be
-a step table such as `{ note = "A3", volume = 0.2, cmd = "PSL03" }`.
+The fields of `data`:
 
-- A glide between notes is the `PSL` step command on the note it glides into
-  (see [Step commands](step-commands.md)); `examples/glide.lua` plays a legato and a
-  retriggered line. The step slide (`slide = true`) is retired: a step with
-  `slide` is an error that says to run `nekomata migrate` (see
-  [Migrating from the step slide](migrating.md#migrating-from-the-step-slide)).
-- `volume` in a step table is the step's volume, a number from 0 to 1 that
-  scales the step's instrument volume: the step plays at instrument volume ×
-  step volume, so `1` (or no `volume`) plays at the instrument's level and
-  turning the instrument down turns every step down with it. A step can't be
-  louder than its instrument: for accents, set the instrument to the loudest
-  level and the other steps below it. On a note it holds for that note. On a
-  tie (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
-  that step on, ramping over about 5 ms; the pitch stays put, so a run of
-  ties can fade a long note. A tie with no note to hold (the first step, or
-  after a rest) does nothing. A `volume` that isn't a number from 0 to 1 is
-  an error naming the phrase and step.
-- `cmd`, `cmd2` and `cmd3` in a step table are the step's **step
-  commands**, one per **command column**, such as
-  `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
-  [Step commands](step-commands.md).
-- Use `shape = synth.ADSR` on an instrument to let tied notes ring out.
+- `bpm`: beats per minute (default `120`).
+- `instruments`: the instruments by name. Each has the fields that `synth.sfx`
+  takes, and is often `require("instruments.<name>")`, an instrument file.
+- `phrases`: the phrases by name. The fields of a phrase:
+  - `steps`: see [Steps](#steps).
+  - `steps_per_beat`: how many steps a beat has (default `4`).
+  - `instrument`: the name of the instrument it starts on. You can leave it out
+    when the first step [names one](#an-instrument-per-step).
+- `chains`: the chains by name. A chain is a list of 1 to 16 entries. An entry is
+  a phrase's name, or `{ phrase = "01", transpose = 5 }`. `transpose` moves each
+  note of the phrase up or down by whole semitones (default `0`).
+- `rows`: the rows. A row is a list of up to 8 song cells, one for each track from
+  the left. A cell is a chain's name, or `false` (or `""`) when it's empty. A row
+  can also have [row markers](#row-markers).
 
-`util.note(name)` and `util.midi_to_freq(midi)` expose the same pitch math
-for hand-rolled `synth` scheduling.
+The name of a phrase or a chain has 1 to 8 characters: `a-z`, `0-9` and `_`.
+
+## Playing a song
+
+Rows, tracks, chain entries and steps count from 0 in these functions.
+
+- `song.play(handle, row)` starts a song at once, from row `row` or from the first
+  one. A song that already plays goes on as it was. At most 8 songs play at the
+  same time: one more doesn't start, and logs a warning.
+- `song.jump(handle, row)` moves a playing song to row `row` when the current row
+  ends, so that the music changes on the beat. It wins over the current row's
+  `loop_back` and `stop`. The markers of the new row work as usual. A second jump
+  before the row ends replaces the first one. It does nothing when the song isn't
+  playing.
+- `song.stop(handle)` stops a song and releases its voices.
+- `song.stop_all()` stops every song.
+- `song.row(handle)` returns the row the song is on, which is the same for every
+  track. Use it to follow the song's sections. It returns nothing before the song
+  plays and after it has ended.
+- `song.position(handle, track)` returns where a track is: the row, the entry of
+  that row's chain, and the step of that entry's phrase. `track` is 0 to 7. Use it
+  to move something in time with the music.
+  - The step is the one that started last, also when a
+    [`DEL`](step-commands.md#del-delay) delays what it plays or a
+    [`HOP`](step-commands.md#hop-go-to-the-next-phrase) started the phrase in its
+    middle.
+  - A silent track returns `row, nil, nil`. A track is silent when its song cell
+    is empty, or after a `HOPFF`.
+  - It returns nothing before the song plays, after it has ended, and for a
+    handle that no longer works.
+
+You can call `song.row` and `song.position` in every frame.
+
+`song.play` and `song.jump` raise an error for a row that the song doesn't have
+(`song.jump: row 4 is past the song's 3 rows (0 to 2)`).
+
+A handle works until the song is stopped or has ended. To play the song again,
+compile it again.
+
+## Row markers
+
+Without markers, a song plays its rows once and stops after the last one. A
+**row marker** changes what happens at the end of its row. It is a key in the
+row's table, next to the song cells:
+
+- `loop_back = true`: go back to the nearest `loop_start` in this row or above it,
+  or to the first row when there is none.
+- `loop_start = true`: the row that a `loop_back` goes to.
+- `stop = true`: end the song.
+
+```lua
+rows = {
+  { "intro", "pad" },                       -- plays once
+  { "verse", "drums", loop_start = true },
+  { "chorus", "drums", loop_back = true },  -- back to the verse
+},
+```
+
+A song can have several loops, for example one for each part of a level. The
+[`sections` example](https://github.com/nekomata-engine/nekomata/tree/main/examples/sections)
+has an intro, two loops and an ending, and switches between them with
+`song.jump`.
+
+## How long a row lasts
+
+A row lasts as long as its longest chain, counted in beats. A shorter chain starts again until the
+row ends, and is cut off there. An empty song cell is silent for the whole row,
+so a track can start later or pause for a few rows. A row with only empty song
+cells takes no time.
+
+A [`HOP`](step-commands.md#hop-go-to-the-next-phrase) step command can shorten a
+chain, and with it the row.
+
+## Steps
+
+A phrase's `steps` is a **step string**, with commas between the steps:
+
+```lua
+steps = "A3, C#4, &, -"
+```
+
+- A note: its letter, `#` or `b` if it has one, and its octave, as in `"A3"`,
+  `"C#4"` or `"Db4"`. It starts the instrument again.
+- `"&"` is a **tie**: the note before it goes on.
+- `"-"` is a **rest**: the note before it is released.
+
+Or `steps` is a list, in which a step can also be a table:
+
+```lua
+steps = { "A3", { note = "C4", volume = 0.5, cmd = "PSL03" }, "&", "-" }
+```
+
+The fields of a step table:
+
+- `note`: a note, `"&"` or `"-"`, as above.
+- `volume`: a number from `0` to `1`, multiplied with the instrument's volume. A
+  step can't be louder than its instrument. For accents, give the instrument the
+  loudest level and the other steps a lower `volume`.
+  - On a note, it holds for that note.
+  - On a tie, it changes the volume of the note that goes on, over about 5 ms. A
+    row of ties can fade a long note this way. It does nothing when there is no
+    note to hold: on a first step, or after a rest.
+- `cmd`, `cmd2` and `cmd3`: up to three [step commands](step-commands.md), for
+  slides, arpeggios, delays and more.
+- `instrument`: see [below](#an-instrument-per-step).
+
+A tie holds a note only as long as its instrument sounds. For long notes, use an
+instrument with `shape = synth.ADSR`.
+
+To glide from one note to the next, use the
+[`PSL`](step-commands.md#psl-glide) step command on the second one. The
+[`glide` example](https://github.com/nekomata-engine/nekomata/blob/main/examples/glide.lua)
+plays two lines with it.
+
+## An instrument per step
+
+A step table can name one of the song's instruments:
+
+```lua
+{ note = "G4", instrument = "bass" }
+```
+
+This step and the ones after it play the instrument, until a step names another.
+When a phrase starts again, or another phrase starts, it starts on its own
+`instrument`. So a phrase always sounds the same, whatever played before it.
+
+- A tie goes on with the note before it, on that note's instrument. A rest or a
+  tie can name an instrument too, for the notes after it.
+- A `PSL` into a note on another instrument glides with a new voice.
+
+## Timing and volume
+
+- Each track plays its phrase at the phrase's own `steps_per_beat`. In one song, a
+  phrase with 2 is half as fast as one with 4, and one with 3 plays triplets.
+- All tracks start each row at exactly the same time, and meet on every beat. In a
+  chain, each phrase starts exactly where the one before it ended, also when
+  their speeds differ.
+- A [`TPO`](step-commands.md#tpo-tempo) step command changes the tempo of the
+  whole song.
+- Songs follow the audio, not the frame rate, so a slow frame doesn't disturb
+  them.
+- The pause menu's Music slider sets their volume, and the pause menu pauses them.
+
+To play notes with `synth.sfx` or `synth.music` yourself, `util.note(name)` gives
+the frequency of a note's name, and `util.midi_to_freq(midi)` that of a MIDI note
+number.
+
+## Errors
+
+The error of `song.compile` says what is wrong and where, for example
+`phrase '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'` or
+`row 1, track 2: unknown chain '04'`. Rows, tracks, entries and steps count from 1
+in these. Only in an error about a row's marker or another of its keys does the
+row count from 0, as in `song.play`.
+
+These are errors:
+
+- A phrase, chain or instrument that the song doesn't have
+  (`phrase '02': step 6: unknown instrument 'bas'`), or a sample without a file.
+- A name of a phrase or chain that isn't allowed.
+- A `bpm` or `steps_per_beat` that isn't above 0.
+- A phrase without steps, or without an instrument for its first step.
+- A note, `volume` or step command that isn't allowed.
+- A chain without entries or with more than 16, or a `transpose` that isn't a
+  whole number.
+- A song without rows, or a row of more than 8 tracks.
+- An unknown key in a row, or a marker that isn't `true` or `false`.
+- A `loop_back` when no row of its loop has a chain.
+- The older fields `loop` in a song and `slide` in a step. `nekomata migrate`
+  replaces them: see [Migrating from `loop`](migrating.md#migrating-from-loop) and
+  [Migrating from the step slide](migrating.md#migrating-from-the-step-slide).

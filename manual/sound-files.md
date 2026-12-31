@@ -1,34 +1,67 @@
 # Music files
 
-Background music streamed from disk (or the fused bundle). Only one track plays
-at a time; calling `play`, `loop`, or `play_ex` while another is playing stops
-the old one first.
+`music` plays music from the audio files in the project's `music/` folder. One
+track plays at a time. For music made of notes and instruments, see
+[Songs](songs.md).
 
-- `music.play(name)` — play `music/<name>.<ext>` once and stop at the end.
-- `music.loop(name)` — play and loop forever.
-- `music.stop()` — stop whatever's playing. No-op if nothing is.
-- `music.play_ex(name, volume, pitch, pan, loop)` — play with explicit initial
-  params. `loop` is a boolean (`true` to loop forever, `false` to play once).
-  `volume` is a `0..1` multiplier on the pause-menu music volume, `pitch` a
-  speed multiplier (`1.0` as recorded, `2.0` an octave up) and `pan` `-1..1`
-  (left to right). The chosen volume / pitch / pan become
-  the initial values that subsequent `music.mutate` calls modulate from.
-- `music.mutate(volume, pitch, pan)` — modulate the **currently playing**
-  track's params in place. Replace semantics: each call sets the absolute
-  values, no stacking. No-op when nothing is playing. Use this for ducking music
-  under dialogue, pitch-warping during hitstun, and fade-outs on death. Volume /
-  pitch / pan ranges match `music.play_ex`. The engine doesn't expose getters by
-  design. Track values in your own game state if you want to tween (see
-  `examples/music`).
+This plays `music/theme.ogg` in a loop, and makes it quieter while a button is
+held:
 
-All four play / loop / stop / play_ex calls are callable from `_init`, so a
-title track can start the moment the window opens (no one-frame gap waiting for
-`_update`).
+```lua
+function _init()
+  State = { volume = 1 }
+  music.loop("theme")
+end
 
-Recognized extensions: `.ogg`, `.mp3`, `.wav`, `.flac`. **OGG is recommended for
-music as they're small and cross-platform.**
+function _update(dt)
+  local target = input.held(input.BTN1) and 0.3 or 1
+  State.volume = util.approach(State.volume, target, dt * 2)
+  music.mutate(State.volume, 1, 0)
+end
 
-The file stem is the name; `music/intro.ogg` is `music.play("intro")`. Music
-lives in a separate directory from `sfx/` because the formats and lifetimes
-differ: a sample is loaded fully into memory and played by the synth's mixer,
-music is decoded incrementally on the audio thread.
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  gfx.text("hold BTN1: quieter", 4, 4, gfx.COLOR_WHITE)
+end
+```
+
+A track's name is its file's name without the extension: `music/intro.ogg` is
+`"intro"`. Starting a track stops the one that plays, also when it is the same
+one. A name that has no file does nothing. You can start a track in `_init`, so
+that it plays from the moment the window opens.
+
+- `music.play(name)` plays a track once and stops at its end.
+- `music.loop(name)` plays a track over and over.
+- `music.stop()` stops the music. It does nothing when no music plays.
+- `music.play_ex(name, volume, pitch, pan, looping)` plays a track with these
+  values from the start:
+  - `volume`: `0..1`, multiplied with the pause menu's Music volume.
+  - `pitch`: a speed multiplier. `1` is as recorded, `2` is twice as fast and an
+    octave up.
+  - `pan`: `-1..1`, from left to right. `0` is the center.
+  - `looping`: `true` to play over and over, `false` to play once.
+- `music.mutate(volume, pitch, pan)` changes the track that plays, with the same
+  ranges. It does nothing when no music plays. Use it to lower the music under
+  dialogue, to bend its pitch during a hitstun, or to fade it out on a death.
+
+Each call of `music.mutate` sets all three values. They replace the ones from
+`music.play_ex` or the call before, and don't add up with them. No function reads
+them back, so keep them in your own `State` when you change them over time. The
+[`music` example](https://github.com/nekomata-engine/nekomata/tree/main/examples/music)
+does this for all three.
+
+The pause menu pauses the music. A [reset](live-reload.md#reset) doesn't stop
+it. Saving, adding or removing a file in `music/` while `nekomata dev` runs loads
+the files again and stops the music.
+
+## File formats
+
+The formats are `.ogg`, `.mp3`, `.wav` and `.flac`. Use `.ogg` when you can: its
+files are small, and it works on every platform.
+
+Music is decoded little by little while it plays. A [sample](samples.md) from
+`sfx/` is decoded as a whole and played by the synth, which suits short sounds.
+That's why the two have a folder each.
+
+On the web and on Android, a frame that takes too long can leave a gap in the
+music. On desktop the music plays on.

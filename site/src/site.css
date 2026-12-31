@@ -232,10 +232,17 @@ section > .cards + p { margin: 0; }
 .arrows .key-down { grid-area: down; }
 .arrows .key-left { grid-area: left; }
 .arrows .key-right { grid-area: right; }
-.letters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-left: auto; max-width: 260px; }
-.letters button { min-width: 56px; height: 56px; }
-.letters:has(:nth-child(5)) { gap: 8px; }
-.letters:has(:nth-child(5)) button { min-width: 50px; height: 50px; padding: 0; font-size: 14px; }
+.letters { --size: 56px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-left: auto; max-width: 260px; }
+.letters button { min-width: var(--size); height: var(--size); }
+.letters:has(:nth-child(5)) { --size: 50px; gap: 8px; }
+.letters:has(:nth-child(5)) button { padding: 0; font-size: 14px; }
+/* Up to eight fit beside the arrows at full size, but not on a phone. */
+@container (min-width: 416px) {
+  .letters:not(:has(:nth-child(9))) { --size: 56px; gap: 10px; }
+}
+@media (min-width: 481px) and (min-height: 481px) {
+  .screen:fullscreen .letters:not(:has(:nth-child(9))) { --size: 56px; gap: 10px; }
+}
 @media (max-width: 400px) { .pad { padding-inline: 0; gap: 8px; } }
 /* The pause button is between the arrows and the letters. A narrow strip has
    no room there, so it's in the corner of the running game's picture. */

@@ -136,8 +136,13 @@ actions, so read `input.BTN1` and the others in your game, not only raw keys lik
 `input.KEY_SPACE`.
 
 Without `touch_buttons` or `touch_stick`, the site guesses: it adds a button for
-each input that your code names, and leaves out all raw keys if there are more
-than 8. It also adds a pause button for the pause menu.
+each action, letter, digit, Space, Enter and Esc that your code names, and
+leaves out all raw keys if there are more than 8. It also adds a pause button for
+the pause menu, but not to a game with `pause_menu = false` in its `_config`.
+Give that game its own way to pause by touch.
+
+These buttons press the engine's default keys. If your game sets `default_keys`,
+set `touch_buttons` too, or they press the wrong ones.
 
 If your game is played by touching the picture, list its `touch` controls in
 `item.json`, as in [Covers](#covers). Then the site adds no buttons. A game that

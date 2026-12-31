@@ -4,7 +4,7 @@
 //! `nekomata refresh` print. The jobs themselves are nekomata's
 //! `game-check.yml` and `game-release.yml`, which the workflow calls.
 
-use super::{MANUAL, Ownership, TemplateFile};
+use super::{Ownership, TemplateFile};
 use std::fs;
 use std::path::Path;
 
@@ -33,13 +33,14 @@ pub(super) struct Additions {
 pub(super) fn additions(dir: &Path, engine_version: &str) -> Additions {
     let mut additions = Additions::default();
     if is_in_subfolder(dir) {
-        additions.notes.push(format!(
+        additions.notes.push(
             "nothing written for GitHub: it only reads workflows at the root of a repository, \
              and this game is in a subfolder of one. If the game gets a repository of its own, \
              run `git init` in its folder and then this command again. If not, add the workflow \
-             at the root by hand: \"Checking a game on GitHub\" in {MANUAL} has it, with a \
+             at the root by hand: manual/github.md, \"Checking a game on GitHub\", has it, with a \
              `folder` setting."
-        ));
+                .into(),
+        );
         return additions;
     }
 
@@ -223,23 +224,26 @@ pub(super) fn release_hint(dir: &Path) -> Option<String> {
         "{WORKFLOWS}/{file} checks this game but nothing releases it. To release each new \
          version, add this job to it, with the file that has your `VERSION = \"1.2.3\"` line as \
          `version_file`. It releases on a push to the main branch, so the workflow has to run on \
-         those (\"Releasing a game on GitHub\" in {MANUAL}):\n\n{job}\n"
+         those (manual/github.md, \"Releasing a game on GitHub\"):\n\n{job}\n"
     ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CodeEditor, MANUAL_MD, run};
+    use super::super::{CodeEditor, run};
     use super::*;
+    use crate::manual_tests::chapter;
     use tempfile::tempdir;
 
     fn init_on_github(dir: &Path) {
         run(dir.to_str().unwrap(), None, true).unwrap();
     }
 
-    /// The first YAML block under a heading of the manual.
+    /// The first YAML block under a heading of the manual's chapter.
     fn manual_yaml(heading: &str) -> &'static str {
-        let (_, section) = MANUAL_MD.split_once(&format!("\n{heading}\n")).unwrap();
+        let (_, section) = chapter("github")
+            .split_once(&format!("\n{heading}\n"))
+            .unwrap();
         let (_, block) = section.split_once("```yaml\n").unwrap();
         block.split_once("```").unwrap().0
     }
@@ -252,8 +256,8 @@ mod tests {
             fs::read_to_string(dir.path().join(WORKFLOW)).unwrap(),
             format!(
                 "{}{}",
-                manual_yaml("### Checking a game on GitHub"),
-                manual_yaml("### Releasing a game on GitHub")
+                manual_yaml("## Checking a game on GitHub"),
+                manual_yaml("## Releasing a game on GitHub")
             )
         );
     }
@@ -405,7 +409,7 @@ mod tests {
         init_on_github(dir.path());
         assert_eq!(
             fs::read_to_string(dir.path().join(WORKFLOW)).unwrap(),
-            manual_yaml("### Checking a game on GitHub")
+            manual_yaml("## Checking a game on GitHub")
         );
     }
 
@@ -426,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_game_that_is_checked_but_not_released_gets_the_manuals_release_job() {
-        let job = manual_yaml("### Releasing a game on GitHub");
+        let job = manual_yaml("## Releasing a game on GitHub");
         for name in ["check.yml", "tests.yaml"] {
             let hint = hint_for_workflows(&[(name, CHECKS)]).expect(name);
             assert!(hint.contains(name), "{hint}");

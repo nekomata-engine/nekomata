@@ -1,7 +1,7 @@
 name: game check
 
 # Reusable: tests a game in its own repository, without a window. Games call
-# it at @main (NEKOMATA_MANUAL.md, "Checking a game on GitHub"), so its inputs
+# it at @main (manual/github.md, "Checking a game on GitHub"), so its inputs
 # have to keep working. ci.yml tries it on an example.
 
 on:

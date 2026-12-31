@@ -12,7 +12,7 @@ export
 ├── snake-macos.zip          # macOS universal (arm64 + x86_64) fused exe
 ├── snake-windows.zip        # Windows x86_64 fused exe
 ├── snake-web.zip            # web export: index.html + nekomata.{js,wasm} + game.neko
-├── snake-android.apk        # Android APK (see Android below)
+├── snake-android.apk        # Android APK (see the Android chapter)
 └── snake.neko              # portable bundle (nekomata run snake.neko)
 ```
 

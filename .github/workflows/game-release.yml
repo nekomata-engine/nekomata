@@ -1,7 +1,7 @@
 name: game release
 
 # Reusable: releases a game in its own repository when the version written in
-# its code has no tag yet. Games call it at @main (NEKOMATA_MANUAL.md,
+# its code has no tag yet. Games call it at @main (manual/github.md,
 # "Releasing a game on GitHub"), so its inputs have to keep working. ci.yml
 # tries it here.
 #

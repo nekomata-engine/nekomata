@@ -370,6 +370,7 @@ td code { overflow-wrap: normal; }
 .board h3 { font-size: 32px; margin-bottom: 8px; }
 .board .sound { background: #2a3963; }
 
+.sheet h1 + .prose { margin-top: 14px; }
 .sheet section { margin-top: 36px; }
 .sheet h2 { font-size: 32px; margin-bottom: 10px; }
 .sheet dl { margin: 0; }

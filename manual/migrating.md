@@ -45,7 +45,7 @@ never followed the note, so its part is pinned and drops its `slide`.
 Before step commands, a pattern step glided with `slide = true` (ADR 0016):
 on a note a retriggered glide over the instrument's `slide_ms`, set beside
 `parts`, and on a tie a legato glide to the next note over one step. The
-`PSL` step command does both now (ADR 0025): see "Step commands". A step with
+`PSL` step command does both now (ADR 0025): see [Step commands](step-commands.md). A step with
 `slide`, in a song or a pattern file, is an error that
 says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
 

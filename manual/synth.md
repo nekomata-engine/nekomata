@@ -21,7 +21,7 @@ difference; pick the one that matches how a player thinks of the sound, so the
 right slider controls it. All `opts` fields are optional:
 
 - `model` (integer): the model constant the voice plays (default `synth.VA`;
-  see [Models](models.md) below). Any other number is an error.
+  see [Models](models.md)). Any other number is an error.
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
   each (default `0.5`).
 - `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](models.md)).
@@ -43,7 +43,7 @@ right slider controls it. All `opts` fields are optional:
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
   `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
   song's glide between notes is a different thing: the `PSL` step command
-  (see "Step commands").
+  (see [Step commands](step-commands.md)).
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
 - `mods` (list): up to four modulators, in place of the envelope and slide
   above (see [Modulators](#modulators) below).

@@ -27,8 +27,6 @@ const STAND_INS_DIR: &str = "examples/presets/sfx";
 const WORDS_DIR: &str = "examples/presets/words";
 /// The folder of the manual's chapters, under the crate root and in a project.
 const MANUAL_DIR: &str = "manual";
-/// The manual's contents page, under the crate root.
-const MANUAL_CONTENTS: &str = "NEKOMATA_MANUAL.md";
 
 fn main() {
     cfg_aliases! {
@@ -43,6 +41,7 @@ fn main() {
     println!("cargo:rerun-if-changed={PRESETS_DIR}");
     println!("cargo:rerun-if-changed={STAND_INS_DIR}");
     println!("cargo:rerun-if-changed={WORDS_DIR}");
+    println!("cargo:rerun-if-changed={MANUAL_DIR}");
     let stem = |stem: &str| stem.to_string();
     write_embedded(
         PRESETS_DIR,
@@ -53,24 +52,13 @@ fn main() {
     );
     write_embedded(STAND_INS_DIR, "wav", "include_bytes", "stand_ins.rs", stem);
     write_embedded(WORDS_DIR, "lua", "include_str", "factory_words.rs", stem);
-    write_manual_chapters();
-}
-
-/// Writes `$OUT_DIR/manual_chapters.rs`: no chapters while the manual is one
-/// file.
-fn write_manual_chapters() {
-    let out_file = "manual_chapters.rs";
-    if Path::new(MANUAL_DIR).is_dir() {
-        println!("cargo:rerun-if-changed={MANUAL_DIR}");
-        write_embedded(MANUAL_DIR, "md", "include_str", out_file, |stem| {
-            format!("{MANUAL_DIR}/{stem}.md")
-        });
-    } else {
-        // Watching a folder that doesn't exist would rerun this on every
-        // build. The first chapters change the contents page too.
-        println!("cargo:rerun-if-changed={MANUAL_CONTENTS}");
-        write_out(out_file, "&[]\n");
-    }
+    write_embedded(
+        MANUAL_DIR,
+        "md",
+        "include_str",
+        "manual_chapters.rs",
+        |stem| format!("{MANUAL_DIR}/{stem}.md"),
+    );
 }
 
 /// Writes `$OUT_DIR/<out>`: a slice of the `name` (made from the stem) and
@@ -117,12 +105,7 @@ fn write_embedded(
         out.push_str(&format!("    ({name:?}, {include}!({path:?})),\n"));
     }
     out.push_str("]\n");
-    write_out(out_file, &out);
-}
-
-/// Writes `text` to `$OUT_DIR/<out_file>`.
-fn write_out(out_file: &str, text: &str) {
     let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    std::fs::write(Path::new(&out_dir).join(out_file), text)
+    std::fs::write(Path::new(&out_dir).join(out_file), out)
         .unwrap_or_else(|e| panic!("can't write {out_file}: {e}"));
 }

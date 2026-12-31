@@ -171,7 +171,7 @@ previous note). It may instead be an array of tokens, where any element can be
 a step table such as `{ note = "A3", volume = 0.2, cmd = "PSL03" }`.
 
 - A glide between notes is the `PSL` step command on the note it glides into
-  (see "Step commands"); `examples/glide.lua` plays a legato and a
+  (see [Step commands](step-commands.md)); `examples/glide.lua` plays a legato and a
   retriggered line. The step slide (`slide = true`) is retired: a step with
   `slide` is an error that says to run `nekomata migrate` (see
   [Migrating from the step slide](migrating.md#migrating-from-the-step-slide)).
@@ -189,7 +189,7 @@ a step table such as `{ note = "A3", volume = 0.2, cmd = "PSL03" }`.
 - `cmd`, `cmd2` and `cmd3` in a step table are the step's **step
   commands**, one per **command column**, such as
   `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
-  "Step commands" below.
+  [Step commands](step-commands.md).
 - Use `shape = synth.ADSR` on an instrument to let tied notes ring out.
 
 `util.note(name)` and `util.midi_to_freq(midi)` expose the same pitch math

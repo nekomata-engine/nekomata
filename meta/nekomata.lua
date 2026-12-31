@@ -782,7 +782,7 @@ function music.mutate(volume, pitch, pan) end
 ---Every part plays a model (below). The waveform constants of before
 ---instruments (`synth.SINE`, `SAW`, `SQUARE`, `NOISE`, `TRIANGLE`) are
 ---gone: reading one is an error that says how to migrate (`nekomata
----migrate`, and NEKOMATA_MANUAL.md, "Migrating from patches").
+---migrate`, and manual/migrating.md, "Migrating from patches").
 ---
 ---Envelope (amplitude) shapes:
 ---
@@ -1368,7 +1368,7 @@ song = {}
 ---and `PVX` count as one); different types all apply. A step has six
 ---**ticks**. The 20 types: `ARP` `ARC` `RET` `DEL` `KIL` `OFF` `CHA` `HOP`
 ---`TPO` `PIT` `PSL` `PBN` `PVB` `PVX` `HAR` `TBR` `MOR` `CUT` `RES` `AUX`;
----the manual's "Step commands" says what each does. A
+---manual/step-commands.md says what each does. A
 ---**glide** is `PSL` on a note: it glides in from the pitch the track last
 ---played over that many ticks. The step slide (`slide = true`) is retired:
 ---a step with `slide` is an error that says to run `nekomata migrate`.

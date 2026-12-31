@@ -15,6 +15,7 @@ import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
 import { forwardPage, forwardScript, newAddress } from "../lib/moved.mjs";
 import { leftOutWarning, touchButtons } from "../lib/pad.mjs";
+import { cheatsheetPage } from "../lib/pages.mjs";
 import { wavPeaks } from "../lib/wav.mjs";
 import { readBundle, writeBundle } from "../src/bundle.mjs";
 import { highlight } from "../src/highlight.mjs";
@@ -147,6 +148,9 @@ test("a chapter's page has its sections, and its own heading only as the page's 
 });
 
 test("the cheatsheet chapter fills the cheatsheet's page", () => {
+  const page = chapters({ files: { cheatsheet: "# Cheatsheet\n\n<!-- Generated. -->\n\nA `?` marks `<name>`. See [tone](synth.md#tone).\n\n```lua\n-- Graphics\n\ngfx.clear(color) -- wipe\n```\n" } });
+  assert.equal(String(page.cheatsheetIntro), '<p>A <code>?</code> marks <code>&lt;name&gt;</code>. See <a href="synth.html#tone">tone</a>.</p>');
+  assert.match(String(cheatsheetPage({ ...page, version: "5.0.0" })), /<h1 id="cheatsheet">Cheatsheet<\/h1>\s*<div class="prose"><p>A /);
   assert.deepEqual(chapters().cheatsheet, [{ title: "Graphics", entries: [{ text: "gfx.clear(color)", note: "wipe" }] }]);
   assert.throws(() => chapters({ files: { cheatsheet: "# Cheatsheet\n\nNone.\n" } }), /cheatsheet\.md needs/);
 });

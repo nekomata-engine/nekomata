@@ -73,6 +73,10 @@ export const ADDRESSES = {
 export const MOVES = {
   "graphics#custom-fonts-fontpng": "fonts",
   "graphics#3d-with-a-triangle-batch": "3d",
+  "project-layout#nekomata-in-your-code-editor": "code-editors",
+  // The chapter's title has the same text, and comes first.
+  "connections#connections": "connections#connections-1",
+  "credits-and-license#developing": "credits-and-license",
   // By its text, "Songs" would be the chapter about the song functions.
   "tools#songs": "song-editor",
 };

@@ -18,7 +18,8 @@ my_game/
   .nekomata-version  -- written by init --github, then yours: the version GitHub checks the game on
   meta/
     nekomata.lua     -- written by init, updated by refresh: API type stubs
-  NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
+  NEKOMATA_MANUAL.md -- written by init, updated by refresh: the contents page of this manual
+  manual/            -- written by init, updated by refresh: its chapters
   NEKOMATA_AGENTS.md -- written by init, updated by refresh: guidance for coding agents
   AGENTS.md          -- written by init, then yours: your notes for agents (see Working with Coding Agents)
   CLAUDE.md          -- written by init, then yours: points Claude Code at AGENTS.md
@@ -61,7 +62,7 @@ Run with:
 - `nekomata init path/to/new_game` bootstraps a project: `main.lua` (with
   `_init` / `_update` / `_draw` stubs), `.luarc.json` and `meta/nekomata.lua`
   (the API type stubs) for Lua LSP support, `.gitignore`, `NEKOMATA_MANUAL.md`
-  (a copy of these docs), guidance for coding agents (see
+  and `manual/` (a copy of these docs), guidance for coding agents (see
   [Working with Coding Agents](coding-agents.md)), and empty `sfx/`,
   `music/`, `data/`, `images/` folders.
   Run it again in an existing project to add the files it lacks; it never
@@ -98,7 +99,7 @@ Run with:
   song editors, palette, sheet editor, animation editor, save inspector).
   Pass an instrument, song or animation file to open it right away, as in
   `nekomata tools path/to/my_game/songs/boss.lua`.
-  See the **Tools** section below.
+  See [Tools window](tools.md).
 - `nekomata lsp` is for your code editor to run, not you: it marks script
   errors, completes asset names, shows your images and your palette's colors and
   opens files in the tools window. See

@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn the_docs_list_every_name_a_layout_can_use() {
         let meta = include_str!("../meta/nekomata.lua");
-        let manual = include_str!("../NEKOMATA_MANUAL.md");
+        let manual = include_str!("../manual/input.md");
         let quoted = |line: &str| -> Vec<String> {
             line.split('"')
                 .skip(1)

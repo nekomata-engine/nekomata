@@ -161,7 +161,7 @@ primitives. `tri_batch` takes its `alpha` in its options.
   `COLOR_RED`, `COLOR_ORANGE`, `COLOR_YELLOW`, `COLOR_GREEN`, `COLOR_BLUE`,
   `COLOR_INDIGO`, `COLOR_PINK`, `COLOR_PEACH` — palette slot indices `1..16`,
   matching `gfx.spr` and Lua's array convention. The RGB at each slot is the
-  default Pico-8 palette unless a `palette.png` overrides it (see below). The
+  default Pico-8 palette unless a `palette.png` overrides it (see [Palettes](palettes.md)). The
   constants are slot indices, not RGB promises: if you swap palettes,
   `gfx.COLOR_RED` still resolves through slot 9, but its actual color depends on
   the active palette.

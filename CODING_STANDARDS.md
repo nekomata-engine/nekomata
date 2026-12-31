@@ -45,7 +45,8 @@ cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in
 - Doc comments describe the current behaviour. When a diff changes what a
   function does, its doc comment and the module's `//!` header change with
   it: hunt for sentences the diff made false.
-- A user-facing change updates `NEKOMATA_MANUAL.md`.
+- A user-facing change updates its chapter of the manual, in `manual/`. A new
+  chapter also gets its line on the contents page, `NEKOMATA_MANUAL.md`.
 - A change that settles or reverses something an ADR records updates that
   ADR's consequences (`docs/adr/`).
 - Names in code, tests and docs use `GLOSSARY.md`'s terms.

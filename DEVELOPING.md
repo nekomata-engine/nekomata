@@ -103,11 +103,26 @@ into the template, `about.md.hbs`, under "Ported code".
 Documentation is written in Markdown. It's formatted with `deno fmt`, but it's
 not a huge deal if there's drift there, so CI doesn't enforce this.
 
-`NEKOMATA_MANUAL.md` is the user manual. `nekomata init` and `nekomata refresh`
-copy it into game projects under the same name, so each project carries the
-manual for the version of Nekomata that built it. Document user-facing changes
-there. Its cheatsheet is made from `meta/nekomata.lua`: run `just cheatsheet`
-after a change to that file. `README.md` is the repo's front page: a pitch, install and hello world
+The user manual is the chapters in `manual/`, one file for each subject, and their
+contents page, `NEKOMATA_MANUAL.md`. `nekomata init` and `nekomata refresh` copy
+them into game projects under the same names, so each project carries the manual
+for the version of Nekomata that built it. Document user-facing changes in the
+chapter they belong to.
+
+- Every `.md` file in `manual/` is a chapter, and has its line on the contents page,
+  under its group: `- [Title](manual/<name>.md): Description.` The title is the
+  chapter's `#` heading too. The website takes the order, groups, titles and
+  descriptions from there, and a chapter's file name is its address: see
+  [site/README.md](site/README.md#the-manuals-contents-page).
+- Link to another chapter with `other.md` or `other.md#heading`, and to anything
+  else in this repository with its full address: a project doesn't have it.
+- `src/manual_tests.rs` checks the links, and every chapter and heading that an
+  engine message, the agent guidance, a README or a skill names. It finds a heading
+  named right after its file, as in `manual/migrating.md, "Migrating from patches"`.
+- `manual/cheatsheet.md` is made from `meta/nekomata.lua`: run `just cheatsheet`
+  after a change to that file.
+
+`README.md` is the repo's front page: a pitch, install and hello world
 that link into the manual. It names no version, so releases don't touch it.
 
 `CHANGELOG.md` contains a list of changes for each version. It is generated
@@ -194,8 +209,8 @@ build (`just build-vscode`) takes the file from there.
 - The default values must run in a new project. `src/snippet_tests.rs` inserts
   each snippet into one and runs `nekomata check` on it, looks for engine names
   that don't exist, and live-reloads them all together. A new snippet needs its
-  line in `SNIPPETS` there, which says where it goes, and a row in the manual's
-  "Completion snippets".
+  line in `SNIPPETS` there, which says where it goes, and a row in
+  `manual/code-editors.md`, "Completion snippets".
 - `just lint-lua` doesn't read them, so check the Lua style by eye.
 
 ## Font and cat art
@@ -489,8 +504,8 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   `web`, `web-smoke` and `android`. A PR is compared with the base branch as it is
   now (the first parent of GitHub's merge commit), so commits merged into
   `main` after the PR opened don't count as its changes.
-  `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
-  so changing them runs everything. So does changing the "Share a game" form
+  `NEKOMATA_MANUAL.md`, `manual/` and `THIRD_PARTY_LICENSES.md` are compiled into the
+  binary, so changing them runs everything. So does changing the "Share a game" form
   (`nekomata share` fills in its fields), and the completion snippets
   (`editors/snippets/`) or a plug-in's copy: the engine's tests run them.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
@@ -634,7 +649,7 @@ The steps:
 10. Run `just licenses` to regenerate `THIRD_PARTY_LICENSES.md` from the current
     `Cargo.lock`. Review the diff and commit it. (See
     [Third-party licenses](#third-party-licenses) for setup.)
-11. Update the current version in NEKOMATA_MANUAL.md
+11. Update the "Latest release" line in `manual/getting-started.md`
 12. Run `just changelog --tag vX.Y.Z` to generate the new version's section,
     commit it as `chore(release): vX.Y.Z`, and tag that commit before pushing
     (the drift check only matches once the tag exists; the release commit

@@ -28,10 +28,11 @@ function Hud.watch_touch()
 end
 
 -- Whether the player sees the touch overlay, which a game has if its _config sets
--- `touch_buttons`. On Android it's there from the start. The engine counts it as
--- a keyboard, so `input.mapping_for` would name a key.
+-- `touch_buttons` or `touch_stick`. On Android it's there from the start. The
+-- engine counts it as a keyboard, so `input.mapping_for` would name a key.
 local function is_on_touch()
-  return (was_touched or neko.PLATFORM == "android") and _config().touch_buttons ~= nil
+  local has_overlay = _config().touch_buttons or _config().touch_stick
+  return has_overlay and (was_touched or neko.PLATFORM == "android")
     and input.last_source() ~= input.SOURCE_GAMEPAD
 end
 
@@ -44,7 +45,10 @@ function Hud.button(action)
 end
 
 function Hud.stick()
-  if is_on_touch() then return "D-pad" end
+  if is_on_touch() then
+    local stick = _config().touch_stick
+    return (stick == "left" or stick == "both") and "Stick" or "D-pad"
+  end
   return input.last_source() == input.SOURCE_GAMEPAD and "Left stick" or "WASD"
 end
 

@@ -938,8 +938,8 @@ impl InputState {
     }
 
     /// Folds the **touch overlay**'s presses into this snapshot: its
-    /// action bits join the key and pad bits, its touch stick (while
-    /// a finger holds it) is stick 2, the fingers it owns
+    /// action bits join the key and pad bits, a touch stick (while a
+    /// finger holds it) is stick 1 or 2, the fingers it owns
     /// disappear from `input.touch*`, and when it owns the finger behind
     /// the web's synthesised mouse the left button reads as untouched.
     pub fn apply_overlay(&mut self, presses: &OverlayPresses) {
@@ -953,11 +953,9 @@ impl InputState {
         {
             self.analog = fallback;
         }
-        // A finger on the touch stick is stick 2 whatever the source:
-        // the player is touching it right now.
-        if let Some(stick) = presses.stick {
-            self.analog.sticks[1] = stick;
-        }
+        // A finger on a touch stick wins whatever the source: the player
+        // is touching it right now.
+        self.analog = self.analog.with_touch_sticks(presses.sticks);
         self.clear_touches(presses.owned);
         if presses.owns_mouse {
             self.mouse_left_down = false;
@@ -2123,7 +2121,7 @@ mod tests {
             owned,
             owns_mouse: false,
             pause_pressed: false,
-            stick: None,
+            sticks: [None; 2],
         }
     }
 
@@ -2151,13 +2149,13 @@ mod tests {
         assert_eq!(state.stick(2.0), Some((1.0, 0.0)));
     }
 
-    /// A finger on the touch stick is stick 2, over the arrows; with
+    /// A finger on the right touch stick is stick 2, over the arrows; with
     /// no finger on it the arrows stay.
     #[test]
-    fn the_touch_stick_drives_stick_two() {
+    fn the_right_touch_stick_drives_stick_two() {
         let mut state = InputState::with_sticks_for_test([(0.0, 0.0), (1.0, 0.0)]);
         state.apply_overlay(&OverlayPresses {
-            stick: Some((0.25, -0.5)),
+            sticks: [None, Some((0.25, -0.5))],
             ..overlay(action_bit(ACTION_UP), 0, 0, 0b1)
         });
         assert_eq!(state.stick(1.0), Some((0.0, -1.0)));
@@ -2167,15 +2165,34 @@ mod tests {
         assert_eq!(resting.stick(2.0), Some((1.0, 0.0)));
     }
 
-    /// A finger on the touch stick wins over a pad's right stick too.
+    /// A finger on the left touch stick is stick 1, as far as it's tilted:
+    /// the directions it holds don't make it a full one.
     #[test]
-    fn the_touch_stick_wins_over_a_pad() {
+    fn the_left_touch_stick_drives_stick_one_with_its_own_tilt() {
+        for last_source in [InputSource::Keyboard, InputSource::Gamepad] {
+            let mut state = InputState {
+                last_source,
+                ..InputState::with_sticks_for_test([(-1.0, 0.0), (1.0, 0.0)])
+            };
+            state.apply_overlay(&OverlayPresses {
+                sticks: [Some((0.25, 0.0)), None],
+                ..overlay(action_bit(ACTION_RIGHT), 0, 0, 0b1)
+            });
+            assert_eq!(state.stick(1.0), Some((0.25, 0.0)));
+            assert_eq!(state.stick(2.0), Some((1.0, 0.0)));
+            assert!(state.action_down(ACTION_RIGHT));
+        }
+    }
+
+    /// A finger on the right touch stick wins over a pad's right stick too.
+    #[test]
+    fn the_right_touch_stick_wins_over_a_pad() {
         let mut state = InputState {
             last_source: InputSource::Gamepad,
             ..InputState::with_sticks_for_test([(0.5, 0.0), (0.0, 1.0)])
         };
         state.apply_overlay(&OverlayPresses {
-            stick: Some((-1.0, 0.0)),
+            sticks: [None, Some((-1.0, 0.0))],
             ..overlay(0, 0, 0, 0b1)
         });
         assert_eq!(state.stick(1.0), Some((0.5, 0.0)));

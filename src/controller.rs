@@ -554,6 +554,15 @@ impl Analog {
     pub fn trigger(&self, n: f64) -> Option<f32> {
         left_or_right(self.triggers, n)
     }
+
+    /// These values, with each **touch stick** a finger holds (left, then
+    /// right) in place of its stick.
+    pub fn with_touch_sticks(mut self, held: [Option<Stick>; 2]) -> Self {
+        for (stick, held) in self.sticks.iter_mut().zip(held) {
+            *stick = held.unwrap_or(*stick);
+        }
+        self
+    }
 }
 
 fn left_or_right<T: Copy>([left, right]: [T; 2], n: f64) -> Option<T> {
@@ -608,8 +617,8 @@ pub fn pad_analog(frame: &ControllerFrame, prev: &AnalogHistory, slot: i32) -> A
 
 /// The keyboard and touch fallback, read from the held actions: stick 1
 /// is [`direction_stick`], stick 2 is `arrows` (the keyboard's
-/// [`arrow_stick`]; it rests on touch until the overlay's virtual
-/// stick overrides it), and each trigger reads 1 while its `L2`/`R2`
+/// [`arrow_stick`]; it rests on touch until a **touch stick**
+/// overrides it), and each trigger reads 1 while its `L2`/`R2`
 /// action is held. `None` when `source` is a pad, whose axes are read
 /// instead. Touch-overlay presses join
 /// `actions_down` after sampling, so the session re-applies this then.

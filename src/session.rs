@@ -508,12 +508,8 @@ impl Session {
                 let overlay = crate::touch_overlay::TouchOverlay::new(
                     config.touch_buttons,
                     config.pause_menu,
-                );
-                let overlay = if config.touch_stick {
-                    overlay.with_stick()
-                } else {
-                    overlay
-                };
+                )
+                .with_sticks(config.touch_stick);
                 if input::main_pointer_is_finger() {
                     overlay.shown_from_first_frame()
                 } else {
@@ -1236,12 +1232,10 @@ impl Session {
     /// out so the borrow-splitting destructure stays local.
     fn draw_paused(&mut self) {
         let family = self.game.link().input.state.get().gamepad_family();
-        // For a finger, name the overlay's "1" / "2" as long as it has
-        // both buttons to confirm and back out with.
+        // For a finger, name the overlay's "1" / "2" as long as it can use
+        // the menu with buttons.
         let hint = if self.pause.touch_pressed_last() {
-            if self.touch_overlay.has_button(input::ACTION_BTN1)
-                && self.touch_overlay.has_button(input::ACTION_BTN2)
-            {
+            if self.touch_overlay.has_menu_buttons() {
                 crate::pause::HintSource::Touch
             } else {
                 crate::pause::HintSource::Tap

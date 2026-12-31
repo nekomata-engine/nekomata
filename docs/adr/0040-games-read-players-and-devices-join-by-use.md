@@ -62,5 +62,5 @@ mouse, raw keys and **touch points** have no player. A touch player's
 ## Consequences
 
 - Two people on one keyboard still need raw keys.
-- A right stick, an arrow key or a finger on the touch stick fires no
+- A right stick, an arrow key or a finger on the right touch stick fires no
   action, so none of them joins on its own.

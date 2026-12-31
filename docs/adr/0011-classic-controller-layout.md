@@ -160,3 +160,29 @@ engine's names, which say nothing about the game.
 - **The capture still goes through every shown action.** Picking one from
   the list to change it alone would help every game, but changes how the
   screens work, so it is left for a ticket of its own.
+
+## Amendment, 2026-12-31 (a touch stick for moving, #676)
+
+The last amendment kept touch's stick 1 on the d-pad. Played on a phone,
+that is awkward for a flight, a race or a first-person walk: the thumb
+lifts from one arrow to the next, and there is no gentle turn. So touch
+gets the left stick too.
+
+- **`touch_stick` names the sticks:** `"left"`, `"right"` or `"both"`.
+  `true` still means the right one.
+- **The left stick is stick 1, and fires the directions** where a
+  gamepad's left stick would, so a game that only reads the direction
+  actions plays with it unchanged.
+- **It replaces the d-pad.** Both would stand under the same thumb.
+  Directions in `touch_buttons` get no button.
+- **It floats in the left half**, by the rules of the right one: radius,
+  deadzone, a centre that stays, its own finger, skins.
+- **A faint ring shows it at rest,** where the d-pad would be. The right
+  stick still draws nothing at rest, so games that have it look the same.
+- **In the pause menu it rests**, and its ring is hidden. The menu is then
+  used by tapping its rows, as in any game without a touch d-pad.
+
+Options rejected: a config field of its own (two names for one kind of
+thing), a stick at a fixed place (the thumb has to find it without
+looking), and a centre that follows the thumb past the edge, which can
+still come if turning back proves slow.

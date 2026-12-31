@@ -171,7 +171,8 @@ fn device_analog(device: Device, frame: &PlayersFrame<'_>, held: u32) -> Analog 
             held,
             controller::arrow_stick(frame.controls, frame.bindings),
         ),
-        Device::Touch => controller::held_analog(held, frame.overlay.stick.unwrap_or_default()),
+        Device::Touch => controller::held_analog(held, Default::default())
+            .with_touch_sticks(frame.overlay.sticks),
     }
 }
 
@@ -198,7 +199,9 @@ fn device_mapping(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{ACTION_BTN1, ACTION_BTN2, ACTION_LEFT, ACTION_R2, action_bit};
+    use crate::input::{
+        ACTION_BTN1, ACTION_BTN2, ACTION_LEFT, ACTION_R2, ACTION_RIGHT, action_bit,
+    };
     use sola_raylib::prelude::*;
 
     const SOUTH: GamepadButton = GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN;
@@ -294,12 +297,24 @@ mod tests {
 
         rig.overlay.held = action_bit(ACTION_BTN2);
         rig.overlay.pressed = action_bit(ACTION_BTN2);
-        rig.overlay.stick = Some((0.5, 0.0));
+        rig.overlay.sticks[1] = Some((0.5, 0.0));
         rig.step();
         let touch = rig.players.get(3).unwrap();
         assert!(touch.actions.down(ACTION_BTN2));
         assert_eq!(touch.analog.sticks[1], (0.5, 0.0));
         assert_eq!(touch.source, InputSource::Keyboard);
+    }
+
+    #[test]
+    fn the_left_touch_stick_joins_and_reads_its_own_tilt() {
+        let mut rig = Rig::with_pads(&[]);
+        rig.overlay.held = action_bit(ACTION_RIGHT);
+        rig.overlay.pressed = action_bit(ACTION_RIGHT);
+        rig.overlay.sticks[0] = Some((0.25, 0.0));
+        rig.step();
+        let touch = rig.players.get(1).expect("a tilt joins");
+        assert!(touch.actions.down(ACTION_RIGHT));
+        assert_eq!(touch.analog.sticks[0], (0.25, 0.0));
     }
 
     #[test]

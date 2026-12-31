@@ -28,6 +28,7 @@ use crate::bindings::DefaultBindings;
 use crate::game::PhaseWatch;
 use crate::lua_vm::LuaVm;
 use crate::shown_actions::ShownActions;
+use crate::touch_overlay::TouchSticks;
 
 /// Game render dimensions in pixels. Travels as a unit through every
 /// pipeline step (window sizing, RT creation, view transform, capture,
@@ -120,11 +121,12 @@ pub struct Config {
     /// action `i + 1`). Set via `_config().touch_buttons = { input.LEFT,
     /// … }`. Zero (the default) means no overlay.
     pub touch_buttons: u32,
-    /// Whether the **touch overlay** shows the **touch stick**, which
-    /// feeds `input.stick(2)`. Off by default. Set via
-    /// `_config().touch_stick = true`. A game with the stick and no
-    /// `touch_buttons` still gets the overlay (and its pause button).
-    pub touch_stick: bool,
+    /// The **touch sticks** on the **touch overlay**: the left one moves
+    /// (`input.stick(1)` and the direction actions), the right one aims
+    /// (`input.stick(2)`). None by default. Set via `_config().touch_stick
+    /// = "left"`, `"right"` (or `true`) or `"both"`. A game with a stick
+    /// and no `touch_buttons` still gets the overlay (and its pause button).
+    pub touch_stick: TouchSticks,
     /// The keys and gamepad buttons players start with, under their own
     /// remaps and over the engine's. Set via `_config().default_keys` and
     /// `default_pad` ([`crate::default_bindings`]).
@@ -209,7 +211,7 @@ impl Default for Config {
             pause_on_focus_lost: true,
             network: false,
             touch_buttons: 0,
-            touch_stick: false,
+            touch_stick: TouchSticks::default(),
             default_bindings: DefaultBindings::default(),
             shown_actions: ShownActions::default(),
             max_fps: DEFAULT_MAX_FPS,
@@ -300,9 +302,7 @@ impl Config {
             config.network = b;
         }
         config.touch_buttons = touch_buttons(&tbl, error_sink.as_deref_mut());
-        if let Some(b) = strict_bool(&tbl, "touch_stick", error_sink.as_deref_mut()) {
-            config.touch_stick = b;
-        }
+        config.touch_stick = touch_sticks(&tbl, error_sink.as_deref_mut());
         let mut report = |msg: String| {
             crate::msg::err!("{}", msg);
             if let Some(sink) = error_sink.as_deref_mut() {
@@ -441,6 +441,35 @@ fn throwaway_vm(
     watch.enter("initial load");
     load_script(&lua, vfs.as_ref())?;
     Ok(lua)
+}
+
+/// Reads `_config().touch_stick`: `"left"`, `"right"` or `"both"`, with
+/// `true` for the right one, which was once the only one. Anything else
+/// is reported, and adds no stick.
+fn touch_sticks(tbl: &LuaTable, error_sink: Option<&mut Option<String>>) -> TouchSticks {
+    let value = tbl.get::<LuaValue>("touch_stick").unwrap_or(LuaValue::Nil);
+    let name = match &value {
+        LuaValue::Nil | LuaValue::Boolean(false) => return TouchSticks::default(),
+        LuaValue::Boolean(true) => "right".to_string(),
+        LuaValue::String(s) => s.to_string_lossy(),
+        other => other.type_name().to_string(),
+    };
+    let (left, right) = match name.as_str() {
+        "left" => (true, false),
+        "right" => (false, true),
+        "both" => (true, true),
+        _ => {
+            let msg = format!(
+                "_config: touch_stick must be \"left\", \"right\", \"both\", true or false, got {name}"
+            );
+            crate::msg::err!("{}", msg);
+            if let Some(sink) = error_sink {
+                *sink = Some(msg);
+            }
+            (false, false)
+        }
+    };
+    TouchSticks { left, right }
 }
 
 /// Reads `_config().touch_buttons`, a list of action constants, into
@@ -1044,15 +1073,36 @@ mod tests {
     }
 
     #[test]
-    fn touch_stick_is_off_unless_set_to_true() {
-        assert!(!read("function _config() return {} end").0.touch_stick);
-        let (config, err) = read("function _config() return { touch_stick = true } end");
-        assert!(config.touch_stick);
-        assert_eq!(err, None);
-        let (config, err) = read("function _config() return { touch_stick = 'yes' } end");
-        assert!(!config.touch_stick);
-        let msg = err.expect("a string should be reported");
-        assert!(msg.contains("touch_stick"), "{msg}");
+    fn touch_stick_names_the_sticks_and_true_is_the_right_one() {
+        for (value, left, right) in [
+            ("nil", false, false),
+            ("false", false, false),
+            ("true", false, true),
+            ("'right'", false, true),
+            ("'left'", true, false),
+            ("'both'", true, true),
+        ] {
+            let (config, err) = read(&format!(
+                "function _config() return {{ touch_stick = {value} }} end"
+            ));
+            assert_eq!(config.touch_stick, TouchSticks { left, right }, "{value}");
+            assert_eq!(err, None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_touch_stick_that_names_no_stick_is_reported_and_adds_none() {
+        for value in ["'middle'", "1", "{}"] {
+            let (config, err) = read(&format!(
+                "function _config() return {{ touch_stick = {value} }} end"
+            ));
+            assert_eq!(config.touch_stick, TouchSticks::default(), "{value}");
+            let msg = err.expect("should be reported");
+            assert!(
+                msg.contains("touch_stick") && msg.contains("\"both\""),
+                "{msg}"
+            );
+        }
     }
 
     #[test]

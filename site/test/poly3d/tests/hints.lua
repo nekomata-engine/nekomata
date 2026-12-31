@@ -50,7 +50,9 @@ tests["elsewhere the hints name keys until the first touch, and touch buttons fr
 end
 
 tests["with the touch stick for moving, the hints name it"] = function()
-  with_input({ platform = "android", touch_stick = "left" }, function(hud) expect_hints(hud, "Stick", "Button 1") end)
+  with_input({ platform = "android", has_overlay = true, touch_stick = "left" }, function(hud)
+    expect_hints(hud, "Stick", "Button 1")
+  end)
 end
 
 tests["without a touch overlay the hints name keys, as the website's own buttons do"] = function()

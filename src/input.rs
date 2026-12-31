@@ -2166,9 +2166,9 @@ mod tests {
         }
     }
 
-    /// A finger on the touch stick wins over a pad's right stick too.
+    /// A finger on the right touch stick wins over a pad's right stick too.
     #[test]
-    fn the_touch_stick_wins_over_a_pad() {
+    fn the_right_touch_stick_wins_over_a_pad() {
         let mut state = InputState {
             last_source: InputSource::Gamepad,
             ..InputState::with_sticks_for_test([(0.5, 0.0), (0.0, 1.0)])

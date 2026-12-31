@@ -1095,8 +1095,8 @@ Supported fields:
   `input.touch` and doesn't press the mouse, and as it slides it presses
   whichever button it's over. An image named `touch_<ACTION>` (e.g.
   `images/touch_BTN1.png`) replaces that button's default look, stretched to its
-  rectangle. A bad entry is reported and skipped; duplicates are ignored.
-  Optional.
+  rectangle. A bad entry is reported and skipped; duplicates are ignored. For a
+  stick in place of the d-pad, see `touch_stick` below. Optional.
 - `touch_stick` (default `false`): adds analog sticks to the touch overlay.
   `"left"` is a stick for moving, `"right"` one for aiming, and `"both"` gives
   both, for a twin-stick game. `true` means `"right"`. Optional.
@@ -2150,7 +2150,7 @@ whole number from 1 to 4 is an argument error.
 - Presses in the pause menu join nobody, a reset frees every number, and live
   reload keeps them.
 - Key and gamepad remaps are shared by all players.
-- The arrow keys, the right stick and the touch stick fire no action, so a device
+- The arrow keys, the right stick and the right touch stick fire no action, so a device
   can't join with them.
 - A player on the touch overlay reads as `input.SOURCE_KEYBOARD`.
 - Two people on one keyboard need [raw keys](#direct-keyboard-if-you-really-need-it).

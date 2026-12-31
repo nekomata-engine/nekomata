@@ -51,8 +51,7 @@ pub enum OverlayButton {
     Pause,
 }
 
-/// The directions, which the left touch stick fires and takes the d-pad's
-/// place for.
+/// The directions: the d-pad's buttons, or the left touch stick's tilt.
 const DIRECTIONS: u32 = action_bit(ACTION_LEFT)
     | action_bit(ACTION_RIGHT)
     | action_bit(ACTION_UP)
@@ -362,8 +361,15 @@ impl TouchOverlay {
     }
 
     /// Whether the overlay shows a button for `action`.
-    pub fn has_button(&self, action: u32) -> bool {
+    fn has_button(&self, action: u32) -> bool {
         self.buttons & action_bit(action) != 0
+    }
+
+    /// Whether the player can use the pause menu with the overlay's
+    /// buttons. With the left stick there is no d-pad to pick a row with,
+    /// so the player taps the rows.
+    pub fn has_menu_buttons(&self) -> bool {
+        self.has_button(ACTION_BTN1) && self.has_button(ACTION_BTN2) && !self.sticks.left
     }
 
     /// The buttons, and the sticks' zones, for a `window_w` x `window_h`
@@ -1526,6 +1532,14 @@ mod tests {
         // Without any button left, the pause button stays.
         let only_arrows = TouchOverlay::new(DIRECTIONS, true).with_sticks(LEFT_ONLY);
         assert!(pause_rect(&only_arrows.layout(844.0, 390.0)).is_some());
+    }
+
+    #[test]
+    fn the_overlay_has_menu_buttons_unless_the_left_stick_replaces_the_d_pad() {
+        let overlay = |buttons, sticks| TouchOverlay::new(buttons, true).with_sticks(sticks);
+        assert!(overlay(ALL, RIGHT_ONLY).has_menu_buttons());
+        assert!(!overlay(ALL, LEFT_ONLY).has_menu_buttons());
+        assert!(!overlay(action_bit(ACTION_BTN1), RIGHT_ONLY).has_menu_buttons());
     }
 
     /// A twin-stick game: a finger on each stick, and one on a button.

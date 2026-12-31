@@ -66,8 +66,12 @@ local function meet(kind)
   end
 end
 
--- Fails unless a stick tilted halfway did about half of what a button does.
-local function expect_half(what, value, whole)
+-- Tilts the stick halfway for a second, which has to do about half of what a
+-- button does.
+local function expect_half_from(tilt_x, what, value_of, whole)
+  tilt(tilt_x, 0)
+  for _ = 1, 60 do coroutine.yield() end
+  local value = value_of()
   assert(math.abs(value - whole / 2) < 0.05, what .. " is " .. value .. " of " .. whole)
 end
 
@@ -81,9 +85,7 @@ local function fly()
   hold()
   wait_until("the ship level again", function() return math.abs(ship.yaw) + math.abs(ship.pitch) < 0.01 end)
 
-  tilt(0.5, 0)
-  for _ = 1, 60 do coroutine.yield() end
-  expect_half("the ship's lean", ship.yaw, 0.45)
+  expect_half_from(0.5, "the ship's lean", function() return ship.yaw end, 0.45)
   hold()
   wait_until("the ship level once more", function() return ship.yaw < 0.01 end)
 
@@ -130,14 +132,15 @@ local function race()
   wait_until("its end", function() return kart.boost == 0 end)
   hold(input.DOWN)
   wait_until("the brakes", function() return kart.speed < 20 end)
+  hold(input.UP, input.DOWN)
+  for _ = 1, 60 do coroutine.yield() end
+  assert(kart.speed < 20, "the brakes hold while up is held too")
 
   hold(input.RIGHT)
   wait_until("the turn to the right", function() return kart.yaw > 1 end)
   hold(input.LEFT)
   wait_until("the turn to the left", function() return kart.yaw < 0 end)
-  tilt(-0.5, 0)
-  for _ = 1, 60 do coroutine.yield() end
-  expect_half("the kart's turn", kart.turn, -1)
+  expect_half_from(-0.5, "the kart's turn", function() return kart.turn end, -1)
   hold()
   wait_until("the kart on the grass", function() return kart.is_off_road end)
 
@@ -174,9 +177,7 @@ local function explore()
   local yaw = eye.yaw
   hold(input.LEFT)
   wait_until("the turn to the left", function() return eye.yaw < yaw - 1 end)
-  tilt(0.5, 0)
-  for _ = 1, 60 do coroutine.yield() end
-  expect_half("the viewer's turn", State.turn, 1)
+  expect_half_from(0.5, "the viewer's turn", function() return State.turn end, 1)
   stand_at(6, 6)
   hold(input.BTN1, input.LEFT)
   for _ = 1, 90 do coroutine.yield() end

@@ -474,7 +474,8 @@ pub enum HintSource {
     Device(crate::input::InputSource),
     /// The touch overlay's BTN1 and BTN2, labeled "1" and "2" on screen.
     Touch,
-    /// A finger on the rows, where the touch overlay lacks BTN1 or BTN2.
+    /// A finger on the rows, where the touch overlay lacks BTN1 or BTN2,
+    /// or has the left touch stick in place of the d-pad.
     Tap,
 }
 

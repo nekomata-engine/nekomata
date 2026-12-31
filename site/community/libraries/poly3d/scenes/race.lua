@@ -156,7 +156,8 @@ local function drive_player(kart, dt)
   kart.is_boosting = input.held(input.BTN1) and kart.boost > 0
   if kart.is_boosting and not was_boosting and kart.boost > 0.05 then Sound.play("fx_boost") end
   kart.boost = util.clamp(kart.boost + (kart.is_boosting and -0.6 or 0.12) * dt, 0, 1)
-  local brake = math.max(-up, 0)
+  -- With up and down both held, `up` is 0, and the kart still brakes.
+  local brake = input.held(input.DOWN) and (up < 0 and -up or 1) or 0
   drive(kart, steer, util.lerp(kart.is_boosting and 1.4 or 1, 0.3, brake), dt)
 end
 

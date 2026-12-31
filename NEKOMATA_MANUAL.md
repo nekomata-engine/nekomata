@@ -17,7 +17,7 @@ remapping built in.
 - [Code editors](manual/code-editors.md): Script errors, asset names and pictures in Zed, VS Code, Neovim and others.
 - [Coding agents](manual/coding-agents.md): Using coding agents as a coach or to write code.
 - [A game on GitHub](manual/github.md): Checking a game on each pull request, and releasing its new versions.
-- [Coming from Pico-8](manual/from-pico-8.md): A shim for Pico-8's functions.
+- [Coming from Pico-8](manual/from-pico-8.md): Pico-8's functions in Nekomata, and what is different.
 
 ## Draw
 

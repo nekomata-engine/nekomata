@@ -1,31 +1,61 @@
 # Migrating old projects
 
+Some versions of Nekomata changed what a project's files look like. `nekomata migrate`
+brings the files of an older project up to date, from any version, in one run.
+
+1. Commit your project, or copy it. Migrate changes files in place.
+2. [Update Nekomata](getting-started.md#updating-nekomata), and run `nekomata refresh` in
+   the project.
+3. Run `nekomata migrate` there, or `nekomata migrate path/to/game`. It prints each file
+   it changed.
+4. Read the rest of what it prints. Those are the files it couldn't change, with the
+   reason, and the places you have to look at yourself.
+5. Change by hand the sounds, patterns and songs that are written in your game's code.
+   Migrate only rewrites files, `require`s and calls, not such tables.
+6. Run `nekomata check`, then play the game and listen.
+
+You can run migrate as often as you like: it changes nothing twice. It repeats its
+warnings until you change what they are about.
+
+The sections below are in the order of the versions. Read those for versions newer than
+the one your project was made with:
+
+| Your project is from before | Read |
+| --- | --- |
+| 3.0.0 | all of them |
+| 4.0.0 | from [the in-phrase HOP](#migrating-from-the-in-phrase-hop) on |
+
+They are only about files that migrate knows. Each major version's "Breaking changes" in
+the [changelog](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md) list
+what else changed.
+
 ## Migrating from patches
 
-Before instruments, a part played one of five **waveforms** (`wave =
-synth.SINE`, `SAW`, `SQUARE`, `NOISE` or `TRIANGLE`, shaped by `param`), and
-the tools window kept **patch files** under `patches/`. Both are gone (ADR
-0021): every part plays a model, and instrument files live in
-`instruments/`, linked as `require("instruments.<name>")`. Old sounds fail
-loudly rather than play silence: reading `synth.SAW` is an error, as is a
-part with `wave` or `param`, a pattern's `opts.patches` (now
-`opts.instruments`; a one-track pattern's `opts.patch` is now
-`opts.instrument`), or a `require("patches.<name>")` in a pattern file. Each
-error says how to migrate.
+*Changed in 3.0.0.*
 
-Run `nekomata migrate` in the project (or `nekomata migrate path/to/game`).
-It moves every `patches/*.lua` to `instruments/`, turning each waveform part
-into the model below with its envelope aimed at the level and its slide
-aimed at the pitch (as [modulators](synth.md#modulators)), and rewrites
-`require("patches.<name>")` to `require("instruments.<name>")` in every
-`.lua` file, and `patches =` to `instruments =` in pattern files. Running it
-again changes nothing. A file it can't read, or whose `instruments/` file
-already exists, is left where it is with the reason.
+Before instruments, a part played one of five **waveforms** (`wave = synth.SINE`, `SAW`,
+`SQUARE`, `NOISE` or `TRIANGLE`, shaped by `param`), and the tools window kept **patch
+files** in `patches/`. Both are gone. Every part plays a [model](models.md), and
+instrument files are in `instruments/`, loaded with `require("instruments.<name>")`.
 
-Sounds written in game code (`synth.sfx` and `pattern.compile` tables) are
-yours to change, by the same table. `pattern.compile` itself is gone now: once
-its tables are changed, turn them into songs as in
-[Migrating from patterns](#migrating-from-patterns).
+Old sounds give an error that says how to migrate, so that they don't just stay silent.
+These are errors now:
+
+- Reading `synth.SAW` or another waveform.
+- A part with `wave` or `param`.
+- A pattern's `opts.patches`, which became `opts.instruments`, or a one-track pattern's
+  `opts.patch`, which became `opts.instrument`.
+- `require("patches.<name>")` in a pattern file.
+
+**What migrate does.** It moves every `patches/*.lua` to `instruments/`. Each waveform part
+becomes the model below, with [modulators](synth.md#modulators) for its envelope, aimed at
+the level, and its slide, aimed at the pitch. In every `.lua` file it rewrites
+`require("patches.<name>")` to `require("instruments.<name>")`, and in pattern files
+`patches =` to `instruments =`. A file it can't read, or whose `instruments/` file already
+exists, stays where it is.
+
+**What you do.** Change the sounds in your game's code (`synth.sfx` and `pattern.compile`
+tables) by the same table:
 
 | Waveform           | Model                                                                  | `amp`      |
 | ------------------ | ---------------------------------------------------------------------- | ---------- |
@@ -35,72 +65,87 @@ its tables are changed, turn them into songs as in
 | `NOISE`            | `synth.PARTICLE`, `harmonics = 0`, `timbre = 1`, `pin = 20000 × 2^(-2.4 × param)` | about 3 |
 | `TRIANGLE`         | `synth.VA`, `timbre = 0`, `morph = 0`, `aux = 1`                       | 1.76       |
 
-Other controls stay at `0.5`. A model plays quieter than the waveform it
-replaces, so set the part's `amp` to the last column and keep the `volume`
-(`nekomata migrate` does this; `amp` goes up to `8`, unlike `volume`). Noise
-never followed the note, so its part is pinned and drops its `slide`.
+- Other controls stay at `0.5`.
+- A model is quieter than the waveform it replaces. So set the part's `amp` to the last
+  column and keep the `volume`, as migrate does. `amp` goes up to `8`, unlike `volume`.
+- Noise never followed the note, so its part has a `pin` and loses its `slide`.
+
+`pattern.compile` itself is gone too. Once its tables are changed, turn them into songs, as
+in [Migrating from patterns](#migrating-from-patterns).
 
 ## Migrating from the step slide
 
-Before step commands, a pattern step glided with `slide = true` (ADR 0016):
-on a note a retriggered glide over the instrument's `slide_ms`, set beside
-`parts`, and on a tie a legato glide to the next note over one step. The
-`PSL` step command does both now (ADR 0025): see [Step commands](step-commands.md). A step with
-`slide`, in a song or a pattern file, is an error that
-says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
+*Changed in 3.0.0.*
 
-`nekomata migrate` rewrites the project's pattern files: a sliding note gets
-`PSL` with its instrument's step-slide time in ticks at the file's `bpm` and
-`steps_per_beat` (rounded, `01` to `FF`; a tick is a sixth of a step), and a
-sliding tie becomes `PSL06` on the track's next note, even when that note slid
-too: the tie's one-step glide is what played. A note that already has
-a step command keeps it and loses the glide, with a message. It then removes
-the `slide_ms` beside `parts` from instrument files; a one-part instrument
-written flat keeps its `slide_ms`, the window of its own `slide`. Running it
-again changes nothing.
+A pattern's step used to glide with `slide = true`. On a note, that was a glide with a new
+attack, over the instrument's `slide_ms`, set beside `parts`. On a tie, it was a glide
+without a new attack to the next note, over one step. The `PSL`
+[step command](step-commands.md) does both now.
 
-Patterns written in game code (`pattern.compile` tables, which then become
-songs as in [Migrating from patterns](#migrating-from-patterns)) are yours to
-change the same way: replace `{ note = "E4", slide = true }` with `{ note = "E4",
-cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
-onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
-note still sounds and retriggers once it has ended, so a sliding note after a
-note that still sounds now glides without a new attack.
+A step with `slide`, in a song or a pattern file, is an error that says to run
+`nekomata migrate`. So is a `slide_ms` beside `parts`.
+
+**What migrate does**, in pattern files:
+
+- A note with `slide` gets `PSL` with its instrument's slide time, in ticks at the file's
+  `bpm` and `steps_per_beat`. It is rounded, from `01` to `FF`. A tick is a sixth of a
+  step.
+- A tie with `slide` becomes `PSL06` on the track's next note, even when that note had a
+  `slide` too: the tie's glide over one step is what played.
+- A note that already has a step command keeps it and loses the glide, with a message.
+
+Then it removes the `slide_ms` beside `parts` from instrument files. An instrument with one
+part and no `parts` keeps its `slide_ms`, which is the time of its own `slide`.
+
+**What you do.** Change the patterns in your game's code (`pattern.compile` tables) the same
+way, before they become songs as in [Migrating from patterns](#migrating-from-patterns):
+
+- Replace `{ note = "E4", slide = true }` with `{ note = "E4", cmd = "PSL03" }`, with the
+  ticks your glide took.
+- Move the glide of a tie to the note after it, as `PSL06`.
+
+One thing sounds different. `PSL` glides without a new attack while the track's note still
+sounds, and with one once it has ended. So a sliding note after a note that still sounds now
+has no new attack.
 
 ## Migrating from patterns
 
-Songs replace patterns (ADR 0028). `nekomata migrate` writes a song file
-`songs/<name>.lua` for each pattern file `patterns/<name>.lua`, which plays
-it as the pattern did, sample for sample:
+*Changed in 3.0.0.*
 
-- the song has one row and the pattern's `bpm`, and a looping pattern's
-  row has a loop back (`loop_back = true`);
-- each track becomes a phrase of the same name, at the pattern's
-  `steps_per_beat`, starting on the track's instrument, in a chain of the
-  same name holding just that phrase; the row's cells keep the pattern's
-  track order, so the rightmost track's `TPO` still wins a tie;
-- each instrument file the pattern links is linked once, under its file's
-  name;
-- in a one-shot pattern, the shorter tracks' phrases get rests up to the
-  longest track's length, so they fall silent where the pattern's track ran
-  out instead of repeating to fill the row.
+[Songs](songs.md) replace patterns. Calling any `pattern` function is an error, which names
+`song` and `nekomata migrate`.
 
-A looping pattern starts every track over each time its longest track does,
-where a phrase wraps on its own length; and a pattern's `HOP` sent its track
-to a step of its own, where a phrase's ends the phrase. So in a looping
-pattern a track whose length doesn't fit its longest track's a whole number
-of times, or that `HOP`s, becomes a phrase that writes out the steps it
-played, and in a one-shot pattern a track that `HOP`s becomes a phrase of
-the steps it played until it ran out. No phrase keeps a pattern's `HOP`. A
-`HOP` on the last step of a pass that never leads back to the first pass,
-or one that keeps a one-shot track playing for ever, has no phrase: that
-pattern file is left without a song, with the reason.
+**What migrate does.** For each pattern file `patterns/<name>.lua` it writes a song file
+`songs/<name>.lua`, which plays exactly as the pattern did:
 
-Calling any `pattern` function is an error now, naming `song` and
-`nekomata migrate`. Migrate deletes nothing: the pattern files stay where
-they are, and a song file that already exists is left as it is, so running
-it again changes nothing. Migrate can't rewrite game code: it lists the
-`.lua` files (and lines) that still call `pattern.*`. Play the song instead:
+- The song has one row and the pattern's `bpm`. If the pattern looped, the row has a loop
+  back (`loop_back = true`).
+- Each track becomes a phrase with the same name, at the pattern's `steps_per_beat`, which
+  starts on the track's instrument. A chain with the same name holds just that phrase. The
+  row keeps the order of the tracks, so when several set the tempo with `TPO` on the same
+  step, the rightmost still wins.
+- Each instrument file the pattern uses is linked once, under its file's name.
+- In a pattern that plays once, the phrases of shorter tracks get rests up to the longest
+  track's length. So they are silent where the track had ended, and don't repeat.
+
+Some tracks can't stay as short as they were. In a looping pattern, every track started over
+when the longest one did, but a phrase starts over at its own end. And a pattern's `HOP`
+jumped to a step of its own track, but a phrase's `HOP` ends the phrase. No phrase keeps a
+pattern's `HOP`:
+
+- In a looping pattern, a track that has a `HOP`, or that doesn't fit into the longest track
+  a whole number of times, becomes a phrase with all the steps it played written out.
+- In a pattern that plays once, a track with a `HOP` becomes a phrase of the steps it played
+  until it ended.
+- A `HOP` on the last step of a pass that never leads back to the first pass, or one that
+  keeps a track of a play-once pattern going for ever, can't be written as a phrase. That
+  pattern file gets no song, and migrate says why.
+
+Migrate deletes nothing. The pattern files stay, and a song file that already exists stays as
+it is. It can't rewrite your game's code, so it lists the `.lua` files, with their lines, that
+still call `pattern.*`.
+
+**What you do.** Play the song instead:
 
 ```lua
 -- Before
@@ -115,91 +160,57 @@ song.play(Tune)
 local _, _, step = song.position(Tune, 0) -- the first track's step
 ```
 
-`pattern.stop` and `pattern.stop_all` become `song.stop` and
-`song.stop_all`. A pattern written in game code (a `pattern.compile` table)
-becomes a song the same way migrate writes one: one row, a phrase and a
-one-phrase chain per track. Once nothing calls `pattern.*`, delete
-`patterns/`.
+- `pattern.stop` and `pattern.stop_all` become `song.stop` and `song.stop_all`.
+- A pattern in your game's code (a `pattern.compile` table) becomes a song the way migrate
+  writes one: one row, and for each track a phrase and a chain with that one phrase.
+- Once nothing calls `pattern.*`, delete `patterns/`.
 
 ## Migrating from the in-phrase HOP
 
-A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
-step 2 of the same phrase, and a track that looped that way stayed in it.
-Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
-phrase from its step xx, and `HOPFF` silences the track until its row ends (see
-[Step commands](step-commands.md)). A song file written before plays
-differently wherever a phrase `HOP`s.
+*Changed in 4.0.0.*
 
-`nekomata migrate` can't rewrite those `HOP`s, since nothing writes a loop
-within a phrase now. It lists each song file whose phrases use `HOP`, with
-those phrases, and changes nothing in them. Listen to each one. To repeat
-part of a phrase, split it at the `HOP`'s target into phrases of its own
-and repeat the part in the chain, or let a looping song repeat it.
+A `HOP` used to jump within its own phrase: `HOP02` sent the track back to step 2 of the same
+phrase, and a track that looped that way stayed in it. Now it ends the phrase. `HOPxx` plays
+the next phrase from its step xx, and `HOPFF` silences the track until its row ends. See
+[Step commands](step-commands.md). An older song file plays differently wherever a phrase has
+a `HOP`.
 
-## Migrating from file sound effects
+**What migrate does.** It lists each song file whose phrases use `HOP`, with those phrases,
+and changes nothing in them. It can't rewrite them, because nothing writes a loop within a
+phrase now.
 
-A `.wav` file under `sfx/` is a [sample](samples.md), played by an instrument
-with a sample part (ADR 0033). The `sfx` namespace is gone: every `sfx.*`
-call raises an error naming `synth.sfx` and `nekomata migrate`. `nekomata
-migrate` writes
-`instruments/<name>.lua` for each `sfx/<name>.wav` that has none: one sample
-part played once, with `freq = 261.63` (C4) so `synth.sfx` plays it at its
-recorded speed. Then, in every `.lua` file:
-
-- `sfx.play("jump")` becomes `synth.sfx(require("instruments.jump"))`.
-- `sfx.play_ex("jump", volume, pitch, pan)` becomes the same call with the
-  volume, pan and pitch laid over the instrument. The pitch ratio becomes a
-  `transpose` in semitones (`12 * math.log(pitch, 2)`, worked out when the
-  pitch is a number), and the defaults (1, 1, 0) are dropped:
-
-  ```lua
-  synth.sfx(setmetatable({ volume = 0.5, transpose = 12 },
-    { __index = require("instruments.jump") }))
-  ```
-
-A wav whose name `require` can't find (one with a `.`, a space or a letter
-outside ASCII, such as `hit.big.wav`) gets no instrument: migrate lists it,
-so rename it to letters, digits, `_` and `-` and run migrate again.
-
-It lists the uses of `sfx` it leaves, with their file and line: `sfx.stop`,
-`sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed, one
-naming a sound with no instrument file, and any other use of the table
-(`sfx["play"]`, `local s = sfx`). Move those by hand: keep the id
-`synth.sfx` returns, and pass it to `synth.stop(id)` or
-`synth.is_playing(id)`. Running migrate again changes nothing.
+**What you do.** Listen to each one. To repeat part of a phrase, split the phrase at the step
+the `HOP` jumped to, and repeat that part in the chain. Or let a looping song repeat it.
 
 ## Migrating from `loop`
 
-A song used to say whether it looped with one field, `loop`, and each track
-moved down its own column at its own pace, starting over on its own. Now
-rows line up in time and carry [row markers](songs.md), so the `loop` field is
-gone: `song.compile` refuses a song that still has it, naming
-`nekomata migrate`, and the song editor opens such a file read-only.
+*Changed in 4.0.0.*
 
-`nekomata migrate` rewrites each song file in `songs/` that has `loop`:
-`loop = true` becomes `loop_back = true` on the last row, and `loop = false`
-just goes, since a song with no markers stops after its last row. A file
-whose `loop` it rewrites into a marker is written as the song editor writes
-it. Running it again changes nothing in the files.
+A song used to say whether it looped with one field, `loop`. Each track moved down its own
+column at its own speed, and started over on its own. Now rows line up in time, and carry
+[row markers](songs.md). The `loop` field is gone: `song.compile` refuses a song that has it,
+naming `nekomata migrate`, and the song editor opens such a file read-only.
 
-A song file with no `loop` at all used to loop, as `loop` defaulted to true,
-and now stops after its last row. Migrate can't tell a song written that way
-from one meant to stop, so it leaves those files as they are and names each
-song file that has no `loop` and no row marker. Give the row to loop back
-from `loop_back = true` in each one that should loop.
+**What migrate does.** In each song file in `songs/` that has `loop`:
 
-A row whose chains differ in length plays differently now: its shorter
-chains repeat and are cut off where the longest one ends, where before each
-track wrapped on its own length. Migrate leaves those notes alone, since
-there's no exact translation, and lists each such row of every song file,
-with the song, the row (from 0, as the song grid numbers it) and the tracks
-playing the shorter chains (`T1` to `T8` as 1 to 8). A song file that
-doesn't open or compile is named with the reason, its rows unchecked. These
-warnings come every time migrate runs, until you change the rows. Listen to
-each one.
+- `loop = true` becomes `loop_back = true` on the last row. The file is then written as the
+  song editor writes it.
+- `loop = false` just goes, since a song with no markers stops after its last row.
 
-A song written in game code (a `song.compile` table) isn't migrated: delete
-its `loop = true` and add `loop_back = true` to its last row's table.
+**What you do.** Migrate lists three kinds of song files for you to look at, and leaves them
+as they are:
+
+- **Files with no `loop` and no row marker.** They used to loop, because `loop` was true
+  unless you set it. Now they stop after their last row. Migrate can't tell whether you want
+  that. In each one that should loop, put `loop_back = true` in the row to loop back from.
+- **Rows whose chains differ in length.** The shorter chains now repeat, and are cut off
+  where the longest one ends. Before, each track started over at its own end. Migrate lists
+  the song, the row (from 0, as in the song grid) and the tracks with the shorter chains (`T1`
+  to `T8` as 1 to 8). Listen to each one.
+- **Files that don't open or compile**, with the reason. Their rows weren't checked.
+
+A song in your game's code (a `song.compile` table) isn't migrated. Delete its `loop = true`
+and add `loop_back = true` to its last row:
 
 ```lua
 -- Before
@@ -208,3 +219,36 @@ rows = { { "bass", "lead" } }, loop = true,
 -- After
 rows = { { "bass", "lead", loop_back = true } },
 ```
+
+## Migrating from file sound effects
+
+*Changed in 4.0.0.*
+
+The `sfx` table is gone. A `.wav` file in `sfx/` is a [sample](samples.md), which an
+instrument plays. Every `sfx.*` call raises an error that names `synth.sfx` and
+`nekomata migrate`.
+
+**What migrate does.** For each `sfx/<name>.wav` without one, it writes
+`instruments/<name>.lua`: one part that plays the sample once, with `freq = 261.63` (C4), so
+that `synth.sfx` plays it at its recorded speed. Then, in every `.lua` file:
+
+- `sfx.play("jump")` becomes `synth.sfx(require("instruments.jump"))`.
+- `sfx.play_ex("jump", volume, pitch, pan)` becomes the same call with the volume, pan and
+  pitch laid over the instrument. The pitch becomes a `transpose` in semitones
+  (`12 * math.log(pitch, 2)`, worked out when the pitch is a number). The defaults (1, 1, 0)
+  are left out:
+
+  ```lua
+  synth.sfx(setmetatable({ volume = 0.5, transpose = 12 },
+    { __index = require("instruments.jump") }))
+  ```
+
+**What you do.**
+
+- Rename the `.wav` files that migrate lists, and run it again. They got no instrument because
+  `require` can't find their name: it has a `.`, a space or a letter outside ASCII, as in
+  `hit.big.wav`. Use letters, digits, `_` and `-`.
+- Change by hand the uses of `sfx` that migrate lists with their file and line: `sfx.stop`,
+  `sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed or has no instrument
+  file, and any other use of the table (`sfx["play"]`, `local s = sfx`). Keep the id that
+  `synth.sfx` returns, and pass it to `synth.stop(id)` or `synth.is_playing(id)`.

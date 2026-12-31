@@ -925,6 +925,11 @@ impl Session {
         let overlay_presses = self
             .touch_overlay
             .update(&overlay_layout, &touches, self.pause.open);
+        self.game
+            .link()
+            .input
+            .touch_overlay_visible
+            .set(self.touch_overlay.visible());
         // Read the keys and pads from raylib once; the pause menu, the
         // Lua snapshot and the analog history all derive from this.
         let controls = crate::controller::ControllerFrame::sample(&self.rl);

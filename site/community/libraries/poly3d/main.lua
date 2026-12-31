@@ -25,7 +25,6 @@ function _init()
 end
 
 function _update(dt)
-  Hud.watch_touch()
   if input.pressed(input.BTN2) then
     SCENES[NEXT[State.scene]].start()
     Sound.play("fx_next")

@@ -20,19 +20,11 @@ function Hud.right_aligned(text, y, color)
   Hud.text(text, neko.GAME_W - neko.measure_text(text) - 6, y, color)
 end
 
-local was_touched = false
-
--- Call it each frame: the touch overlay appears with the first touch.
-function Hud.watch_touch()
-  for i = 1, input.MAX_TOUCHES do was_touched = was_touched or input.touch_pressed(i) end
-end
-
--- Whether the player sees the touch overlay, which a game has if its _config sets
--- `touch_buttons` or `touch_stick`. On Android it's there from the start. The
--- engine counts it as a keyboard, so `input.mapping_for` would name a key.
+-- Whether to name the touch overlay's buttons: the engine counts them as a
+-- keyboard, so `input.mapping_for` would name a key. nekomata 4.4.0 can't tell
+-- whether the overlay shows.
 local function is_on_touch()
-  local has_overlay = _config().touch_buttons or _config().touch_stick
-  return has_overlay and (was_touched or neko.PLATFORM == "android")
+  return input.touch_overlay_visible and input.touch_overlay_visible()
     and input.last_source() ~= input.SOURCE_GAMEPAD
 end
 

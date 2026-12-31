@@ -350,8 +350,7 @@ impl TouchOverlay {
 
     /// Hidden until the first touch, unless shown from the first frame,
     /// then visible for good.
-    #[cfg(test)]
-    fn visible(&self) -> bool {
+    pub fn visible(&self) -> bool {
         self.visible
     }
 

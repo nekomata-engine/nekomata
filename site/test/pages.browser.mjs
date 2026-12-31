@@ -4,6 +4,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { touchButtons } from "../lib/pad.mjs";
+import { writeBundle } from "../src/bundle.mjs";
 import { devices, engine, visit } from "./browser.mjs";
 
 const tablet = devices[engine === "webkit" ? "iPad Pro 11 landscape" : "Galaxy Tab S4 landscape"];
@@ -62,6 +64,48 @@ test("a touch device plays with the buttons under the game", () =>
       await target.dispatchEvent("pointerup", at);
     }
     await logs(page, "button up");
+  }));
+
+test("a game's touch buttons fit under it on a narrow phone, however many it has", () =>
+  visit("play/snake.html", { viewport: { width: 360, height: 660 }, hasTouch: true, isMobile: engine !== "firefox" }, async (page) => {
+    // More buttons than Snake's own, as a game with every action and 8 keys gets.
+    const misplaced = await page.evaluate(() => {
+      const letters = document.querySelector(".letters");
+      const found = [];
+      while (letters.children.length < 17) {
+        const strip = document.querySelector(".pad").getBoundingClientRect();
+        const boxes = [...document.querySelectorAll(".pad button")].map((b) => b.getBoundingClientRect());
+        const inside = (b) => b.top >= strip.top && b.bottom <= strip.bottom && b.left >= 0 && b.right <= innerWidth && b.width >= 50 && b.height >= 50;
+        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        if (!boxes.every((b, i) => inside(b) && boxes.slice(i + 1).every((o) => apart(b, o)))) found.push(letters.children.length);
+        letters.append(Object.assign(document.createElement("button"), { textContent: "Space" }));
+      }
+      return found;
+    });
+    assert.deepEqual(misplaced, []);
+  }));
+
+test("the touch button of each action fires that action in the game", () =>
+  visit("play/snake.html", tablet, async (page) => {
+    const actions = ["LEFT", "RIGHT", "UP", "DOWN", "BTN1", "BTN2", "BTN3", "BTN4", "L1", "L2", "R1", "R2", "SELECT"];
+    const lua = `local n = 0
+function _update()
+  n = n + 1
+  if n == 30 then print("running") end
+${actions.map((a) => `  if input.pressed(input.${a}) then print("fired ${a}.") end`).join("\n")}
+end
+function _draw() gfx.clear(1) end`;
+    await run(page, lua, "tap");
+    await logs(page, "running");
+    const { pad } = touchButtons(writeBundle(new Map([["main.lua", new TextEncoder().encode(lua)]])));
+    const game = page.frames().find((f) => f.url().endsWith("player.html"));
+    const buttons = [...pad.arrows, ...pad.keys];
+    assert.equal(buttons.length, actions.length);
+    for (const { name, code } of buttons) {
+      await game.evaluate((code) => pressKey(code, true), code);
+      await logs(page, `fired ${name.toUpperCase()}.`);
+      await game.evaluate((code) => pressKey(code, false), code);
+    }
   }));
 
 test("a touch device plays by touching the game", () =>

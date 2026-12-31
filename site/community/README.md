@@ -121,9 +121,27 @@ one. Without it, both show a screenshot.
   up to 1 MB. 16:9 fits best, at your game's own pixel size. Without it, the
   background is a screenshot. Text covers the top and the bottom, so keep what
   matters in the middle.
+- Listing `touch` controls also stops the site from adding buttons to your
+  game: see [Touch buttons](#touch-buttons).
 
 The form asks for the keyboard's controls only. For the rest, open a pull
 request.
+
+### Touch buttons
+
+To choose the buttons people get on a phone, set `touch_buttons` in your game's
+`_config`, for example `touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }`.
+The engine draws them on the site, in your web export and on Android. They press
+actions, so read `input.BTN1` and the others in your game, not only raw keys like
+`input.KEY_SPACE`.
+
+Without `touch_buttons` or `touch_stick`, the site guesses: it adds a button for
+each input that your code names, and leaves out all raw keys if there are more
+than 8.
+
+If your game is played by touching the picture, list its `touch` controls in
+`item.json`, as in [Covers](#covers). Then the site adds no buttons. A game that
+needs buttons and lists `touch` controls has to set `touch_buttons` too.
 
 ### After you send it
 

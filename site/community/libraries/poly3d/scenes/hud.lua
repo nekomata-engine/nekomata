@@ -31,8 +31,8 @@ end
 -- `touch_buttons` or `touch_stick`. On Android it's there from the start. The
 -- engine counts it as a keyboard, so `input.mapping_for` would name a key.
 local function is_on_touch()
-  local config = _config()
-  return (was_touched or neko.PLATFORM == "android") and (config.touch_buttons or config.touch_stick)
+  local has_overlay = _config().touch_buttons or _config().touch_stick
+  return has_overlay and (was_touched or neko.PLATFORM == "android")
     and input.last_source() ~= input.SOURCE_GAMEPAD
 end
 

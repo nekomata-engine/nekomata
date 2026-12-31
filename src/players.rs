@@ -199,7 +199,9 @@ fn device_mapping(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{ACTION_BTN1, ACTION_BTN2, ACTION_LEFT, ACTION_R2, action_bit};
+    use crate::input::{
+        ACTION_BTN1, ACTION_BTN2, ACTION_LEFT, ACTION_R2, ACTION_RIGHT, action_bit,
+    };
     use sola_raylib::prelude::*;
 
     const SOUTH: GamepadButton = GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_DOWN;

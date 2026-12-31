@@ -10,8 +10,8 @@ Accepted. Extends ADR 0008 and ADR 0041.
 
 A game can ask for the **touch overlay** with `touch_buttons` or `touch_stick`
 in its `_config`. The engine draws it on Android and in a web export. Most
-examples and some **community games** don't ask for it, so the website guesses
-buttons from the inputs their Lua names, and adds them under the game.
+examples and some **community games** don't ask for it, so the website adds
+**guessed buttons** from the inputs their Lua names.
 
 A guess is sometimes wrong. OBSI is played by tapping, and got a button that did
 nothing. Geoarena reads more keys than the guess allows. The site needs a way for

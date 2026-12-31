@@ -398,7 +398,8 @@ struct Session {
     /// `_config().touch_stick`: hit-tested every frame between the touch
     /// points and the swallow, drawn over the window from the first
     /// frame where the main pointer is a finger, elsewhere once a touch
-    /// has revealed it. Lives on the session, so it stays visible across live reloads and resets.
+    /// has revealed it. Lives on the session, so it stays visible across
+    /// live reloads and resets.
     touch_overlay: crate::touch_overlay::TouchOverlay,
     /// In-game rolling GIF recorder: always holding the last ~5s of
     /// rendered frames in memory; F9 / Cmd+G writes the current buffer

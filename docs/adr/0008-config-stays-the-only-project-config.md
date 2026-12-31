@@ -4,7 +4,8 @@ Date: 2026-12-07
 
 ## Status
 
-Accepted.
+Accepted. Extended by ADR 0047: `touch_buttons` also decides a game's touch
+buttons on the website.
 
 ## Context
 

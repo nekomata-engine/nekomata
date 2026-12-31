@@ -5,7 +5,8 @@ Date: 2026-12-26
 ## Status
 
 Accepted. Extends ADR 0039. Extended by ADR 0047: a game's touch buttons come
-from its `_config`, not from its `item.json`.
+from its `_config`. Its `item.json` can't list any, but `touch` controls there
+stop the website from guessing some.
 
 ## Context
 

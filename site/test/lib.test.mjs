@@ -185,6 +185,10 @@ test("a cover without its own colors takes them from the palette", () => {
 
 // --- A game's touch buttons ---
 
+const NINE_KEYS = [..."QERTYUIOP"].map((k) => `input.key_held(input.KEY_${k})`).join(" ");
+/** The answer for a game that gets no buttons and no warning. */
+const NONE = { pad: undefined, leftOut: [] };
+
 /** What the site decides for a game with these files. */
 const decide = (files, item) =>
   touchButtons(writeBundle(new Map(Object.entries(files).map(([name, text]) => [name, new TextEncoder().encode(text)]))), item);
@@ -200,7 +204,7 @@ test("a game gets touch buttons for the inputs its code names", () => {
 });
 
 test("a game that reads no input gets no touch buttons", () => {
-  assert.deepEqual(decide({ "main.lua": "gfx.clear(0) -- input.BTN1" }), { pad: undefined, leftOut: [] });
+  assert.deepEqual(decide({ "main.lua": "gfx.clear(0) -- input.BTN1" }), NONE);
 });
 
 test("a project's tests neither add nor remove a touch button", () => {
@@ -213,15 +217,12 @@ test("a project's tests neither add nor remove a touch button", () => {
   assert.deepEqual(decide({ "main.lua": main, "src/tests.lua": "input.held(input.BTN2)" }).pad.keys.map((k) => k.label), ["J", "K"], "only the project's own");
 });
 
-const NINE_KEYS = [..."QERTYUIOP"].map((k) => `input.key_held(input.KEY_${k})`).join(" ");
 test("guessed buttons come with a pause button, unless the game turned the pause menu off", () => {
   const read = "input.held(input.BTN1)";
   assert.equal(decide({ "main.lua": read }).pad.pause.code, 27);
   assert.equal(decide({ "main.lua": `function _config() return { pause_menu = false } end ${read}` }).pad.pause, undefined);
   assert.equal(decide({ "main.lua": `-- pause_menu = false\n${read}`, "tests.lua": "pause_menu = false" }).pad.pause.code, 27);
 });
-
-const NONE = { pad: undefined, leftOut: [] };
 
 test("a game that has the engine draw its buttons gets none from the site", () => {
   for (const setting of ["touch_buttons = { input.BTN1 }", "touch_stick = true"]) {
@@ -241,6 +242,14 @@ test("a game whose item.json lists touch controls gets no buttons, and no warnin
 test("the shoulder buttons and Select get touch buttons that press the engine's default keys", () => {
   assert.deepEqual(buttons("input.L1 input.R1 input.L2 input.R2 input.SELECT"), [["U", 85], ["O", 79], ["7", 55], ["9", 57], ["Tab", 9]]);
   assert.deepEqual(buttons("input.L1 input.KEY_U input.LEFT input.KEY_A"), [["\u25c0", 65], ["U", 85]], "one button for each key");
+});
+
+test("a raw key the site has no button for is in the build's warning, unless an action's button presses it", () => {
+  const { pad, leftOut } = decide({ "main.lua": "input.KEY_X input.KEY_LSHIFT input.KEY_F1 input.KEY_TAB input.KEY_SEMICOLON" });
+  assert.deepEqual(pad.keys.map((k) => k.label), ["X"]);
+  assert.deepEqual(leftOut, ["LSHIFT", "F1", "TAB", "SEMICOLON"]);
+  assert.deepEqual(decide({ "main.lua": "input.BTN4 input.SELECT input.KEY_TAB input.KEY_SEMICOLON" }).leftOut, []);
+  assert.deepEqual(decide({ "main.lua": "input.KEY_F1" }), { pad: undefined, leftOut: ["F1"] });
 });
 
 test("a game that names more than 8 raw keys gets none of them, and the build says which", () => {

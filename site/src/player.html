@@ -21,6 +21,9 @@
       // and hears back what the engine prints. web/shell.html is the page
       // `nekomata export` ships; this one has no overlay of its own, because
       // the site's play button already gave the browser its user gesture.
+      // It also says when the game asks for full screen ({ fullScreen: true }),
+      // which the page around it does. That page calls pauseGame, resumeGame
+      // and pressKey here directly.
       const send = (message) => parent.postMessage(message, location.origin);
       const canvas = document.getElementById("canvas");
       const GAME_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"];

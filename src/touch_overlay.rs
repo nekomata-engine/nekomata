@@ -221,7 +221,8 @@ struct StickFinger {
 }
 
 /// The overlay's state across frames: which actions it shows, whether
-/// a touch has revealed it yet, and which fingers it owns.
+/// it's visible yet (from the first frame or since a touch), and which
+/// fingers it owns.
 pub struct TouchOverlay {
     buttons: u32,
     pause: bool,
@@ -312,9 +313,9 @@ impl TouchOverlay {
         l
     }
 
-    /// Draws the overlay over a `window_w` x `window_h` window, once a
-    /// touch has revealed it, with the buttons held on the last update
-    /// drawn pressed. Skins come from `images` (see [`draw_layout`]).
+    /// Draws the overlay over a `window_w` x `window_h` window, once it's
+    /// visible, with the buttons held on the last update drawn pressed.
+    /// Skins come from `images` (see [`draw_layout`]).
     pub fn draw(
         &self,
         d: &mut impl RaylibDraw,

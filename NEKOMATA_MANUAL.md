@@ -1091,11 +1091,11 @@ Supported fields:
   short side. On Android, and in a browser whose main pointer is a finger (a
   phone or tablet), the overlay shows from the first frame. In any other
   browser, a laptop with a touch screen included, it stays hidden until the
-  first touch, then stays for the run. Native desktop never shows it. A button press reads through
-  `input.held` / `pressed` / `released` like a gamepad press. A finger that lands
-  on a button belongs to the overlay until it lifts: it's absent from
-  `input.touch` and doesn't press the mouse, and as it slides it presses
-  whichever button it's over. An image named `touch_<ACTION>` (e.g.
+  first touch, then stays for the run. Native desktop never shows it. A button
+  press reads through `input.held` / `pressed` / `released` like a gamepad
+  press. A finger that lands on a button belongs to the overlay until it lifts:
+  it's absent from `input.touch` and doesn't press the mouse, and as it slides it
+  presses whichever button it's over. An image named `touch_<ACTION>` (e.g.
   `images/touch_BTN1.png`) replaces that button's default look, stretched to its
   rectangle. A bad entry is reported and skipped; duplicates are ignored.
   Optional.

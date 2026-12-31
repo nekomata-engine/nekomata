@@ -2,7 +2,7 @@
 //
 // Linked at build time via `--js-library web/neko_touch.js` (set in
 // `.cargo/config.toml`). The C-side declarations live in `src/input.rs`
-// (`RawTouches::read`, emscripten cfg).
+// (`RawTouches::read` and `main_pointer_is_finger`, emscripten cfg).
 //
 // Why not raylib's touch state: raylib's web touch callback stores only
 // the first 8 touches of each event (MAX_TOUCH_POINTS). With 9+ fingers
@@ -76,5 +76,11 @@ mergeInto(LibraryManager.library, {
   neko_touch_y__deps: ["$nekoTouch"],
   neko_touch_y: function (i) {
     return nekoTouch.touches[i].y;
+  },
+
+  // `pointer` is the main pointer, so a laptop with a touch screen says
+  // `fine`. A TV's remote is `coarse` too, but has no touch points.
+  neko_touch_is_main_pointer: function () {
+    return navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches ? 1 : 0;
   },
 });

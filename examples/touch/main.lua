@@ -1,8 +1,9 @@
 -- Raw touch points and the touch overlay. Run the web build on a phone
 -- or tablet, or in Chromium with DevTools touch emulation: each finger
 -- gets a numbered ring that keeps its number until the finger lifts.
--- The first touch reveals on-screen buttons (default look, no art
--- needed) that move the player dot like a gamepad would. Fingers on the
+-- On-screen buttons (default look, no art needed) move the player dot
+-- like a gamepad would. A phone or tablet shows them from the start, a
+-- laptop with a touch screen from the first touch. Fingers on the
 -- buttons don't show up as touch points. It lists every input action,
 -- so the overlay shows its full layout: the BTN1-4 diamond, the L1/L2
 -- and R1/R2 shoulders up top, and SELECT beside the pause button.

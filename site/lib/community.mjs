@@ -186,6 +186,11 @@ function readItem(root, repos, kind, slug, problem) {
     problem(`"tags" is a list of up to 5 short words`);
   }
   if (kind.read) return kind.read({ ...meta, tags, kind, slug, dir, id: `${kind.id}/${slug}` }, repos, problem);
+  const { demo } = meta;
+  const isText = (t) => typeof t === "string" && t.trim();
+  if (demo !== undefined && !(isText(demo?.text) && Array.isArray(demo.scenes) && demo.scenes.every((s) => isText(s?.id) && /^[a-z0-9-]+$/.test(s.id) && [s.title, s.text, s.alt].every(isText)))) {
+    problem(`"demo" needs a "text" and "scenes", each with an "id" in a-z, 0-9 and hyphens, a "title", a "text" and an "alt"`);
+  }
   if (meta.files !== undefined && !(Array.isArray(meta.files) && meta.files.every((f) => typeof f === "string"))) {
     return void problem(`"files" is a list of file names`);
   }

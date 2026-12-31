@@ -126,6 +126,28 @@ const HOSTS = {
   "win32-x64": "windows-x86_64.zip",
 };
 
+// The hosts that have LuaJIT, and the release archive with their `nekomata-jit`.
+const LUAJIT_HOSTS = {
+  "linux-x64": "linux-x86_64-luajit.tar.gz",
+  "win32-x64": "windows-x86_64-luajit.zip",
+};
+
+/** Puts a release's `nekomata-jit` next to its `nekomata`, which looks for it
+    there to run a LuaJIT game. */
+function addLuaJit(version, binary) {
+  const host = LUAJIT_HOSTS[`${process.platform}-${process.arch}`];
+  if (!host) return;
+  const name = process.platform === "win32" ? "nekomata-jit.exe" : "nekomata-jit";
+  const beside = join(dirname(binary), name);
+  if (existsSync(beside)) return;
+  const dir = join(CACHE, version, "luajit");
+  unpackRelease(version, `nekomata-${version}-${host}`, dir);
+  // Test files run at the same time: none may see half a copy.
+  const partial = `${beside}.${process.pid}`;
+  cpSync(join(dir, name), partial);
+  renameSync(partial, beside);
+}
+
 const checkoutBinary = () => join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
 
 /**
@@ -147,8 +169,18 @@ function loadCheckout() {
 
 const pickedVersion = () => process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
 
-/** The binary of the engine that `loadEngine` picks, and nothing else of it. */
-export const loadBinary = () => (process.env.ENGINE === "checkout" ? checkoutBinary() : unpackRuntimes(pickedVersion())[0]);
+/**
+ * The binary of the engine that `loadEngine` picks, and nothing else of it.
+ * For `ENGINE=checkout` it writes nothing, so test files that run at the same
+ * time can call it.
+ */
+export function loadBinary() {
+  if (process.env.ENGINE === "checkout") return checkoutBinary();
+  const version = pickedVersion();
+  const [binary] = unpackRuntimes(version);
+  addLuaJit(version, binary);
+  return binary;
+}
 
 /**
  * Fetches everything the build needs from the release. `ENGINE_VERSION`
@@ -159,7 +191,9 @@ export function loadEngine() {
   const version = pickedVersion();
   const source = join(CACHE, version, "source");
   unpackSource(version, source);
-  return new Engine(version, ...unpackRuntimes(version), source);
+  const [binary, web] = unpackRuntimes(version);
+  addLuaJit(version, binary);
+  return new Engine(version, binary, web, source);
 }
 
 /** A release's engine alone, for the community games that stay on it. */

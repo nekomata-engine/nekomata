@@ -21,9 +21,9 @@ play in the browser, the manual, and snippets, sounds and art to reuse.
 
 Nekomata is a 2D engine, but it can also draw simple 3D scenes with
 [`gfx.tri_batch`](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch). The three
-scenes below use poly3d, a Lua library in one file. It will join the
-[website's libraries](https://nekomata-engine.github.io/community/#libraries)
-after the next release.
+scenes below use
+[poly3d](https://nekomata-engine.github.io/community/libraries/poly3d.html), a
+Lua library in one file. You can play them on its page.
 
 ![Three 3D scenes in pixel art: a spaceship flies through a yellow ring and between two towers, a red kart passes a blue one in a curve, and a walk through a stone temple with fires and an iron gate](docs/images/3d.gif)
 

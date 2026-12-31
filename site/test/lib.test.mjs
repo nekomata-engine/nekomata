@@ -113,6 +113,11 @@ test("an item's mistakes are named", () => {
   assert.match(problemsAfter(setMeta({ license: "toString" })), /"license" must be one of/);
   assert.match(problemsAfter(setMeta({ url: "javascript:alert(1)" })), /"url" must start with https/);
   assert.match(problemsAfter(setMeta({ title: undefined })), /needs "title"/);
+  const scene = { id: "race", title: "Race", text: "t", alt: "a" };
+  assert.equal(problemsAfter(setMeta({ demo: { text: "Press K.", scenes: [scene] } })), "");
+  for (const demo of [{ scenes: [scene] }, { text: "t" }, { text: "t", scenes: [{ ...scene, alt: "" }] }, { text: "t", scenes: [{ ...scene, id: "../race" }] }, { text: "t", scenes: [null] }]) {
+    assert.match(problemsAfter(setMeta({ demo })), /"demo" needs a "text" and "scenes"/);
+  }
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "run.exe"), "")), /run\.exe: only/);
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "two.wav"), "")), /needs one instrument/);
   assert.match(problemsAfter((dir) => rmSync(join(dir, "item.json"))), /item\.json is missing/);
@@ -183,6 +188,7 @@ test("a game gets touch buttons for the keys it reads, unless it brings its own"
   assert.deepEqual(padFor("input.held(input.LEFT)").arrows.map((k) => k.code), [65]);
   assert.equal(padFor("gfx.clear(0) -- input.BTN1"), undefined);
   assert.equal(padFor("function _config() return { touch_buttons = { input.BTN1 } } end input.BTN1"), undefined);
+  assert.equal(labels("if _config().touch_buttons ~= nil or config.touch_buttons == true then input.pressed(input.BTN1) end"), "J");
 });
 
 const CHANGELOG = `# Changelog

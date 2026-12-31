@@ -15,24 +15,32 @@ import { serve } from "./serve.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
 // Games whose first seconds don't show much: what to press, and how long to
-// wait after it, in ms. `size` is for a game that isn't 320x180.
+// wait after it, in ms. `size` is for a game that isn't 320x180. `of`
+// names the game that this is one more picture of.
 const SCRIPTS = {
   rooftops: { wait: 4300 },
   "community-games-rooftops": { wait: 4300 },
   "community-games-tsuki-defender": { keys: ["j"], wait: 6000, size: { width: 320, height: 320 } },
   "community-games-obsi": { keys: ["j"], wait: 5000, size: { width: 480, height: 270 } },
+  demoscene: { wait: 1600 },
   notetris: { keys: ["j", "j", "a", "a", "j", "d", "d", "j", "j", "a"], wait: 1500 },
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },
   "community-snippets-iris-wipe": { keys: ["j"], wait: 60 },
   "community-libraries-achievements": { keys: ["s", "j"], wait: 200 },
+  "community-libraries-poly3d": { keys: ["k"], wait: 4500 },
+  "community-libraries-poly3d-flight": { of: "community-libraries-poly3d", wait: 5500 },
+  "community-libraries-poly3d-race": { of: "community-libraries-poly3d", keys: ["k"], wait: 4500 },
+  "community-libraries-poly3d-room": { of: "community-libraries-poly3d", keys: ["k", "k"], wait: 6300 },
   "community-libraries-tween": { keys: ["j"], wait: 100 },
   "community-snippets-typewriter-text": { wait: 1500 },
 };
 
 const picked = process.argv.slice(2);
 const isStale = (name) => name.startsWith("community-games-") || !existsSync(join(SITE, "shots", `${name}.png`));
-const wanted = gamesOnPages().filter(({ name }) => (picked.length ? picked.includes(name) : isStale(name)));
+const games = gamesOnPages();
+const more = Object.entries(SCRIPTS).filter(([, { of }]) => of).map(([name, { of }]) => ({ ...games.find((g) => g.name === of), name }));
+const wanted = [...games, ...more].filter(({ name }) => (picked.length ? picked.includes(name) : isStale(name)));
 
 const server = await serve(0);
 const origin = `http://127.0.0.1:${server.address().port}`;

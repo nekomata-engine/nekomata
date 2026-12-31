@@ -27,6 +27,11 @@ A full game works differently: see [Games](#games). Open a pull request that add
 
 - `url` and `tags` (up to five) are optional.
 - `files` is for libraries: what someone copies into their project.
+- `demo` is optional, for a snippet or a library whose `main.lua` has several
+  scenes. Its `text` says how to change scene, and each of its `scenes` has an
+  `id`, a `title`, a `text` and an `alt` that describes its picture. The page
+  shows them under the game. `site/shots.mjs` says what to press for each
+  picture: see [Poly3D](libraries/poly3d/item.json).
 - `sprite_size` is for sprite sheets whose cells aren't 16 pixels.
 - `license` is one of `CC0-1.0`, `CC-BY-4.0`, `CC-BY-SA-4.0`, `MIT`,
   `Apache-2.0`, `MIT OR Apache-2.0`, `Zlib` or `Unlicense`.

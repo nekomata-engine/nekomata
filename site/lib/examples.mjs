@@ -32,7 +32,7 @@ export const EXAMPLE_GROUPS = [
       spinning_tri: ["Spinning triangle", "Rotating a triangle by moving its points."],
       px: ["Reading pixels", "Reading colors from the screen and the sprite sheet."],
       cube: ["Cube", "A textured 3D cube, drawn with a triangle batch."],
-      demoscene: ["Demoscene", "A wireframe cube with a starfield."],
+      demoscene: ["Demoscene", "A spinning cube with a two-tailed cat, over a starfield, drawn with a triangle batch."],
       stress_test: ["Stress test", "Finds how much a game can do at 60 fps, scene by scene."],
       catmark: ["Catmark", "A benchmark: add cats until it slows down."],
     },

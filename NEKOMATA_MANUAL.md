@@ -1714,6 +1714,11 @@ without a texture on them. The engine decides, pixel by pixel, which one is in
 front. Your Lua code does the 3D maths: it moves the points and works out where
 each one lands on screen.
 
+If you don't want to write that code, copy the
+[poly3d library](https://nekomata-engine.github.io/community/libraries/poly3d.html)
+into your game: one Lua file with a 3D camera, meshes, textured floors and walls,
+and sprites that stand in the scene.
+
 `triangles` is one flat table, with 16 numbers for each triangle:
 
 | Numbers | What they are |

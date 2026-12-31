@@ -35,9 +35,10 @@ npm run test:games     # starts every game on the site
   that isn't listed lands under "More", and the build says so.
 - **Pictures of games** are in `shots/`, taken by `npm run shots` after a
   build. It needs Playwright (`npm i --no-save playwright`) and only takes the
-  missing ones; name a game to retake it. The workflow does this for new
-  community items, so contributors don't have to. Community games get a new
-  picture on every build and it isn't in git, so it always shows the version
+  missing ones; name a game to retake it. A library's demo with several scenes
+  gets a picture of each (`demo` in its `item.json`). The workflow does this
+  for new community items, so contributors don't have to. Community games get a
+  new picture on every build and it isn't in git, so it always shows the version
   that the page plays.
 - **Sounds** are bounced from the factory presets with `nekomata bounce`.
 - **Community items** are folders under `community/`: see
@@ -174,10 +175,11 @@ is only published when they pass.
 
 ## Tests of the libraries
 
-`npm test` also tests the leaderboard and achievements libraries of
-`community/libraries/`, with `nekomata check` on the latest release. The tests are
-Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server and for a
-shop. `test/<library>-demo/` plays the library's demo by pressing the buttons.
+`npm test` also tests the leaderboard, achievements and poly3d libraries of
+`community/libraries/`, with `nekomata check` on the latest release, once on each Lua
+VM. `just site-check` tests them with the checkout's engine. The tests are
+Lua, in `test/<library>/tests/`, and stand in for the leaderboard's server, for a
+shop and for `gfx.tri_batch`. `test/<library>-demo/` plays the library's demo by pressing the buttons.
 A new library
 gets a `test/<library>.test.mjs` that calls `testLibrary` and `testDemo` from
 `test/library.mjs`.

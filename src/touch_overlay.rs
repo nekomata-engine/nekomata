@@ -221,7 +221,8 @@ struct StickFinger {
 }
 
 /// The overlay's state across frames: which actions it shows, whether
-/// a touch has revealed it yet, and which fingers it owns.
+/// it's visible yet (from the first frame or since a touch), and which
+/// fingers it owns.
 pub struct TouchOverlay {
     buttons: u32,
     pause: bool,
@@ -271,15 +272,16 @@ impl TouchOverlay {
     }
 
     /// Shows the overlay from the first frame instead of waiting for a
-    /// touch: on a platform that always has a touch screen, waiting only
-    /// hides the controls the player needs. No buttons and no stick
+    /// touch: where the main pointer is a finger, waiting only hides the
+    /// controls the player needs. No buttons and no stick
     /// still means no overlay.
     pub fn shown_from_first_frame(mut self) -> Self {
         self.visible = !self.is_empty();
         self
     }
 
-    /// Hidden until the first touch, then visible for good.
+    /// Hidden until the first touch, unless shown from the first frame,
+    /// then visible for good.
     #[cfg(test)]
     fn visible(&self) -> bool {
         self.visible
@@ -311,9 +313,9 @@ impl TouchOverlay {
         l
     }
 
-    /// Draws the overlay over a `window_w` x `window_h` window, once a
-    /// touch has revealed it, with the buttons held on the last update
-    /// drawn pressed. Skins come from `images` (see [`draw_layout`]).
+    /// Draws the overlay over a `window_w` x `window_h` window, once it's
+    /// visible, with the buttons held on the last update drawn pressed.
+    /// Skins come from `images` (see [`draw_layout`]).
     pub fn draw(
         &self,
         d: &mut impl RaylibDraw,
@@ -950,6 +952,17 @@ mod tests {
         assert!(rig.overlay.visible());
         let p = rig.frame(&[(2, btn1)]);
         assert_eq!(p.pressed, action_bit(ACTION_BTN1));
+    }
+
+    /// The player sees the buttons, so even the first touch presses one.
+    #[test]
+    fn the_first_touch_presses_a_button_shown_from_the_first_frame() {
+        let mut rig = Rig::new(ALL);
+        rig.overlay = rig.overlay.shown_from_first_frame();
+        let btn1 = rig.at(ACTION_BTN1);
+        let p = rig.frame(&[(1, btn1)]);
+        assert_eq!(p.pressed, action_bit(ACTION_BTN1));
+        assert_eq!(p.owned, 1);
     }
 
     #[test]

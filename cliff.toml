@@ -66,6 +66,9 @@ sort_commits = "oldest"
 # one standing for several commits, the others skipped below. A pattern
 # quotes enough of the subject to match no later commit, and ends in `.*`.
 commit_preprocessors = [
+  # 4.5.0
+  { pattern = '^feat\(site\): give games touch buttons for L1, R1, L2, R2 and Select, and.*', replace = "feat(site): the touch buttons the website adds to a game include L1, R1, L2, R2 and Select" },
+  { pattern = '^feat\(site\): touch buttons include a pause button and stay in full.*', replace = "feat(site): the touch buttons the website adds to a game include one for the pause menu" },
   # 4.4.0
   { pattern = '^feat\(gfx\): `gfx\.tri_batch` draws textured or flat 3D triangles, near.*', replace = "feat(gfx): `gfx.tri_batch` draws textured or flat 3D triangles, near ones hiding far ones, with textures that repeat, alpha and fog" },
   { pattern = '^feat\(synth\): the synth plays up to 128 voices at once, as many as the.*', replace = "feat(synth): the synth plays up to 128 voices at once, up from 32, or as many as the device keeps up with" },
@@ -151,6 +154,8 @@ commit_parsers = [
   # covers: `Changelog: skip` at the end of the commit message.
   { footer = '^[Cc]hangelog: *skip', skip = true },
   # The same, for commits already on main without that line.
+  # 4.5.0
+  { field = "id", skip = true, pattern = '^3305f002483c' },
   # 4.4.0
   { field = "id", skip = true, pattern = '''(?x)^(
     3e716f003348|3f16b758ccbd|4d4fdb59224b|59416db33de5|761eb7c71180|

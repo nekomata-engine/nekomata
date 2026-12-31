@@ -180,6 +180,7 @@ section > .cards + p { margin: 0; }
 .screen.started::after, .screen.started img { display: none; }
 .screen iframe { opacity: 0; }
 .screen.started iframe { opacity: 1; }
+.screen:not(.on) iframe { visibility: hidden; } /* paused */
 
 /* A community game's cover. It grows with its text, so a phone shows all of
    it, and turns into the screen when the game starts. */
@@ -209,10 +210,14 @@ section > .cards + p { margin: 0; }
   .cover:has(.for-touch) .for-keyboard { display: none; }
 }
 
-/* A touch device gets a game's buttons under it, or over it full screen. */
-.pad { display: none; position: absolute; inset: 100% 0 auto; height: var(--pad); padding: 12px 16px; justify-content: space-between; align-items: center; gap: 12px; background: var(--night); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* A touch device gets a game's buttons under it. */
+.pad { display: none; position: absolute; inset: 100% 0 auto; z-index: 1; height: var(--pad); padding: 12px 16px; justify-content: space-between; align-items: center; gap: 12px; background: var(--night); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .screen { --pad: 80px; }
 .screen:has(.key-up, .key-down, .letters :nth-child(5)) { --pad: 176px; }
+/* Beside the arrows on a narrow phone, three buttons fit in a row. */
+.screen:has(.letters :nth-child(7)) { --pad: 190px; }
+.screen:has(.letters :nth-child(10)) { --pad: 248px; }
+.screen:has(.letters :nth-child(13)) { --pad: 364px; }
 .touch .pad { display: flex; }
 .touch .screen:has(.pad) { margin-bottom: var(--pad); }
 @media (pointer: coarse) {
@@ -221,15 +226,62 @@ section > .cards + p { margin: 0; }
 }
 .pad button { min-width: 50px; height: 50px; padding: 0 8px; border: 0; background: #34436f; color: var(--cream); font-weight: 700; touch-action: none; }
 .pad button.down { background: var(--pink); color: var(--night); }
-.arrows { display: grid; grid-template: "a up b" auto "left c right" 50px "d down e" auto / 50px 50px 50px; }
+.arrows { flex: none; display: grid; grid-template: "a up b" auto "left c right" 50px "d down e" auto / 50px 50px 50px; }
 .arrows:empty { display: none; }
 .arrows .key-up { grid-area: up; }
 .arrows .key-down { grid-area: down; }
 .arrows .key-left { grid-area: left; }
 .arrows .key-right { grid-area: right; }
-.letters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-left: auto; max-width: 260px; }
-.letters button { min-width: 56px; height: 56px; }
-.screen:fullscreen .pad { inset: auto 0 0; background: none; opacity: 0.7; }
+.letters { --size: 56px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-left: auto; max-width: 260px; }
+.letters button { min-width: var(--size); height: var(--size); }
+.letters:has(:nth-child(5)) { --size: 50px; gap: 8px; }
+.letters:has(:nth-child(5)) button { padding: 0; font-size: 14px; }
+/* Up to eight fit beside the arrows at full size, but not on a phone. */
+@container (min-width: 416px) {
+  .letters:not(:has(:nth-child(9))) { --size: 56px; gap: 10px; }
+}
+@media (min-width: 481px) and (min-height: 481px) {
+  .screen:fullscreen .letters:not(:has(:nth-child(9))) { --size: 56px; gap: 10px; }
+}
+@media (max-width: 400px) { .pad { padding-inline: 0; gap: 8px; } }
+/* The pause button is between the arrows and the letters. A narrow strip has
+   no room there, so it's in the corner of the running game's picture. */
+.pad { container-type: inline-size; }
+.pad .pause { flex: none; margin-left: auto; padding: 0; }
+.pause svg { display: block; margin: auto; }
+@container (max-width: 480px) {
+  .pad .pause { position: absolute; right: 8px; bottom: calc(100% + 8px); opacity: 0.7; }
+  .screen:not(.started) .pause { visibility: hidden; }
+}
+
+/* On a phone, a running game covers the page. */
+.screen.fills { position: fixed; inset: 0; z-index: 10; aspect-ratio: auto; touch-action: none; }
+.screen.fills:has(.pad) { margin: 0; }
+/* The loading screen has only its text, over a dimmed picture. */
+.screen.fills:not(.started)::after { content: "Loading the engine…\A To leave the game, go back with your phone's back button or gesture."; inset: 0; display: grid; place-content: center; padding: 24px; background: #000000b3; white-space: pre-line; text-wrap: balance; }
+.screen.fills .cover { height: 100%; aspect-ratio: auto; }
+.screen.fills:not(.started) .pad { visibility: hidden; }
+
+/* There, and in full screen on any device, the buttons are at the bottom:
+   under the picture, or over it when the screen is wider than tall. The pause
+   button is in the corner at the top, outside a 16:9 picture on most phones. */
+.screen:is(.fills, :fullscreen) { display: flex; flex-direction: column; }
+.screen:is(.fills, :fullscreen) .pad { position: static; order: 1; height: auto; min-height: var(--pad); margin-top: auto; container-type: normal; }
+.screen:is(.fills, :fullscreen) .pause { position: absolute; top: 8px; right: 8px; opacity: 0.7; }
+@media (orientation: portrait) {
+  .screen:is(.fills, :fullscreen) iframe { position: static; flex: 1; height: 0; }
+}
+@media (orientation: landscape) {
+  /* Only as tall as its buttons, and five of them in a row, to cover less of the game. */
+  .screen:is(.fills, :fullscreen) .pad { min-height: 0; background: none; opacity: 0.7; pointer-events: none; }
+  .screen:is(.fills, :fullscreen) .pad > * { pointer-events: auto; }
+  .screen:is(.fills, :fullscreen) .letters { max-width: 282px; }
+  .screen:is(.fills, :fullscreen) .pause { opacity: 1; }
+}
+html:has(.screen.fills) { overflow: hidden; overflow-anchor: none; }
+html:has(.screen.fills) body { background: #000; }
+/* A clipped box would clip the game too. */
+.frame:has(.screen.fills) { clip-path: none; }
 
 .playground { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 28px; background: var(--deep); color: #e6e7f2; }
 .playground .hint { font-size: 14px; color: #b9bcd4; padding: 0 16px; }

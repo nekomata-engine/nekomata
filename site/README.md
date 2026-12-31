@@ -142,10 +142,54 @@ snippet can be shared without uploading it anywhere.
 
 The engine freezes a game while its canvas has no focus, and a tap doesn't
 give focus the way a click does, so `player.html` hands it over on every
-touch. On touch devices a game also gets buttons under its screen, for the
-keys its Lua reads (`lib/pad.mjs`). They press the engine's own keys, so a game
-with `default_keys` in its `_config` needs `touch_buttons` too. A game that sets `touch_buttons` or
-`touch_stick` in `_config` has its own on screen and gets none.
+touch.
+
+### Touch buttons
+
+`lib/pad.mjs` decides which buttons a game gets under its screen on a touch
+device. It reads the bundle that visitors play, without the project's
+`tests.lua` and `tests/`, and the game's `item.json`. The first rule that fits
+counts:
+
+1. The game sets `touch_buttons` or `touch_stick` in `_config`: none. The engine
+   draws its own (ADR 0047).
+2. Its `item.json` lists `touch` controls: none.
+3. Any other game gets guessed buttons: one for each action and raw key that its
+   Lua names, or none if it names no input. They come with a pause button, which
+   presses Esc, unless `_config` has `pause_menu = false`.
+
+Guessed buttons press the engine's default keys, so a game with `default_keys` in
+its `_config` needs `touch_buttons` too. Raw keys other than letters, digits,
+Space, Enter and Esc get no button, and a game that names more than 8 raw keys
+gets buttons for its actions only. The build warns with the keys it left out.
+
+### Phones
+
+On a phone, a running game covers the browser window (`fillWindow` in
+`src/playground.mjs`). A phone is a device whose main pointer is a finger and
+whose screen's short side is under 600 px. This isn't the browser's full screen,
+so it works on iPhones too. The guessed buttons are under the picture, or over
+it when the phone is on its side.
+
+Starting a game there adds an entry to the browser's history, so "back" returns
+to the page and pauses the game, and another "back" leaves the page. A game that
+is still loading ends instead. `player.html` pauses a game by holding the
+browser's animation frames and suspending its audio. The engine takes no part in
+it, so it also works for games on an older release. The button on the picture
+then says "Continue". Stop, Run and starting another game end a paused game.
+Reloading the page ends the game too, and shows the page where it was.
+
+"Full screen" starts a game or continues a paused one, in the browser's full
+screen. The button is hidden in a browser that has none, like an iPhone's. The
+pause menu's Fullscreen option does the same: `player.html` replaces
+`requestFullscreen` on the engine's canvas and tells the page, which puts the
+game and its buttons in full screen together, or takes them out. This works on
+every release of the engine. A browser wants a gesture for full screen, so when
+it gets none (the player uses a gamepad), the page waits a second for a touch on
+the game. On a phone, the first "back" there leaves full
+screen, and the second returns to the page.
+
+### Connections
 
 A game on the site can connect to one server, the
 [leaderboard server](https://github.com/nekomata-engine/leaderboard), and only
@@ -160,7 +204,8 @@ no such limit.
 ## Tests of the pages
 
 `npm run test:browser` opens the built site and plays: by keyboard, by the
-touch buttons and by touching the game. It also tries the editor's buttons,
+guessed buttons and by touching the game, on a desktop, a tablet, and a phone
+upright and sideways. It also tries the editor's buttons,
 the searches, the sounds and the copy buttons. It needs Playwright, like the
 pictures. `SITE_BROWSER=webkit npm run test:browser` picks another browser; the
 workflow runs Chromium and WebKit.

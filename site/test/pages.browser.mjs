@@ -66,23 +66,29 @@ test("a touch device plays with the buttons under the game", () =>
     await logs(page, "button up");
   }));
 
+/** Adds touch buttons one by one, up to what a game with every action and 8
+    keys gets, and lists the counts at which one is too small, over another, or
+    outside the strip or the window. */
+const misplacedButtons = (page) =>
+  page.evaluate(() => {
+    const letters = document.querySelector(".letters");
+    const found = [];
+    while (letters.children.length < 17) {
+      const strip = document.querySelector(".pad").getBoundingClientRect();
+      const boxes = [...document.querySelectorAll(".pad button")].map((b) => b.getBoundingClientRect());
+      const inside = (b) => b.top >= strip.top && b.bottom <= strip.bottom && b.left >= 0 && b.right <= innerWidth && b.width >= 50 && b.height >= 50;
+      const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+      const filled = document.querySelector(".fills");
+      const inWindow = !filled || (strip.top >= 0 && strip.bottom <= innerHeight);
+      if (!inWindow || !boxes.every((b, i) => inside(b) && boxes.slice(i + 1).every((o) => apart(b, o)))) found.push(letters.children.length);
+      letters.append(Object.assign(document.createElement("button"), { textContent: "Space" }));
+    }
+    return found;
+  });
+
 test("a game's touch buttons fit under it on a narrow phone, however many it has", () =>
   visit("play/snake.html", { viewport: { width: 360, height: 660 }, hasTouch: true, isMobile: engine !== "firefox" }, async (page) => {
-    // More buttons than Snake's own, as a game with every action and 8 keys gets.
-    const misplaced = await page.evaluate(() => {
-      const letters = document.querySelector(".letters");
-      const found = [];
-      while (letters.children.length < 17) {
-        const strip = document.querySelector(".pad").getBoundingClientRect();
-        const boxes = [...document.querySelectorAll(".pad button")].map((b) => b.getBoundingClientRect());
-        const inside = (b) => b.top >= strip.top && b.bottom <= strip.bottom && b.left >= 0 && b.right <= innerWidth && b.width >= 50 && b.height >= 50;
-        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
-        if (!boxes.every((b, i) => inside(b) && boxes.slice(i + 1).every((o) => apart(b, o)))) found.push(letters.children.length);
-        letters.append(Object.assign(document.createElement("button"), { textContent: "Space" }));
-      }
-      return found;
-    });
-    assert.deepEqual(misplaced, []);
+    assert.deepEqual(await misplacedButtons(page), []);
   }));
 
 test("the touch button of each action fires that action in the game", () =>
@@ -359,6 +365,21 @@ for (const phone of PHONES) {
       await logs(page, "left");
       assert.ok(await frame.evaluate((el) => el.isConnected));
       assert.equal((await page.locator(".log").textContent()).split("running").length, 2, "it started once");
+    }));
+
+  test(`a game's touch buttons fit on a phone ${phone.name} that the game fills, however many it has`, () =>
+    visitOnPhone("play/snake.html", phone, async (page) => {
+      await page.locator(".start").tap();
+      await page.locator(".screen.fills.started").waitFor();
+      assert.deepEqual(await misplacedButtons(page), []);
+    }));
+
+  test(`Tsuki Defender's buttons leave most of the picture free on a phone ${phone.name}`, () =>
+    visitOnPhone("community/games/tsuki-defender.html", phone, async (page) => {
+      await page.locator(".start").tap();
+      await page.locator(".screen.fills.started").waitFor();
+      const { height } = await page.locator(".pad").boundingBox();
+      assert.ok(height <= phone.viewport.height * 0.6, `the strip is ${height} px tall`);
     }));
 
   test(`the engine's own buttons reach the game on a phone ${phone.name}`, () =>

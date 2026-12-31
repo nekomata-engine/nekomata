@@ -249,11 +249,15 @@ section > .cards + p { margin: 0; }
 .screen.fills:not(.started) .pad { visibility: hidden; }
 .screen.fills .pad { inset: auto 0 0; height: auto; min-height: var(--pad); background: none; opacity: 0.7; pointer-events: none; }
 .screen.fills .pad > * { pointer-events: auto; }
-.screen.fills .arrows { flex: none; }
 @media (orientation: portrait) {
   .screen.fills { display: flex; flex-direction: column; }
   .screen.fills iframe { position: static; flex: 1; height: 0; }
   .screen.fills .pad { position: static; order: 1; background: var(--night); opacity: 1; }
+}
+@media (orientation: landscape) {
+  /* Only as tall as its buttons, and five of them in a row, to cover less of the game. */
+  .screen.fills .pad { min-height: 0; }
+  .screen.fills .letters { max-width: 282px; }
 }
 html:has(.screen.fills) { overflow: hidden; overflow-anchor: none; }
 html:has(.screen.fills) body { background: #000; }

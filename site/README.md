@@ -161,7 +161,7 @@ The buttons press the engine's default keys, so a game with `default_keys` in
 its `_config` needs `touch_buttons` too. A game that names more than 8 raw keys
 gets buttons for its actions only, and the build warns with the keys it left out.
 
-### Connections
+### Phones
 
 On a phone, a running game covers the browser window (`fillWindow` in
 `src/playground.mjs`). A phone is a device whose main pointer is a finger and
@@ -179,6 +179,8 @@ then says "Continue". Stop, Run and starting another game end a paused game.
 "Full screen" starts a game or continues a paused one, in the browser's full
 screen. On a phone, the first "back" there leaves full screen, and the second
 returns to the page.
+
+### Connections
 
 A game on the site can connect to one server, the
 [leaderboard server](https://github.com/nekomata-engine/leaderboard), and only

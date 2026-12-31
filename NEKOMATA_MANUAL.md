@@ -844,6 +844,7 @@ input.set_mouse_visible(visible)
 input.mouse_visible()
 input.set_mouse_grabbed(grabbed)
 input.mouse_grabbed()
+input.touch_overlay_visible()
 
 input.MOUSE_LEFT, input.MOUSE_RIGHT, input.MOUSE_MIDDLE
 
@@ -1099,7 +1100,8 @@ Supported fields:
   short side. On Android, and in a browser whose main pointer is a finger (a
   phone or tablet), the overlay shows from the first frame. In any other
   browser, a laptop with a touch screen included, it stays hidden until the
-  first touch, then stays for the run. Native desktop never shows it. A button
+  first touch, then stays for the run. Native desktop never shows it.
+  `input.touch_overlay_visible()` tells the game whether it shows. A button
   press reads through `input.held` / `pressed` / `released` like a gamepad
   press. A finger that lands on a button belongs to the overlay until it lifts:
   it's absent from `input.touch` and doesn't press the mouse, and as it slides it
@@ -2220,6 +2222,23 @@ is a two-player game with a join screen.
 
 - `input.MOUSE_LEFT`, `input.MOUSE_RIGHT`, `input.MOUSE_MIDDLE` — the supported
   buttons.
+- `input.touch_overlay_visible()` — true while the player sees the touch
+  overlay, the on-screen buttons and sticks from `_config().touch_buttons` and
+  `touch_stick`. Use it to name them in a hint, where `input.mapping_for` would
+  name a key:
+
+  ```lua
+  local function jump_hint()
+    local is_on_gamepad = input.last_source() == input.SOURCE_GAMEPAD
+    if input.touch_overlay_visible() and not is_on_gamepad then return "Tap 1 to jump" end
+    return "Press " .. (input.mapping_for(input.BTN1) or "?") .. " to jump"
+  end
+  ```
+
+  Check it each frame: in a browser the overlay can appear while the game runs,
+  and in `_init` it's always false. It's also false on native desktop, in
+  `nekomata check`, and for the buttons the website adds to a game that asks for
+  no overlay.
 - `input.set_mouse_visible(visible)` — show or hide the OS cursor over the game
   window. Callable from `_init` to hide the cursor before the first frame draws
   (handy for games that render their own cursor sprite).

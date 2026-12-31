@@ -114,6 +114,9 @@ pub(crate) struct InputBridge {
     pub(crate) grab_wanted: Rc<std::cell::Cell<bool>>,
     /// Whether the mouse is held this frame. Read by `input.mouse_grabbed`.
     pub(crate) grabbed: Rc<std::cell::Cell<bool>>,
+    /// Whether the **touch overlay** shows this frame. Read by
+    /// `input.touch_overlay_visible`.
+    pub(crate) touch_overlay_visible: Rc<std::cell::Cell<bool>>,
 }
 
 impl InputBridge {
@@ -125,6 +128,7 @@ impl InputBridge {
             pending_cursor: Rc::new(std::cell::Cell::new(None)),
             grab_wanted: Rc::default(),
             grabbed: Rc::default(),
+            touch_overlay_visible: Rc::default(),
         }
     }
 }
@@ -407,6 +411,13 @@ pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<(
     input.set(
         "touch_released",
         wrap(lua, touch_released, "input.touch_released", &["number"])?,
+    )?;
+
+    let visible = Rc::clone(&bridge.touch_overlay_visible);
+    let overlay_visible = lua.create_function(move |_, ()| Ok(visible.get()))?;
+    input.set(
+        "touch_overlay_visible",
+        wrap(lua, overlay_visible, "input.touch_overlay_visible", &[])?,
     )?;
 
     let cv = Rc::clone(&bridge.cursor_visible);

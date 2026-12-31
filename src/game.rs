@@ -2784,6 +2784,20 @@ mod tests {
         }
 
         #[test]
+        fn a_game_reads_whether_the_touch_overlay_is_visible() {
+            let vfs = stateful_project();
+            let mut game = build(&vfs);
+            let is_visible = |game: &mut Game| -> bool {
+                let lua = "return input.touch_overlay_visible()";
+                game.frame().lua.load(lua).eval().unwrap()
+            };
+            assert!(!is_visible(&mut game), "no frame has shown it yet");
+
+            game.link().input.touch_overlay_visible.set(true);
+            assert!(is_visible(&mut game));
+        }
+
+        #[test]
         fn menu_item_with_an_existing_label_replaces_its_callback() {
             let vfs = project(&[(
                 "main.lua",

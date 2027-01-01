@@ -683,6 +683,11 @@ impl Boot {
             builder.highdpi();
         }
 
+        // On Android this waits for a window the app keeps: sent to the
+        // background while it starts, it goes on when it is back in front.
+        #[cfg(android)]
+        let (mut rl, thread) = builder.try_build().ok_or(crate::Error::ActivityDestroyed)?;
+        #[cfg(not(android))]
         let (mut rl, thread) = builder.build();
 
         // Apply window icon: configured cell of the sprite sheet (its

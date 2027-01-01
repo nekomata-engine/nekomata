@@ -241,7 +241,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# nekomata-engine's sola-raylib fork carries five changes upstream lacks:
+# nekomata-engine's sola-raylib fork carries six changes upstream lacks:
 # - Its raylib submodule clamps the touch point count in the web touch
 #   callback (EmscriptenTouchCallback). Without it, lifting a finger while
 #   more than 8 are down on the web reads past the end of raylib's touch
@@ -254,7 +254,11 @@ panic = "abort"
 #   more audio than it holds replays its own start when it ends (#702).
 # - The `audio_flac` feature, with a raylib submodule that opens FLAC music of
 #   any bit depth as the 16-bit stream it decodes to (#705).
-# Drop this once a sola-raylib release ships all five.
+# - On Android its raylib submodule waits for a window the app keeps before it
+#   makes any texture or shader, and `RaylibBuilder::try_build` returns `None`
+#   when the activity is destroyed meanwhile. Without it, a game sent to the
+#   background while it starts crashes (#636).
+# Drop this once a sola-raylib release ships all six.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

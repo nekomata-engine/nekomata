@@ -1433,7 +1433,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     if state.picker.is_some() {
         d.gui_lock();
     }
-    strip::draw(d, font, doc);
+    strip::draw(d, font);
     draw_part_row(d, state, doc);
     if let Some(field) = state.readout() {
         draw_readout(d, font, doc, field);

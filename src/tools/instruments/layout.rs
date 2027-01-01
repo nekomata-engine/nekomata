@@ -44,23 +44,16 @@ pub(crate) const STRIP: Rectangle = Rectangle {
     width: EDIT_W,
     height: 112.0,
 };
-/// The strip's texts: its name, whom it applies to, and the word before
-/// the reverb and delay encoders.
+/// The strip's name, in its top left corner.
 pub(crate) const STRIP_TITLE: Vector2 = Vector2 {
     x: STRIP.x + 8.0,
     y: STRIP.y + 4.0,
 };
-/// What the strip says beside its name while there are two parts.
-pub(crate) const BOTH_PARTS: &str = "both parts";
-pub(crate) const STRIP_BOTH_PARTS: Vector2 = Vector2 {
-    x: STRIP_TITLE.x + 140.0,
-    y: STRIP_TITLE.y,
-};
-/// The word before the strip's send encoders.
-pub(crate) const SENDS: &str = "sends";
+/// The heading over the strip's send encoders, level with its name.
+pub(crate) const SENDS: &str = "SENDS";
 pub(crate) const STRIP_SENDS: Vector2 = Vector2 {
-    x: STRIP.x + 262.0,
-    y: STRIP_ENCODER_Y - 12.0,
+    x: STRIP.x + 340.0,
+    y: STRIP_TITLE.y,
 };
 const STRIP_ENCODER_Y: f32 = STRIP.y + 56.0;
 /// The live output, right of the strip's encoders.
@@ -707,7 +700,6 @@ mod tests {
         let mut all = vec![(s.name(), text(section_title(s), s.name()))];
         match s {
             Section::Instrument => all.extend([
-                (BOTH_PARTS, text(STRIP_BOTH_PARTS, BOTH_PARTS)),
                 (SENDS, text(STRIP_SENDS, SENDS)),
                 ("live output", STRIP_TRACE),
             ]),

@@ -1112,9 +1112,12 @@ impl Session {
         // when the app left the screen. Back on screen, they resume here,
         // unless the pause menu is holding them.
         #[cfg(android)]
-        if crate::android::background::take_returned() && !self.pause.open {
-            crate::audio_engine::engine().set_paused(false);
-            crate::audio_engine::engine().set_sequencing_paused(false);
+        if crate::android::background::take_returned() {
+            self.reopen_audio();
+            if !self.pause.open {
+                crate::audio_engine::engine().set_paused(false);
+                crate::audio_engine::engine().set_sequencing_paused(false);
+            }
         }
         self.game.link().music.borrow_mut().update();
 
@@ -1563,6 +1566,30 @@ impl Session {
             PauseAction::Quit => {
                 self.should_quit = true;
             }
+        }
+    }
+
+    /// Opens the audio device again when it didn't start with the game.
+    /// Android can refuse it to a game paused while it starts, which then
+    /// had no sound until the next launch.
+    #[cfg(android)]
+    fn reopen_audio(&mut self) {
+        let Some(audio) = self.audio.filter(|a| !a.is_audio_device_ready()) else {
+            return;
+        };
+        // raylib has one device, and `audio` stands for it already: dropping
+        // a second handle would close it.
+        if let Ok(second) = start_audio_device() {
+            std::mem::forget(second);
+        }
+        if !audio.is_audio_device_ready() {
+            return;
+        }
+        crate::msg::info!("audio: device started back in front");
+        let mut music = self.game.link().music.borrow_mut();
+        music.reopen(audio, self.vfs.as_ref());
+        if self.pause.open {
+            music.pause();
         }
     }
 
@@ -2463,7 +2490,8 @@ const AUDIO_START_RETRY_DELAY: std::time::Duration = std::time::Duration::from_m
 
 /// Opens raylib's audio device, retrying when it opens but doesn't start.
 /// After the last attempt the device is returned started or not: the
-/// game then runs silent rather than not at all.
+/// game then runs silent rather than not at all. On Android it tries again
+/// when it comes back in front (`Session::reopen_audio`).
 fn start_audio_device() -> Result<RaylibAudio, sola_raylib::core::audio::RaylibAudioInitError> {
     let mut attempt = 1;
     loop {

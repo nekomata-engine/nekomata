@@ -726,6 +726,10 @@ pub struct MusicLibrary<'a> {
     /// `update` to know which stream to refill, and by `play` / `loop_`
     /// to know what to stop before starting a new one.
     current: Option<String>,
+    /// The track last asked for that isn't loaded, and whether it loops.
+    /// None loads while the audio device is closed, so `reopen`
+    /// starts this one once the device is open.
+    missed: Option<(String, bool)>,
     /// Per-library output volume in `0.0..=1.0`. Applied to every loaded
     /// track and re-applied across live reloads so user-selected levels
     /// survive music file edits. This is the user-controlled volume
@@ -749,6 +753,7 @@ impl<'a> MusicLibrary<'a> {
             fed_by_thread: false,
             manifest: HashMap::new(),
             current: None,
+            missed: None,
             volume: 1.0,
             game_volume: 1.0,
             game_pitch: 1.0,
@@ -792,6 +797,7 @@ impl<'a> MusicLibrary<'a> {
             fed_by_thread,
             manifest: vfs.music_manifest(),
             current: None,
+            missed: None,
             volume: 1.0,
             game_volume: 1.0,
             game_pitch: 1.0,
@@ -816,6 +822,21 @@ impl<'a> MusicLibrary<'a> {
         *self = Self::load(audio, vfs);
         self.set_volume(prior);
         true
+    }
+
+    /// Loads the library again after the audio device opened late, and
+    /// starts the track the game asked for meanwhile, at the volume, pitch
+    /// and pan it asked for.
+    #[cfg(android)]
+    pub fn reopen(&mut self, audio: &'a RaylibAudio, vfs: &dyn VirtualFs) {
+        let prior = std::mem::replace(self, Self::load(audio, vfs));
+        self.set_volume(prior.volume);
+        self.game_volume = prior.game_volume;
+        self.game_pitch = prior.game_pitch;
+        self.game_pan = prior.game_pan;
+        if let Some((name, looping)) = &prior.missed {
+            self.start(name, *looping);
+        }
     }
 
     /// Plays `name` once. If another track is playing it stops first.
@@ -906,8 +927,10 @@ impl<'a> MusicLibrary<'a> {
 
     fn start(&mut self, name: &str, looping: bool) {
         if !self.tracks.contains_key(name) {
+            self.missed = Some((name.to_string(), looping));
             return;
         }
+        self.missed = None;
         let feed = Arc::clone(&self.feed);
         let mut fed = lock_feed(&feed);
         // Stop whatever was playing — even if it's the same track
@@ -936,6 +959,7 @@ impl<'a> MusicLibrary<'a> {
     }
 
     pub fn stop(&mut self) {
+        self.missed = None;
         let mut fed = lock_feed(&self.feed);
         *fed = None;
         if let Some(current) = self.current.take()

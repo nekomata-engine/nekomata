@@ -29,16 +29,20 @@
 //!   sample part, which has no aux output), a model part's `degrade` when
 //!   not zero, and `low_pass_gate = true`
 //!   with `gate_decay` and `gate_color` when the gate is on;
-//! - its level and pitch: either the flat envelope (`shape`, `attack`,
-//!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
-//!   (ADSR only, but for a `release` of another shape's level envelope that
-//!   isn't the reader's default), `slide` when not zero) or a `mods` list of one table a
-//!   modulator, on one line: an envelope's `shape`, `dest`, `amount` and
-//!   times as above, or an LFO's `lfo`, `rate` or `sync`, `dest` and
-//!   `amount`;
-//! - `slide_ms`, when the part slides or it isn't the time the reader
-//!   takes without it (the flat envelope's decay, or the default decay
-//!   beside `mods`).
+//! - its `mods`, a list of one table a modulator, on one line: an
+//!   envelope's `shape`, `dest`, `amount`, `attack`, `hold` (for ADSR only
+//!   when not zero), `decay`, `sustain` and `release` (ADSR only, but for a
+//!   `release` of another shape's level envelope that isn't the reader's
+//!   default), or an LFO's `lfo`, `rate` or `sync`, `dest` and `amount`.
+//!   The first is the part's **level envelope** (ADR 0048);
+//! - `slide_ms`, when it isn't the time the reader takes without it.
+//!
+//! An older file may hold the **short form** in place of `mods`: the level
+//! envelope's `shape` and times as plain fields, and a `slide` with its
+//! `slide_ms`. [`load_in`] and [`save`] keep it as it is, for `nekomata
+//! migrate`; the editor opens a file with [`open_in`], which lists the
+//! modulators it plays ([`list_modulators`](InstrumentDoc::list_modulators)),
+//! so what it saves never holds it.
 //!
 //! A file is read by the restricted loader and then by the game's own
 //! reader ([`InstrumentOpts::from_lua_table`]), so the editor and the game
@@ -77,13 +81,6 @@ pub(crate) enum Field {
     DelaySend,
     /// Where the instrument sits, `-1.0` (left) to `1.0` (right).
     Pan,
-    Attack,
-    Hold,
-    Decay,
-    Sustain,
-    Release,
-    Slide,
-    SlideMs,
     /// Semitones the selected part plays from the note.
     Transpose,
     /// A model control, `0.0..=1.0`.
@@ -142,19 +139,12 @@ pub(crate) enum Field {
 impl Field {
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 38] = [
+    pub(crate) const ALL: [Field; 31] = [
         Field::Freq,
         Field::Volume,
         Field::Reverb,
         Field::DelaySend,
         Field::Pan,
-        Field::Attack,
-        Field::Hold,
-        Field::Decay,
-        Field::Sustain,
-        Field::Release,
-        Field::Slide,
-        Field::SlideMs,
         Field::Transpose,
         Field::Harmonics,
         Field::Timbre,
@@ -192,13 +182,6 @@ impl Field {
             Field::Reverb => "reverb",
             Field::DelaySend => "delay_send",
             Field::Pan => "pan",
-            Field::Attack => "attack",
-            Field::Hold => "hold",
-            Field::Decay => "decay",
-            Field::Sustain => "sustain",
-            Field::Release => "release",
-            Field::Slide => "slide",
-            Field::SlideMs => "slide_ms",
             Field::Transpose => "transpose",
             Field::Harmonics => "harmonics",
             Field::Timbre => "timbre",
@@ -244,7 +227,6 @@ impl Field {
             Field::Volume
             | Field::Reverb
             | Field::DelaySend
-            | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
             | Field::Morph
@@ -268,12 +250,7 @@ impl Field {
                 snap: Snap::Step(1.0),
                 per_unit: 1.0,
             },
-            Field::Attack
-            | Field::Hold
-            | Field::Decay
-            | Field::Release
-            | Field::SlideMs
-            | Field::Delay
+            Field::Delay
             | Field::ModAttack
             | Field::ModHold
             | Field::ModDecay
@@ -321,7 +298,7 @@ impl Field {
                 per_unit: 100.0,
             },
             // Two octaves either way.
-            Field::Slide | Field::Transpose => Scale {
+            Field::Transpose => Scale {
                 curve: Curve::Linear {
                     min: -24.0,
                     max: 24.0,
@@ -339,7 +316,6 @@ impl Field {
             Field::Volume
             | Field::Reverb
             | Field::DelaySend
-            | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
             | Field::Morph
@@ -356,12 +332,7 @@ impl Field {
             Field::Slices => (1.0, f32::from(MAX_SLICES)),
             Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
             Field::Pan | Field::PartPan => (-1.0, 1.0),
-            Field::Attack
-            | Field::Hold
-            | Field::Decay
-            | Field::Release
-            | Field::SlideMs
-            | Field::Delay
+            Field::Delay
             | Field::ModAttack
             | Field::ModHold
             | Field::ModDecay
@@ -371,7 +342,6 @@ impl Field {
             // Each destination clamps it further.
             Field::ModAmount => (-120.0, 120.0),
             Field::ModRate => (0.0, 1000.0),
-            Field::Slide => (-96.0, 96.0),
             Field::Transpose => (-48.0, 48.0),
         }
     }
@@ -400,12 +370,7 @@ impl Field {
             Field::Freq | Field::Pin => {
                 format!("{} {}", super::pitch::note_name(v), v.round())
             }
-            Field::Attack
-            | Field::Hold
-            | Field::Decay
-            | Field::Release
-            | Field::SlideMs
-            | Field::Delay
+            Field::Delay
             | Field::ModAttack
             | Field::ModHold
             | Field::ModDecay
@@ -414,17 +379,12 @@ impl Field {
             {
                 "forever".to_string()
             }
-            Field::Attack
-            | Field::Hold
-            | Field::Decay
-            | Field::Release
-            | Field::SlideMs
-            | Field::Delay
+            Field::Delay
             | Field::ModAttack
             | Field::ModHold
             | Field::ModDecay
             | Field::ModRelease => format!("{}ms", v.round()),
-            Field::Slide | Field::Transpose => format!("{v:+.1}st"),
+            Field::Transpose => format!("{v:+.1}st"),
             Field::Detune => format!("{v:+.0}c"),
             Field::ModAmount => format!("{v:+.2}"),
             // `L25`, `C`, `R50`: how far left or right, in percent.
@@ -439,7 +399,6 @@ impl Field {
             Field::Volume
             | Field::Reverb
             | Field::DelaySend
-            | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
             | Field::Morph
@@ -467,13 +426,6 @@ impl Field {
             Field::Reverb => rgb(0x8f, 0xa8, 0xd8),
             Field::DelaySend => rgb(0xa8, 0xd8, 0x8f),
             Field::Pan | Field::PartPan => rgb(0xd8, 0xa8, 0x8f),
-            Field::Attack => rgb(0x4a, 0x8c, 0xff),
-            Field::Hold => rgb(0xb3, 0x8c, 0xff),
-            Field::Decay => rgb(0x3e, 0xcf, 0x6e),
-            Field::Sustain => rgb(0xf2, 0xd1, 0x4c),
-            Field::Release => rgb(0xff, 0x5c, 0x5c),
-            Field::Slide => rgb(0xff, 0x6f, 0xb5),
-            Field::SlideMs => rgb(0xff, 0xa8, 0xd4),
             Field::Transpose => rgb(0x7f, 0xe0, 0xc4),
             Field::Harmonics => rgb(0xff, 0xb3, 0x47),
             Field::Timbre => rgb(0xe0, 0x6c, 0x75),
@@ -502,6 +454,10 @@ impl Field {
         }
     }
 }
+
+/// The modulator slot of a part's **level envelope** in the editor: it
+/// can't be removed, aimed elsewhere or made an LFO.
+pub(crate) const LEVEL_SLOT: usize = 0;
 
 /// Where the editor's part edits go: a part (0 or 1) and one of its
 /// modulator slots (0 to 3). Not part of the instrument: it isn't saved
@@ -534,7 +490,12 @@ pub(crate) struct InstrumentDoc {
 }
 
 /// One part of an instrument, every field resolved. Fields that don't
-/// apply (the flat envelope beside `mods`) are kept, but not saved.
+/// apply are kept, but not saved.
+///
+/// A part open in the editor always has `mods`, its level envelope first.
+/// The **short form**'s fields (`shape` to `slide`, and
+/// `default_envelope`) say what an older file held, until
+/// [`PartDoc::list_modulators`] turns them into modulators.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PartDoc {
     /// The Plaits model the part plays, unless it plays a sample.
@@ -592,22 +553,23 @@ pub(crate) struct PartDoc {
     pub sustain: f32,
     pub release: f32,
     pub slide: f32,
-    /// The part's slide time in ms, which is also the instrument's step
-    /// slide time unless the instrument sets its own.
+    /// The part's slide time in ms.
     pub slide_ms: f32,
-    /// Modulators set as a list, in place of the flat envelope and slide.
+    /// The part's modulators, its level envelope first once listed; `None`
+    /// for a part in the short form.
     pub mods: Option<ModSlots>,
     /// The file gave this part no envelope: while its model shapes its own
-    /// level (or a low-pass gate does), the flat envelope fields hold the
+    /// level (or a low-pass gate does), the short form's fields hold the
     /// default it plays and aren't saved, so the part keeps its self-shaped
-    /// gate (it releases on its own). Setting an envelope field clears it.
+    /// gate (it releases on its own).
     pub default_envelope: bool,
 }
 
 impl Default for InstrumentDoc {
     /// The instrument an empty options table plays.
     fn default() -> Self {
-        InstrumentDoc::from_opts(read_opts(None, None, &[]))
+        let opts = OPTS_LUA.with(|lua| InstrumentOpts::from_lua_table(&lua.create_table()?));
+        InstrumentDoc::from_opts(opts.expect("an empty table reads as options"))
     }
 }
 
@@ -628,13 +590,6 @@ impl InstrumentDoc {
             Field::Reverb => self.reverb,
             Field::DelaySend => self.delay_send,
             Field::Pan => self.pan,
-            Field::Attack => p.attack,
-            Field::Hold => p.hold,
-            Field::Decay => p.decay,
-            Field::Sustain => p.sustain,
-            Field::Release => p.release,
-            Field::Slide => p.slide,
-            Field::SlideMs => p.slide_ms,
             Field::Transpose => p.transpose,
             Field::Harmonics => p.harmonics,
             Field::Timbre => p.timbre,
@@ -746,12 +701,6 @@ impl InstrumentDoc {
             set_mod_value(m, field, v);
         }
         let p = self.part_mut(at.part);
-        if matches!(
-            field,
-            Field::Attack | Field::Hold | Field::Decay | Field::Sustain | Field::Release
-        ) {
-            p.default_envelope = false;
-        }
         if field == Field::Pin {
             p.pin = Some(v);
             return;
@@ -761,13 +710,6 @@ impl InstrumentDoc {
             return;
         }
         let slot = match field {
-            Field::Attack => &mut p.attack,
-            Field::Hold => &mut p.hold,
-            Field::Decay => &mut p.decay,
-            Field::Sustain => &mut p.sustain,
-            Field::Release => &mut p.release,
-            Field::Slide => &mut p.slide,
-            Field::SlideMs => &mut p.slide_ms,
             Field::Transpose => &mut p.transpose,
             Field::Harmonics => &mut p.harmonics,
             Field::Timbre => &mut p.timbre,
@@ -1172,12 +1114,12 @@ impl PartDoc {
         })
     }
 
-    /// The modulator in slot `slot`, when the part uses a `mods` list.
+    /// The modulator in slot `slot`, if it holds one.
     pub(crate) fn modulator(&self, slot: usize) -> Option<&ModSpec> {
         self.mods.as_ref()?.iter().nth(slot)
     }
 
-    /// The flat envelope and slide as the modulators they play as: the
+    /// The short form's envelope and slide as the modulators they play as: the
     /// envelope aimed at the level, and the slide, if it moves, as a ramp
     /// aimed at the pitch.
     pub(super) fn flat_mods(&self) -> ModSlots {
@@ -1191,8 +1133,8 @@ impl PartDoc {
         ModSlots::flat(self.shape, env, self.slide, self.slide_ms)
     }
 
-    /// Gives the part `mods` in place of its flat envelope and slide, whose
-    /// fields then hold what the reader takes beside a `mods` list.
+    /// Gives the part `mods` in place of its short form, whose fields then
+    /// hold what the reader takes beside a `mods` list.
     pub(super) fn set_mods(&mut self, mods: ModSlots) {
         let unset = EnvSpec::default_ahd();
         self.mods = Some(mods);
@@ -1210,7 +1152,8 @@ impl PartDoc {
 
 impl PartDoc {
     /// The part the reader plays for `{ sample = "<stem>" }` alone: the
-    /// sample at full level while held, with no envelope, filter or gate.
+    /// sample at full level while held, with no filter or gate, its open
+    /// level envelope listed.
     pub(crate) fn bare_sample(stem: &str) -> Self {
         let o = PartOpts {
             // Only past `MAX_SAMPLE_NAMES` stems does this fail; the part
@@ -1218,11 +1161,14 @@ impl PartDoc {
             sample: crate::sample::SampleName::intern(stem).ok(),
             ..PartOpts::default()
         };
-        PartDoc {
+        let mut part = PartDoc {
             sample: Some(stem.to_string()),
-            default_envelope: true,
             ..PartDoc::from_opts(o, o.resolve())
-        }
+        };
+        let mut mods = ModSlots::default();
+        mods.push(ModSpec::self_shaped());
+        part.set_mods(mods);
+        part
     }
 
     /// A part as the reader read it (`o`) and resolved it (`r`).
@@ -1298,14 +1244,6 @@ impl PartDoc {
             .map(|(_, _, d)| *d)
             .filter(|&d| d.moves(self.sample.is_some()) || aimed(d))
             .collect()
-    }
-
-    /// Sets the flat envelope's shape: the part now has an envelope of its
-    /// own.
-    pub(crate) fn set_shape(&mut self, shape: ModShape) {
-        self.release = reshaped_release(self.shape, shape, self.release);
-        self.shape = shape;
-        self.default_envelope = false;
     }
 
     /// The fields naming what the part plays.
@@ -1413,7 +1351,7 @@ impl PartDoc {
         fields
     }
 
-    /// Whether the flat slide moves the pitch.
+    /// Whether the short form's slide moves the pitch.
     fn slides(&self) -> bool {
         self.mods.is_none() && self.slide != 0.0
     }
@@ -1639,32 +1577,6 @@ thread_local! {
     static OPTS_LUA: mlua::Lua = mlua::Lua::new();
 }
 
-/// The options a `synth.sfx` table holding `model`, `shape` and `fields`
-/// means, read by the session's own reader ([`InstrumentOpts::from_lua_table`])
-/// so the editor and the game can't disagree about an instrument.
-fn read_opts(
-    model: Option<Model>,
-    shape: Option<ModShape>,
-    fields: &[(Field, f32)],
-) -> InstrumentOpts {
-    OPTS_LUA.with(|lua| {
-        let read = || -> mlua::Result<InstrumentOpts> {
-            let t = lua.create_table()?;
-            if let Some(model) = model {
-                t.set("model", model as i32)?;
-            }
-            if let Some(shape) = shape {
-                t.set("shape", shape.lua_const().1)?;
-            }
-            for (field, value) in fields {
-                t.set(field.key(), *value)?;
-            }
-            InstrumentOpts::from_lua_table(&t)
-        };
-        read().expect("a table of numbers reads as options")
-    })
-}
-
 /// What an instrument file's key may hold.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -1781,6 +1693,15 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDo
         }
         Ok(doc)
     })
+}
+
+/// Reads an instrument file's text as the editor opens it: [`load_in`],
+/// then every part's modulators listed, its level envelope first. A part
+/// with no slot for one is a reason to open read-only.
+pub(crate) fn open_in(text: &str, project: Option<&Path>) -> Result<InstrumentDoc, String> {
+    let mut doc = load_in(text, project)?;
+    doc.list_modulators()?;
+    Ok(doc)
 }
 
 /// Why the game's options reader refused a table: its own message, bare.
@@ -2101,8 +2022,6 @@ pub(crate) enum Command {
     SetLowPassGate(bool),
     /// Pins the selected part to the instrument's pitch, or unpins it.
     SetPinned(bool),
-    /// The shape of the selected part's flat envelope.
-    SetShape(ModShape),
     /// The selected sample part's **play mode**.
     SetPlayMode(PlayMode),
     /// Replaces the whole instrument with a factory preset's, locks or not.
@@ -2120,24 +2039,23 @@ pub(crate) enum Command {
     /// instrument has two parts at most.
     AddPart,
     /// Replaces the selected part with this one, a part copied earlier; an
-    /// instrument of one part gets it as its second, selected.
+    /// instrument of one part gets it as its second, selected. A part with
+    /// no slot for a level envelope pastes nothing.
     PastePart(Box<PartDoc>),
     /// Removes the selected part; an instrument keeps its last one, whose
     /// pan becomes the instrument's.
     RemovePart,
-    /// Switches the selected part between its flat envelope and slide and
-    /// a `mods` list; switching on starts the list with the modulators
-    /// the flat fields play as.
-    UseMods(bool),
-    /// Adds a modulator to the selected part (switching it to a `mods`
-    /// list) and selects it. A part has four at most.
+    /// Adds a modulator to the selected part and selects it. A part has
+    /// four at most.
     AddMod(ModChoice),
-    /// Removes the selected modulator; the ones after it move up.
+    /// Removes the selected modulator; the ones after it move up. The level
+    /// envelope in the first slot stays.
     RemoveMod,
-    /// Makes the selected modulator another kind, keeping its aim.
+    /// Makes the selected modulator another kind, keeping its aim. The
+    /// level envelope takes another shape, but never an LFO's.
     SetModKind(ModChoice),
     /// Aims the selected modulator elsewhere, its amount kept in the new
-    /// destination's range.
+    /// destination's range. The level envelope keeps its aim.
     SetModDest(ModDest),
     /// The selected LFO's shape.
     SetLfoShape(LfoShape),
@@ -2155,7 +2073,8 @@ pub(crate) enum Command {
     Revert,
 }
 
-/// A patch being edited: the [`InstrumentDoc`] plus its undo history, the
+/// A patch being edited: the [`InstrumentDoc`], every part's level envelope
+/// in its first modulator slot ([`open_in`]), plus its undo history, the
 /// state "revert to saved" goes back to, and the locked values.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
@@ -2259,7 +2178,7 @@ impl super::editor_file::Kind for InstrumentKind {
         "instrument"
     }
     fn load(&self, text: &str) -> Result<InstrumentDoc, String> {
-        load_in(text, self.project.as_deref())
+        open_in(text, self.project.as_deref())
     }
     fn links(&self, text: &str) -> Vec<std::path::PathBuf> {
         linked_word_files(text, self.project.as_deref())
@@ -2280,8 +2199,9 @@ impl super::editor_file::Kind for InstrumentKind {
         doc.patch()
     }
     fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
-        if matches!(command, Command::Randomize(_) | Command::Mutate(_)) {
-            instrument_roll::check(doc)?;
+        if let Command::PastePart(part) = &command {
+            let listed = part.clone().list_modulators();
+            listed.map_err(|why| format!("can't paste the part: {why}"))?;
         }
         *doc = apply(doc.clone(), command);
         Ok(())
@@ -2458,37 +2378,38 @@ fn change(doc: &mut Document, edit: Command) {
             let part = p.part_mut(at.part);
             part.pin = on.then(|| part.pin.unwrap_or(freq));
         }
-        Command::SetShape(shape) => p.part_mut(at.part).set_shape(shape),
         Command::SetPlayMode(mode) => p.part_mut(at.part).play_mode = mode,
-        Command::UseMods(on) => {
-            let part = p.part_mut(at.part);
-            part.mods = on.then(|| part.mods.unwrap_or_else(|| part.flat_mods()));
-        }
         Command::AddMod(choice) => {
             let part = p.part_mut(at.part);
-            let flat = part.flat_mods();
             let mut m = choice.new_modulator();
             // Timbre does nothing on a sample part: aim at its start.
             if part.sample.is_some() && m.dest == ModDest::Timbre {
                 m.dest = ModDest::Start;
             }
-            let mods = part.mods.get_or_insert(flat);
-            if mods.push(m) {
+            if let Some(mods) = &mut part.mods
+                && mods.push(m)
+            {
                 doc.at.slot = mods.count() - 1;
             }
         }
         Command::RemoveMod => {
-            if let Some(mods) = &mut p.part_mut(at.part).mods {
+            if at.slot != LEVEL_SLOT
+                && let Some(mods) = &mut p.part_mut(at.part).mods
+            {
                 mods.remove(at.slot);
             }
         }
         Command::SetModKind(choice) => {
-            if let Some(m) = selected_mod(p, at) {
+            if (at.slot != LEVEL_SLOT || choice != ModChoice::Lfo)
+                && let Some(m) = selected_mod(p, at)
+            {
                 *m = choice.reshape(*m);
             }
         }
         Command::SetModDest(dest) => {
-            if let Some(m) = selected_mod(p, at) {
+            if at.slot != LEVEL_SLOT
+                && let Some(m) = selected_mod(p, at)
+            {
                 let (lo, hi) = dest.amount_range();
                 m.dest = dest;
                 m.amount = m.amount.clamp(lo, hi);
@@ -2514,11 +2435,18 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::AddPart => {
             if p.second.is_none() {
-                p.second = Some(InstrumentDoc::default().first);
+                let mut plain = InstrumentDoc::default().first;
+                plain
+                    .list_modulators()
+                    .expect("the short form has room for its level envelope");
+                p.second = Some(plain);
                 doc.at = At { part: 1, slot: 0 };
             }
         }
-        Command::PastePart(copied) => {
+        Command::PastePart(mut copied) => {
+            if copied.list_modulators().is_err() {
+                return;
+            }
             let part = if p.second.is_none() { 1 } else { at.part };
             match part {
                 0 => p.first = *copied,
@@ -2537,7 +2465,7 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::Revert => *p = doc.opened.clone(),
         Command::FactoryPreset(preset) => {
-            *p = load_in(preset.text, None).unwrap_or_else(|e| {
+            *p = open_in(preset.text, None).unwrap_or_else(|e| {
                 panic!(
                     "factory preset {} reads, linking no word file, as the \
                      library test checks: {e}",
@@ -2640,6 +2568,26 @@ return {
   volume = 0.8,
   amp = 1,
   aux = 0,
+  mods = {
+    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120 },
+    { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = synth.FOREVER, decay = 0 },
+  },
+}
+";
+
+    /// [`AHD_FILE`]'s instrument in the short form, as older editors wrote it.
+    const SHORT_FORM_FILE: &str = "\
+-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  model = synth.VA,
+  harmonics = 0.5,
+  timbre = 0.25,
+  morph = 1,
+  freq = 523.25,
+  volume = 0.8,
+  amp = 1,
+  aux = 0,
   shape = synth.AHD,
   attack = 4,
   hold = 10,
@@ -2657,7 +2605,7 @@ return {
 
     /// A two-part instrument exactly as the editor writes it: a filtered,
     /// gated virtual-analog part with modulators, and a pinned 6-op FM part
-    /// with a flat envelope.
+    /// with a level envelope alone.
     const TWO_PART_FILE: &str = r#"-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
@@ -2695,10 +2643,9 @@ return {
       pin = 1000,
       amp = 0.5,
       aux = 0,
-      shape = synth.DRUM,
-      attack = 1,
-      hold = 0,
-      decay = 80,
+      mods = {
+        { shape = synth.DRUM, dest = synth.LEVEL, amount = 1, attack = 1, hold = 0, decay = 80 },
+      },
     },
   },
 }
@@ -2727,7 +2674,7 @@ return {
 
     #[test]
     fn an_instrument_file_loads_saves_and_loads_again_to_the_same_instrument() {
-        let mut texts = vec![AHD_FILE, ADSR_HOLD_FILE, TWO_PART_FILE];
+        let mut texts = vec![AHD_FILE, SHORT_FORM_FILE, ADSR_HOLD_FILE, TWO_PART_FILE];
         texts.extend(HAND_WRITTEN);
         for text in texts {
             let doc = load(text).unwrap_or_else(|e| panic!("{text}: {e}"));
@@ -2750,15 +2697,13 @@ return {
     }
 
     #[test]
-    fn a_self_shaped_part_keeps_its_default_envelope_until_one_is_set() {
-        let mut doc = load("return { model = synth.SIX_OP, dx7 = 'brass' }").unwrap();
-        assert!(!save(&doc).contains("shape ="), "{}", save(&doc));
-        assert!(played(&save(&doc)).parts[0].unwrap().gate_ms.is_some());
-        doc.set_at(At::default(), Field::Release, 300.0);
-        let saved = save(&doc);
-        assert!(saved.contains("shape = synth.ADSR"), "{saved}");
-        assert!(saved.contains("release = 300"), "{saved}");
-        assert_eq!(played(&saved).parts[0].unwrap().gate_ms, None);
+    fn a_struck_part_keeps_its_model_s_gate_until_its_level_envelope_changes() {
+        let brass = "return { model = synth.SIX_OP, dx7 = 'brass' }";
+        let gate_ms = |text: &str| played(text).parts[0].unwrap().gate_ms;
+        assert!(gate_ms(&edit(brass, &[])).is_some());
+        let saved = edit(brass, &[Command::Set(Field::ModRelease, 300.0)]);
+        assert!(saved.contains("release = 300 }"), "{saved}");
+        assert_eq!(gate_ms(&saved), None);
     }
 
     #[test]
@@ -2958,7 +2903,7 @@ return {
         let hello = word_file(dir.path(), "hello").unwrap();
         assert_eq!(hello.link.as_deref(), Some("hello"));
 
-        let mut doc = Document::new(load_in(SPEECH_FILE, Some(dir.path())).unwrap());
+        let mut doc = Document::new(open_in(SPEECH_FILE, Some(dir.path())).unwrap());
         doc = apply(doc, Command::RemoveWord(0));
         doc = apply(doc, Command::AddWord(hello));
         let saved = save(doc.patch());
@@ -3284,6 +3229,7 @@ return {
         crate::api::setup_api_lua55(&lua);
         let mut texts = vec![
             AHD_FILE,
+            SHORT_FORM_FILE,
             ADSR_HOLD_FILE,
             TWO_PART_FILE,
             "return { shape = 1 }",
@@ -3302,11 +3248,7 @@ return {
 
     /// The saved text after running `commands` on the patch in `text`.
     fn edit(text: &str, commands: &[Command]) -> String {
-        let mut doc = Document::new(load(text).unwrap());
-        for c in commands.iter().cloned() {
-            doc = apply(doc, c);
-        }
-        save(doc.patch())
+        save(document(text, commands).patch())
     }
 
     /// A drag's turn of `field`.
@@ -3336,6 +3278,7 @@ return {
         let mut patch = InstrumentDoc::default();
         patch.first.model = model;
         patch.first.harmonics = harmonics;
+        patch.list_modulators().unwrap();
         Document::new(patch)
     }
 
@@ -3456,7 +3399,7 @@ return {
             AHD_FILE,
             &[
                 Command::Set(Field::Volume, 3.0),
-                Command::Set(Field::Decay, -5.0),
+                Command::Set(Field::ModDecay, -5.0),
             ],
         );
         assert_eq!(
@@ -3484,16 +3427,16 @@ return {
 
     #[test]
     fn a_slow_snapped_drag_still_moves() {
-        // Each pixel is a third of a semitone of slide: alone it would snap
-        // back, but the gesture keeps the unsnapped position.
+        // Each pixel is a third of a semitone of transpose: alone it would
+        // snap back, but the gesture keeps the unsnapped position.
         let mut commands = vec![Command::Begin];
         commands.extend(std::iter::repeat_n(
-            turn(Field::Slide, geometry::drag_travel(1.0), false, true),
+            turn(Field::Transpose, geometry::drag_travel(1.0), false, true),
             10,
         ));
         commands.push(Command::End);
         let saved = edit(AHD_FILE, &commands);
-        assert_eq!(saved, AHD_FILE.replace("slide = 12", "slide = 15"));
+        assert_eq!(load(&saved).unwrap().first.transpose, 3.0);
     }
 
     #[test]
@@ -3507,48 +3450,38 @@ return {
     fn init_fields(p: &PartDoc) -> impl PartialEq + std::fmt::Debug {
         let gate = p.low_pass_gate.then_some((p.gate_decay, p.gate_color));
         let dx7 = (p.model == Model::SixOp).then_some(p.dx7);
-        let level = p.plays_default_envelope();
         (
             (p.model, p.harmonics, p.timbre, p.morph, p.aux),
-            (gate, dx7, p.words.clone(), p.mods, level),
+            (gate, dx7, p.words.clone(), p.mods),
         )
     }
 
     #[test]
     fn picking_a_model_gives_the_part_its_model_init_whatever_it_had_before() {
         for &model in Model::ALL {
-            // A flat envelope with a slide, and a gated, modulated part.
-            let flat = document(AHD_FILE, &[Command::SetModel(model)]);
+            // A slide, and a gated part.
+            let slid = document(AHD_FILE, &[Command::SetModel(model)]);
             let modulated = document(TWO_PART_FILE, &[Command::SetModel(model)]);
             assert_eq!(
-                init_fields(&flat.patch().first),
+                init_fields(&slid.patch().first),
                 init_fields(&modulated.patch().first),
                 "{model:?}"
             );
-            assert!(!save(flat.patch()).contains("slide ="), "{model:?}");
         }
     }
 
     #[test]
-    fn a_model_that_shapes_its_own_decay_starts_with_no_level_envelope() {
+    fn a_model_that_shapes_its_own_decay_starts_with_an_open_level_envelope() {
         for &model in Model::ALL {
             let doc = document(TWO_PART_FILE, &[Command::SetModel(model)]);
-            let part = &doc.patch().first;
+            let level = *doc.patch().first.modulator(LEVEL_SLOT).unwrap();
+            assert!(level.is_level_envelope(), "{model:?}: {level:?}");
             let resolved = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
-            let level_envelopes: Vec<ModShape> = resolved
-                .mods
-                .iter()
-                .filter(|m| m.dest == ModDest::Level)
-                .filter_map(|m| match m.kind {
-                    ModKind::Envelope { shape, .. } => Some(shape),
-                    ModKind::Lfo { .. } => None,
-                })
-                .collect();
             if model.shapes_own_decay() {
-                assert!(part.plays_default_envelope(), "{model:?}: {:?}", part.mods);
+                assert_eq!(level, ModSpec::self_shaped(), "{model:?}");
                 assert!(resolved.gate_ms.is_some(), "{model:?} rings out by itself");
             } else {
-                assert_eq!(level_envelopes, [ModShape::Adsr], "{model:?}");
+                assert_ne!(level, ModSpec::self_shaped(), "{model:?}");
                 assert!(
                     doc.patch().sustains(),
                     "{model:?} holds while its note does"
@@ -3572,7 +3505,7 @@ return {
         let project = word_project();
         // A part that spoke a word before.
         let text = "return { model = synth.SPEECH, words = { require(\"words.hello\") } }";
-        let mut doc = Document::new(load_in(text, Some(project.path())).unwrap());
+        let mut doc = Document::new(open_in(text, Some(project.path())).unwrap());
         assert!(doc.patch().first.words.is_some());
         doc = apply(doc, Command::SetModel(Model::Speech));
         let part = &doc.patch().first;
@@ -3633,15 +3566,135 @@ return {
     }
 
     #[test]
-    fn set_shape_to_adsr_writes_sustain_and_release() {
-        let saved = edit(AHD_FILE, &[Command::SetShape(ModShape::Adsr)]);
+    fn a_level_envelope_changes_shape_amount_and_times() {
+        let saved = edit(
+            AHD_FILE,
+            &[
+                Command::SetModKind(ModChoice::Envelope(ModShape::Adsr)),
+                Command::Set(Field::ModAmount, 0.6),
+                Command::Set(Field::ModSustain, 0.4),
+            ],
+        );
         assert_eq!(
             saved,
-            AHD_FILE.replace("synth.AHD", "synth.ADSR").replace(
-                "  decay = 120,\n",
-                "  decay = 120,\n  sustain = 1,\n  release = 30,\n"
+            AHD_FILE.replace(
+                "synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120",
+                "synth.ADSR, dest = synth.LEVEL, amount = 0.6, attack = 4, hold = 10, \
+                 decay = 120, sustain = 0.4, release = 30"
             )
         );
+    }
+
+    #[test]
+    fn a_level_envelope_is_never_removed_aimed_elsewhere_or_made_an_lfo() {
+        for refused in [
+            Command::RemoveMod,
+            Command::SetModDest(ModDest::Pitch),
+            Command::SetModKind(ModChoice::Lfo),
+        ] {
+            let doc = document(AHD_FILE, std::slice::from_ref(&refused));
+            assert_eq!(save(doc.patch()), AHD_FILE, "{refused:?}");
+            assert!(!doc.can_undo(), "{refused:?} leaves nothing to undo");
+        }
+        // Another envelope on the level is an ordinary modulator.
+        let second = [
+            Command::SelectMod(1),
+            Command::SetModDest(ModDest::Level),
+            Command::RemoveMod,
+        ];
+        let doc = document(AHD_FILE, &second);
+        assert_eq!(doc.patch().first.mods.unwrap().count(), 1);
+    }
+
+    /// Instrument files as [`InstrumentKind`] opens them.
+    fn kind() -> InstrumentKind {
+        InstrumentKind {
+            factory_preset: super::super::factory_presets::library()[0],
+            project: None,
+        }
+    }
+
+    #[test]
+    fn an_older_file_opens_with_its_modulators_listed_and_reverts_to_them() {
+        use super::super::editor_file::Kind as _;
+        let opened = kind().load(SHORT_FORM_FILE).unwrap();
+        assert_eq!(save(&opened), AHD_FILE);
+        let changes = [Command::Set(Field::Volume, 0.5), Command::Revert];
+        assert_eq!(edit(SHORT_FORM_FILE, &changes), AHD_FILE);
+    }
+
+    /// A part whose four modulators leave no slot for a level envelope.
+    const FULL_FILE: &str = "return { model = synth.VA, mods = {
+        { lfo = synth.LFO_SINE, dest = synth.PITCH, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.TIMBRE, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.MORPH, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.LEVEL, amount = 0.1 } } }";
+
+    #[test]
+    fn a_full_part_without_a_level_envelope_does_not_open_or_paste_and_says_why() {
+        use super::super::editor_file::Kind as _;
+        let why = kind().load(FULL_FILE).unwrap_err();
+        assert!(why.contains("level envelope"), "{why}");
+
+        let part = load(FULL_FILE).unwrap().first;
+        let paste = Command::PastePart(Box::new(part));
+        let mut doc = document(AHD_FILE, &[]);
+        let why = kind().apply(&mut doc, paste.clone()).unwrap_err();
+        assert!(
+            why.starts_with("can't paste the part: ") && why.contains("level envelope"),
+            "{why}"
+        );
+        assert_eq!(save(doc.patch()), AHD_FILE);
+        assert_eq!(edit(AHD_FILE, &[paste]), AHD_FILE);
+    }
+
+    #[test]
+    fn a_part_pasted_from_an_older_file_lists_its_modulators() {
+        let older = load(SHORT_FORM_FILE).unwrap().first;
+        let doc = document(TWO_PART_FILE, &[Command::PastePart(Box::new(older))]);
+        assert_eq!(doc.patch().first, load(AHD_FILE).unwrap().first);
+    }
+
+    #[test]
+    fn whatever_is_edited_every_part_s_first_modulator_is_its_level_envelope() {
+        let edits = [
+            Command::SetModel(Model::BassDrum),
+            Command::SetModel(Model::Va),
+            Command::SetSample("kick".into()),
+            Command::AddMod(ModChoice::Lfo),
+            Command::RemoveMod,
+            Command::AddPart,
+            Command::RemovePart,
+            Command::Randomize(5),
+            Command::Mutate(5),
+            Command::FactoryPreset(factory("drums_dry_kick")),
+            Command::Undo,
+            Command::Revert,
+        ];
+        for text in [
+            SHORT_FORM_FILE,
+            ADSR_HOLD_FILE,
+            "return {}",
+            "return { sample = \"kick\" }",
+            "return { model = synth.VA, mods = {} }",
+            "return { parts = { { model = synth.SNARE }, { model = synth.VA, decay = 90 } } }",
+        ] {
+            let mut doc = document(text, &[]);
+            for edit in &edits {
+                doc = apply(doc, edit.clone());
+                for part in doc.patch().parts() {
+                    let first = part.modulator(LEVEL_SLOT);
+                    assert!(
+                        first.is_some_and(ModSpec::is_level_envelope),
+                        "{text} after {edit:?}: {first:?}"
+                    );
+                }
+                let saved = save(doc.patch());
+                for short in ["\n  shape =", "\n      shape =", "slide ="] {
+                    assert!(!saved.contains(short), "{text} after {edit:?}: {saved}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -3686,7 +3739,7 @@ return {
     fn revert_goes_back_to_the_opened_file_and_can_be_undone() {
         let changes = [
             Command::SetModel(Model::Fm2),
-            Command::Set(Field::Decay, 300.0),
+            Command::Set(Field::ModDecay, 300.0),
         ];
         let changed = edit(AHD_FILE, &changes);
         let mut commands = changes.to_vec();
@@ -3696,9 +3749,10 @@ return {
         assert_eq!(edit(AHD_FILE, &commands), changed);
     }
 
-    /// The document after `commands` on the patch in `text`.
+    /// The document after `commands` on the patch in `text`, opened as the
+    /// editor opens it.
     fn document(text: &str, commands: &[Command]) -> Document {
-        let mut doc = Document::new(load(text).unwrap());
+        let mut doc = Document::new(open_in(text, None).unwrap());
         for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
@@ -3733,7 +3787,10 @@ return {
                 Command::FactoryPreset(factory("fx_jump")),
             ],
         );
-        assert_eq!(*doc.patch(), load(factory("fx_jump").text).unwrap());
+        assert_eq!(
+            *doc.patch(),
+            open_in(factory("fx_jump").text, None).unwrap()
+        );
     }
 
     #[test]
@@ -3742,8 +3799,8 @@ return {
         assert_eq!(Field::Freq.parse(" 440 "), Some(440.0));
         assert_eq!(Field::Volume.parse("0.25"), Some(0.25));
         assert_eq!(Field::Volume.parse("loud"), None);
-        assert_eq!(Field::Attack.parse("C4"), None);
-        assert_eq!(Field::Attack.parse("inf"), None);
+        assert_eq!(Field::ModAttack.parse("C4"), None);
+        assert_eq!(Field::ModAttack.parse("inf"), None);
     }
 
     #[test]
@@ -3875,7 +3932,7 @@ return {
     #[test]
     fn adding_a_part_adds_a_plain_va_part_and_selects_it() {
         const KICK: &str = "return { model = synth.BASS_DRUM, timbre = 0.9, transpose = 7 }";
-        let first = load(KICK).unwrap().first;
+        let first = open_in(KICK, None).unwrap().first;
         let doc = document(KICK, &[Command::AddPart]);
         let patch = doc.patch();
         assert_eq!(patch.first, first, "the first part stays");
@@ -3889,6 +3946,7 @@ return {
             format!("{:?}", played(&saved).parts[1]),
             format!("{:?}", plain.parts[1])
         );
+        assert!(saved.contains("dest = synth.LEVEL"), "{saved}");
 
         // A third part isn't possible.
         let doc = apply(doc, Command::AddPart);
@@ -3969,37 +4027,7 @@ return {
         );
         // A flat one-part instrument's `slide_ms` is its part's bend window.
         let flat = load("return { model = synth.VA, slide = 3, slide_ms = 60 }").unwrap();
-        assert_eq!(flat.get(Field::SlideMs), 60.0);
-    }
-
-    #[test]
-    fn switching_a_part_to_modulators_keeps_its_envelope_and_slide() {
-        let mods = edit(AHD_FILE, &[Command::UseMods(true)]);
-        assert_eq!(
-            mods,
-            AHD_FILE.replace(
-                "  shape = synth.AHD,\n  attack = 4,\n  hold = 10,\n  decay = 120,\n  slide = 12,\n",
-                "  mods = {\n    \
-                 { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120 },\n    \
-                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = synth.FOREVER, decay = 0 },\n  \
-                 },\n"
-            )
-        );
-        // The slide holds forever, through a save and a load.
-        let again = load(&mods).unwrap();
-        assert_eq!(save(&again), mods);
-        let pitch = played(&mods).parts[0].unwrap().mods.iter().nth(1).copied();
-        let Some(ModSpec {
-            kind: ModKind::Envelope { env, .. },
-            dest: ModDest::Pitch,
-            ..
-        }) = pitch
-        else {
-            panic!("a pitch envelope: {pitch:?}");
-        };
-        assert_eq!(env.hold_ms, f32::INFINITY);
-        let back = edit(AHD_FILE, &[Command::UseMods(true), Command::UseMods(false)]);
-        assert_eq!(back, AHD_FILE);
+        assert_eq!(flat.first.slide_ms, 60.0);
     }
 
     /// `TWO_PART_FILE`'s first part's modulator `line` (from 1) as the
@@ -4065,12 +4093,13 @@ return {
             );
         assert_eq!(saved, expected);
 
-        let to_lfo = edit(TWO_PART_FILE, &[Command::SetModKind(ModChoice::Lfo)]);
+        let to_lfo = [Command::SelectMod(1), Command::SetModKind(ModChoice::Lfo)];
         assert_eq!(
-            to_lfo,
-            TWO_PART_FILE.replace(
-                mod_line(1),
-                "        { lfo = synth.LFO_SINE, rate = 4, dest = synth.LEVEL, amount = 1 },",
+            edit(AHD_FILE, &to_lfo),
+            AHD_FILE.replace(
+                "{ shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, \
+                 hold = synth.FOREVER, decay = 0 }",
+                "{ lfo = synth.LFO_SINE, rate = 4, dest = synth.PITCH, amount = 12 }",
             )
         );
     }
@@ -4131,11 +4160,14 @@ return {
         assert_eq!(doc.patch().first.mods.unwrap().iter().count(), 4);
         assert_eq!(doc.at().slot, 3);
 
-        let doc = apply(doc, Command::SelectMod(0));
+        let doc = apply(doc, Command::SelectMod(1));
         let doc = apply(doc, Command::RemoveMod);
         let mods: Vec<ModSpec> = doc.patch().first.mods.unwrap().iter().copied().collect();
         assert_eq!(mods.len(), 3);
-        assert_eq!(mods[0].dest, ModDest::Pitch, "the rest move up");
+        assert!(
+            matches!(mods[1].kind, ModKind::Lfo { .. }),
+            "the rest move up: {mods:?}"
+        );
         let doc = apply(doc, Command::SelectMod(2));
         let doc = apply(doc, Command::RemoveMod);
         assert_eq!(doc.at().slot, 1, "the selection stays on a modulator");
@@ -4358,7 +4390,7 @@ return {
 
         #[test]
         fn undo_takes_back_each_send_knob() {
-            let mut doc = Document::new(load(AHD_FILE).unwrap());
+            let mut doc = document(AHD_FILE, &[]);
             doc = apply(doc, Command::Set(Field::Reverb, 0.3));
             doc = apply(doc, Command::Set(Field::DelaySend, 0.25));
             assert_eq!(save(doc.patch()), wet_ahd());
@@ -4374,7 +4406,7 @@ return {
 
         #[test]
         fn the_preview_plays_the_knobs_send_levels() {
-            let mut doc = Document::new(load(AHD_FILE).unwrap());
+            let mut doc = document(AHD_FILE, &[]);
             doc = apply(doc, Command::Set(Field::Reverb, 0.3));
             doc = apply(doc, Command::Set(Field::DelaySend, 0.25));
             let voice = doc.patch().to_opts().resolve(1, Bus::Sfx);
@@ -4386,7 +4418,7 @@ return {
         fn randomize_and_mutate_leave_the_sends() {
             let text = wet_ahd();
             for command in [Command::Randomize(7), Command::Mutate(7)] {
-                let doc = apply(Document::new(load(&text).unwrap()), command);
+                let doc = apply(document(&text, &[]), command);
                 assert_eq!(doc.patch().reverb, 0.3);
                 assert_eq!(doc.patch().delay_send, 0.25);
             }
@@ -4538,10 +4570,7 @@ return {
 
         #[test]
         fn the_preview_plays_the_knobs_pan() {
-            let doc = apply(
-                Document::new(load(AHD_FILE).unwrap()),
-                Command::Set(Field::Pan, 0.75),
-            );
+            let doc = apply(document(AHD_FILE, &[]), Command::Set(Field::Pan, 0.75));
             assert_eq!(doc.patch().to_opts().resolve(1, Bus::Sfx).pan, 0.75);
         }
 
@@ -4553,7 +4582,7 @@ return {
                     command.clone(),
                 );
                 assert_eq!(doc.patch().get(Field::Pan), 0.5);
-                let doc = apply(Document::new(load(&spread_file("0.5")).unwrap()), command);
+                let doc = apply(document(&spread_file("0.5"), &[]), command);
                 assert_eq!(doc.patch().get(Field::PartPan), 0.5);
             }
         }
@@ -4581,6 +4610,9 @@ return {
   freq = 261.63,
   volume = 0.8,
   amp = 1,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000 },
+  },
 }
 ";
 
@@ -4612,15 +4644,18 @@ return {
         }
 
         #[test]
-        fn a_picked_sample_plays_its_own_length_with_no_level_envelope() {
+        fn a_picked_sample_plays_as_recorded_through_an_open_level_envelope() {
             let doc = document(TWO_PART_FILE, &[Command::SetSample("kick".into())]);
             let part = &doc.patch().first;
-            assert!(part.plays_default_envelope(), "{:?}", part.mods);
+            let mods: Vec<ModSpec> = part.mods.unwrap().iter().copied().collect();
+            assert_eq!(mods, [ModSpec::self_shaped()]);
             assert!(!part.low_pass_gate, "a sample part has no low-pass gate");
-            let saved = save(doc.patch());
-            assert!(
-                !saved.contains("mods = {\n        { shape = synth.ADSR"),
-                "{saved}"
+            // As one a file gives nothing but the sample.
+            let bare = "return { sample = \"kick\", transpose = 7, detune = -12, delay = 30, \
+                        filter = synth.LOWPASS, cutoff = 0.6, resonance = 0.3, amp = 0.9 }";
+            assert_eq!(
+                format!("{:?}", played(&save(doc.patch())).parts[0]),
+                format!("{:?}", played(bare).parts[0])
             );
         }
 
@@ -4692,13 +4727,13 @@ return {
         fn picking_another_sample_keeps_the_part_s_envelope() {
             let commands = [
                 Command::SetSample("kick".into()),
-                Command::SetShape(ModShape::Ahd),
-                Command::Set(Field::Decay, 300.0),
+                Command::SetModKind(ModChoice::Envelope(ModShape::Ahd)),
+                Command::Set(Field::ModDecay, 300.0),
                 Command::SetSample("snare".into()),
             ];
             let saved = edit(AHD_FILE, &commands);
             assert!(saved.contains("  sample = \"snare\",\n"), "{saved}");
-            assert!(saved.contains("  decay = 300,\n"), "{saved}");
+            assert!(saved.contains("decay = 300 }"), "{saved}");
         }
 
         #[test]
@@ -4731,6 +4766,9 @@ return {
   freq = 261.63,
   volume = 0.8,
   amp = 1,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000 },
+  },
 }
 ";
 

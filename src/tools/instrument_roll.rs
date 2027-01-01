@@ -3,11 +3,9 @@
 //!
 //! What they roll is the model (Randomize only), its three controls, the
 //! transpose, the **level envelope**'s shape (Randomize only) and times,
-//! and how far and how fast the part's pitch envelope moves. A part in
-//! the short form, or without a level envelope in its first slot, is given
-//! its modulators first ([`level_envelope`](super::level_envelope)).
+//! and how far and how fast the part's pitch envelope moves.
 
-use super::instrument_doc::{At, Document, Field, InstrumentDoc, ModChoice, PartDoc};
+use super::instrument_doc::{At, Document, Field, InstrumentDoc, LEVEL_SLOT, ModChoice, PartDoc};
 use crate::effect::Xorshift32;
 use crate::modulator::{EnvSpec, FOREVER, ModDest, ModKind, ModShape, ModSlots, ModSpec};
 use crate::plaits::Model;
@@ -53,14 +51,6 @@ impl Lock {
         let at = doc.at();
         let part = doc.patch().part(at.part);
         let lock = match field {
-            // The short form's envelope and slide, until it is rolled.
-            Field::Attack => Some(Lock::Level(Field::ModAttack)),
-            Field::Hold => Some(Lock::Level(Field::ModHold)),
-            Field::Decay => Some(Lock::Level(Field::ModDecay)),
-            Field::Sustain => Some(Lock::Level(Field::ModSustain)),
-            Field::Release => Some(Lock::Level(Field::ModRelease)),
-            Field::Slide => Some(Lock::PitchAmount),
-            Field::SlideMs => Some(Lock::PitchTime),
             _ if Lock::FIELDS.contains(&field) => Some(Lock::Field(field)),
             _ => Lock::of_modulator(part.mods.as_ref()?, at.slot, field),
         };
@@ -70,7 +60,7 @@ impl Lock {
     /// The lock that keeps `field` of the modulator in `slot`.
     fn of_modulator(mods: &ModSlots, slot: usize, field: Field) -> Option<Self> {
         let m = mods.iter().nth(slot)?;
-        if mods.iter().position(ModSpec::is_level_envelope) == Some(slot) {
+        if slot == LEVEL_SLOT {
             return Lock::LEVEL.contains(&field).then_some(Lock::Level(field));
         }
         if pitch_slot(mods) != Some(slot) {
@@ -90,32 +80,23 @@ impl Lock {
             Lock::Model | Lock::Field(Field::Harmonics | Field::Timbre | Field::Morph) => {
                 part.sample.is_none()
             }
-            Lock::PitchTime => pitch_slot(&playing_mods(part)).is_some(),
+            Lock::PitchTime => pitch_time(part).is_some(),
             Lock::Field(_) | Lock::Shape | Lock::Level(_) | Lock::PitchAmount => true,
         }
     }
 }
 
-/// The modulators `part` plays: its list, or what its short form stands
-/// for.
-fn playing_mods(part: &PartDoc) -> ModSlots {
-    part.mods.unwrap_or_else(|| part.flat_mods())
+/// The field of `part`'s pitch envelope that says how long it takes, if
+/// it has one: what [`Lock::PitchTime`] keeps.
+pub(super) fn pitch_time(part: &PartDoc) -> Option<Field> {
+    let mods = part.mods.as_ref()?;
+    mods.iter().nth(pitch_slot(mods)?).map(sweep_time)
 }
 
 /// The slot of the first pitch envelope, the one that is rolled.
 fn pitch_slot(mods: &ModSlots) -> Option<usize> {
     mods.iter()
         .position(|m| m.dest == ModDest::Pitch && matches!(m.kind, ModKind::Envelope { .. }))
-}
-
-/// Why `doc`'s selected part can't be rolled: it has no slot for a level
-/// envelope.
-pub(super) fn check(doc: &Document) -> Result<(), String> {
-    let part = doc.at().part;
-    let listed = doc.patch().part(part).clone().list_modulators();
-    listed
-        .map(|_| ())
-        .map_err(|why| format!("can't roll part {}: {why}", part + 1))
 }
 
 /// The part of a field's sweep Randomize draws from, so a roll stays
@@ -134,10 +115,10 @@ fn random_range(field: Field) -> (f32, f32) {
 /// Randomize: every draw is taken whether or not its value is locked, so
 /// locking one doesn't change what the others roll.
 pub(super) fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
-    if p.part_mut(at.part).list_modulators().is_err() {
-        return;
-    }
-    let level = At { slot: 0, ..at };
+    let level = At {
+        slot: LEVEL_SLOT,
+        ..at
+    };
     let mut rng = Xorshift32::new(seed);
     for field in Lock::FIELDS {
         let v = draw(&mut rng, p, at, field);
@@ -234,13 +215,12 @@ fn pick<'a, T>(rng: &mut Xorshift32, from: &'a [T]) -> &'a T {
     &from[(rng.next_f32() * from.len() as f32) as usize % from.len()]
 }
 
-/// Whether a roll changes the value `lock` keeps on `part`, whose level
-/// envelope is in its first slot: only an ADSR has a sustain and a
-/// release to hear.
+/// Whether a roll changes the value `lock` keeps on `part`: only an ADSR
+/// level envelope has a sustain and a release to hear.
 fn rolls(lock: Lock, part: &PartDoc, locks: &[Lock]) -> bool {
     let heard = match lock {
         Lock::Level(Field::ModSustain | Field::ModRelease) => part
-            .modulator(0)
+            .modulator(LEVEL_SLOT)
             .is_some_and(|m| ModChoice::of(m) == ModChoice::Envelope(ModShape::Adsr)),
         _ => true,
     };
@@ -266,22 +246,24 @@ const MUTATE_SWEEP: f32 = 0.06;
 /// Mutate: like [`randomize`], draws for locked values too. A part whose
 /// pitch no envelope moves keeps it still.
 pub(super) fn mutate(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
-    if p.part_mut(at.part).list_modulators().is_err() {
-        return;
-    }
     let mut rng = Xorshift32::new(seed);
-    let level = At { slot: 0, ..at };
+    let level = At {
+        slot: LEVEL_SLOT,
+        ..at
+    };
     for field in Lock::FIELDS {
         nudge(&mut rng, p, at, field, Lock::Field(field), locks);
     }
     for field in Lock::LEVEL {
         nudge(&mut rng, p, level, field, Lock::Level(field), locks);
     }
-    let mods = playing_mods(p.part(at.part));
-    let Some(slot) = pitch_slot(&mods) else {
+    let mods = p.part(at.part).mods;
+    let Some((slot, m)) = mods.as_ref().and_then(|mods| {
+        let slot = pitch_slot(mods)?;
+        Some((slot, *mods.iter().nth(slot)?))
+    }) else {
         return;
     };
-    let m = *mods.iter().nth(slot).expect("the slot is filled");
     if m.amount != 0.0 {
         let pitch = At { slot, ..at };
         let time = sweep_time(&m);
@@ -318,7 +300,7 @@ fn nudge(
 
 #[cfg(test)]
 mod tests {
-    use super::super::instrument_doc::{Command, apply, load};
+    use super::super::instrument_doc::{Command, apply, open_in};
     use super::*;
 
     /// Two parts that set everything a roll must leave alone. The first is
@@ -341,7 +323,7 @@ mod tests {
         } }";
 
     fn document(text: &str, commands: &[Command]) -> Document {
-        let doc = Document::new(load(text).unwrap_or_else(|e| panic!("{text}: {e}")));
+        let doc = Document::new(open_in(text, None).unwrap_or_else(|e| panic!("{text}: {e}")));
         commands.iter().cloned().fold(doc, apply)
     }
 
@@ -498,7 +480,10 @@ mod tests {
         );
         for seed in seeds(20) {
             let part = rolled(&text, 0, &[Command::Randomize(seed)]);
-            assert_eq!(mods(&part)[1..], mods(&load(&text).unwrap().first)[1..]);
+            assert_eq!(
+                mods(&part)[1..],
+                mods(&open_in(&text, None).unwrap().first)[1..]
+            );
         }
     }
 
@@ -533,8 +518,7 @@ mod tests {
     #[test]
     fn a_roll_leaves_the_instrument_the_other_part_and_other_modulators() {
         for part in [0, 1] {
-            let mut before = load(TWO_PARTS).unwrap();
-            before.part_mut(part).list_modulators().unwrap();
+            let before = open_in(TWO_PARTS, None).unwrap();
             for seed in seeds(50) {
                 for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                     let doc = document(TWO_PARTS, &[Command::SelectPart(part), roll.clone()]);
@@ -564,8 +548,7 @@ mod tests {
     #[test]
     fn mutate_nudges_what_randomize_rolls_and_keeps_the_model_and_shape() {
         for part in [0, 1] {
-            let mut before = load(TWO_PARTS).unwrap();
-            before.part_mut(part).list_modulators().unwrap();
+            let before = open_in(TWO_PARTS, None).unwrap();
             let pitch = pitch_slot(&before.part(part).mods.unwrap()).unwrap();
             let time = [Field::ModAttack, Field::ModDecay][part];
             let mut values: Vec<(usize, Field)> = Lock::FIELDS.map(|f| (0, f)).into();
@@ -600,7 +583,10 @@ mod tests {
             let part = rolled("return { model = synth.VA }", 0, &[Command::Mutate(seed)]);
             assert_eq!(mods(&part).len(), 1);
             let part = rolled(still, 0, &[Command::Mutate(seed)]);
-            assert_eq!(mods(&part)[1], mods(&load(still).unwrap().first)[1]);
+            assert_eq!(
+                mods(&part)[1],
+                mods(&open_in(still, None).unwrap().first)[1]
+            );
         }
     }
 
@@ -623,8 +609,7 @@ mod tests {
             .chain(Lock::LEVEL.map(Lock::Level));
         for lock in every {
             for part in [0, 1] {
-                let mut before = load(TWO_PARTS).unwrap();
-                before.part_mut(part).list_modulators().unwrap();
+                let before = open_in(TWO_PARTS, None).unwrap();
                 let slot = pitch_slot(&before.part(part).mods.unwrap()).unwrap();
                 let value = |p: &InstrumentDoc| {
                     let first = At { part, slot: 0 };
@@ -701,7 +686,7 @@ mod tests {
                 assert_eq!(a.patch(), b.patch());
                 assert_ne!(a.patch(), c.patch());
                 let undone = apply(a, Command::Undo);
-                assert_eq!(*undone.patch(), load(TWO_PARTS).unwrap());
+                assert_eq!(*undone.patch(), open_in(TWO_PARTS, None).unwrap());
                 assert!(!undone.can_undo());
             }
         }
@@ -710,14 +695,14 @@ mod tests {
     #[test]
     fn a_selected_encoder_has_the_lock_of_the_value_it_turns() {
         let lock = |commands: &[Command], field| Lock::of(&document(TWO_PARTS, commands), field);
-        // The first part's short form.
         assert_eq!(
             lock(&[], Field::Transpose),
             Some(Lock::Field(Field::Transpose))
         );
-        assert_eq!(lock(&[], Field::Decay), Some(Lock::Level(Field::ModDecay)));
-        assert_eq!(lock(&[], Field::Slide), Some(Lock::PitchAmount));
-        assert_eq!(lock(&[], Field::SlideMs), Some(Lock::PitchTime));
+        // The first part's slide, whose time is its envelope's attack.
+        let slide = [Command::SelectMod(1)];
+        assert_eq!(lock(&slide, Field::ModAttack), Some(Lock::PitchTime));
+        assert_eq!(lock(&slide, Field::ModDecay), None);
         for kept in [Field::Freq, Field::Volume, Field::Cutoff, Field::Detune] {
             assert_eq!(lock(&[], kept), None, "{kept:?}");
         }
@@ -732,24 +717,6 @@ mod tests {
         for other in [1, 3] {
             assert_eq!(lock(&on(other), Field::ModAmount), None);
             assert_eq!(lock(&on(other), Field::ModDecay), None);
-        }
-    }
-
-    #[test]
-    fn a_part_with_no_slot_for_a_level_envelope_is_refused_with_the_reason() {
-        use super::super::editor_file::Kind;
-        let lfo = "{ lfo = synth.LFO_SINE, rate = 5, dest = synth.TIMBRE, amount = 0.3 }";
-        let text =
-            format!("return {{ model = synth.VA, mods = {{ {lfo}, {lfo}, {lfo}, {lfo} }} }}");
-        let kind = super::super::instrument_doc::InstrumentKind {
-            factory_preset: super::super::factory_presets::library()[0],
-            project: None,
-        };
-        for roll in [Command::Randomize(3), Command::Mutate(3)] {
-            let mut doc = document(&text, &[]);
-            let why = kind.apply(&mut doc, roll).unwrap_err();
-            assert!(why.contains("level envelope"), "{why}");
-            assert_eq!(*doc.patch(), load(&text).unwrap());
         }
     }
 }

@@ -20,11 +20,11 @@
 //! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
 //! instrument, the model controls or a sample part's start, loop start,
 //! length and slices, the placement, the tone (with the degrade), the
-//! gate, the flat
-//! envelope and slide, or the selected modulator). Under them, the bank
-//! buttons; FLAT / MODS with the envelope shape or the modulator slots,
-//! add and remove, and the modulator's kind; and the filter, gate and pin
-//! toggles beside the modulator's destination, LFO shape and sync.
+//! gate, or the selected modulator). Under them, the bank
+//! buttons; the modulator slots, add and remove, and the modulator's kind;
+//! and the filter, gate and pin toggles beside the modulator's destination,
+//! LFO shape and sync. Slot 1 is the part's **level envelope** (ADR 0048):
+//! its remove button and destination are greyed out, and it has no LFO.
 //!
 //! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
 //! becomes document [`Command`]s; each finished change is saved to the
@@ -69,7 +69,8 @@ use super::factory_presets::{self, FactoryPreset};
 use super::factory_words;
 use super::instrument_banks::{self, Selection, View};
 use super::instrument_doc::{
-    self, Command, Document, Field, InstrumentDoc, InstrumentKind, ModChoice, PartDoc, SyxImport,
+    self, Command, Document, Field, InstrumentDoc, InstrumentKind, LEVEL_SLOT, ModChoice, PartDoc,
+    SyxImport,
 };
 use super::instrument_roll::Lock;
 use super::piano::{self, Piano};
@@ -1359,14 +1360,16 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 Some(Err(read_only)) => {
                     text(
                         d,
-                        "read-only: this file isn't plain instrument data.",
+                        "read-only: the editor can't change this file.",
                         x,
                         y + 40.0,
                         theme::DANGER,
                     );
                     // New's list opens where the reason is.
                     if state.picker.is_none() {
-                        text(d, &read_only.reason, x, y + 66.0, theme::DANGER);
+                        for (i, line) in lines(&read_only.reason).iter().enumerate() {
+                            text(d, line, x, y + 66.0 + 26.0 * i as f32, theme::DANGER);
+                        }
                     }
                 }
                 Some(Ok(doc)) => {
@@ -1414,8 +1417,8 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 }
 
-/// The part row, the screen, the four encoders, the bank, level and
-/// detail rows, Undo and Revert, an open text box and an open picker.
+/// The part row, the screen, the four encoders, the bank, modulator
+/// and detail rows, Undo and Revert, an open text box and an open picker.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
     let view = View::of(doc);
     let at = doc.at();
@@ -1462,7 +1465,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         }
     }
 
-    draw_level_row(d, state, &part, at.slot);
+    draw_modulator_row(d, state, &part, at.slot);
     draw_detail_row(d, state, &part, at.slot);
 
     // Randomize and Mutate, right of the encoders.
@@ -1614,26 +1617,10 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
     }
 }
 
-/// FLAT / MODS, then the flat envelope's shape, or the modulator slots,
-/// add and remove, and the selected modulator's kind.
-fn draw_level_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, slot: usize) {
-    let mut mode = i32::from(part.mods.is_some());
-    let before = mode;
-    d.gui_toggle_group(level_mode(), "FLAT;MODS", &mut mode);
-    if mode != before {
-        state.pending.push(Command::UseMods(mode == 1));
-    }
+/// The modulator slots, add and remove, and the selected modulator's kind:
+/// for the level envelope, only its shape.
+fn draw_modulator_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, slot: usize) {
     let Some(mods) = part.mods else {
-        // Envelope shape, in ModShape::LUA_CONSTS order (AHD, ADSR, DRUM).
-        let shapes: Vec<ModShape> = ModShape::LUA_CONSTS.iter().map(|(_, _, s)| *s).collect();
-        let mut active = shapes.iter().position(|s| *s == part.shape).unwrap_or(0) as i32;
-        let before = active;
-        d.gui_toggle_group(shape_group(), "AHD;ADSR;DRUM", &mut active);
-        if active != before
-            && let Some(&shape) = shapes.get(active as usize)
-        {
-            state.pending.push(Command::SetShape(shape));
-        }
         return;
     };
     let count = mods.count();
@@ -1657,18 +1644,23 @@ fn draw_level_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, s
             state.pending.push(Command::AddMod(ModChoice::Lfo));
         }
     });
-    enabled(d, count > 0, |d| {
+    enabled(d, slot != LEVEL_SLOT, |d| {
         if d.gui_button(remove_mod(), "-") {
             state.pending.push(Command::RemoveMod);
         }
     });
     if let Some(m) = part.modulator(slot) {
+        let choices = if slot == LEVEL_SLOT {
+            "AHD;ADSR;DRUM"
+        } else {
+            "AHD;ADSR;DRUM;LFO"
+        };
         let mut active = ModChoice::ALL
             .iter()
             .position(|c| *c == ModChoice::of(m))
             .unwrap_or(0) as i32;
         let before = active;
-        d.gui_toggle_group(kind_group(), "AHD;ADSR;DRUM;LFO", &mut active);
+        d.gui_toggle_group(kind_group(), choices, &mut active);
         if active != before
             && let Some(&choice) = ModChoice::ALL.get(active as usize)
         {
@@ -1712,7 +1704,9 @@ fn draw_detail_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, 
                 .map(|(name, _, _)| *name)
         })
         .collect();
-    d.gui_combo_box(dest_combo(), &labels.join(";"), &mut active);
+    enabled(d, slot != LEVEL_SLOT, |d| {
+        d.gui_combo_box(dest_combo(), &labels.join(";"), &mut active);
+    });
     if active != before
         && let Some(&dest) = dests.get(active as usize)
     {
@@ -2248,7 +2242,7 @@ mod tests {
     /// The mouse resting on encoder `slot` (0 to 3, or off them all),
     /// over the INST bank: freq, volume and pan, slot 3 empty.
     fn hover(state: &mut State, slot: Option<usize>) {
-        let fields = Bank::Inst.fields(&View::flat(ModShape::Adsr));
+        let fields = Bank::Inst.fields(&View::plain(ModShape::Adsr));
         let mouse = slot.map_or(Vector2::new(0.0, 0.0), knob_center);
         let input = encoder::Input {
             mouse,
@@ -2338,7 +2332,7 @@ mod tests {
 
     fn instrument(dir: &tempfile::TempDir, name: &str) -> InstrumentDoc {
         let path = dir.path().join(format!("instruments/{name}.lua"));
-        instrument_doc::load(&std::fs::read_to_string(path).unwrap()).unwrap()
+        instrument_doc::open_in(&std::fs::read_to_string(path).unwrap(), None).unwrap()
     }
 
     fn set_volume(state: &mut State, volume: f32) {
@@ -2715,6 +2709,54 @@ mod tests {
             .second
             .unwrap();
         assert_eq!(second.model, Model::Speech);
+    }
+
+    /// A part whose four modulators leave no slot for a level envelope.
+    const FULL: &str = "return { model = synth.VA, mods = {
+        { lfo = synth.LFO_SINE, dest = synth.PITCH, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.TIMBRE, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.MORPH, amount = 0.1 },
+        { lfo = synth.LFO_SINE, dest = synth.LEVEL, amount = 0.1 } } }\n";
+
+    #[test]
+    fn a_part_with_no_slot_for_a_level_envelope_is_read_only_and_not_pasted() {
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("instruments/full.lua"), FULL).unwrap();
+        state.select("full");
+        let reason = state.files.read_only().unwrap().reason.clone();
+        assert!(reason.contains("no slot for a level envelope"), "{reason}");
+        state.press_copy();
+        assert_eq!(state.toast.take().as_deref(), Some("copied part 1"));
+        state.select("bass");
+        let bass = file_text(&dir, "bass");
+        paste(&mut state);
+        let toast = state.toast.take().unwrap();
+        assert!(toast.contains("no slot for a level envelope"), "{toast}");
+        assert_eq!(file_text(&dir, "bass"), bass);
+        assert_eq!(file_text(&dir, "full"), FULL);
+    }
+
+    #[test]
+    fn an_older_file_is_rewritten_only_once_it_is_edited() {
+        const OLDER: &str = "-- by hand\nreturn { model = synth.VA, decay = 80, slide = 5 }\n";
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("instruments/older.lua"), OLDER).unwrap();
+        state.select("older");
+        assert!(state.doc().is_some(), "it opens for editing");
+        state.run(Command::SelectMod(1));
+        state.run(Command::Begin);
+        state.run(Command::End);
+        state.select("bass");
+        assert_eq!(file_text(&dir, "older"), OLDER);
+
+        state.select("older");
+        state.run(Command::Set(Field::ModDecay, 90.0));
+        let saved = file_text(&dir, "older");
+        assert!(
+            saved.contains("dest = synth.LEVEL, amount = 1, attack = 4, hold = 0, decay = 90 }"),
+            "{saved}"
+        );
+        assert!(!saved.contains("slide"), "{saved}");
     }
 
     #[test]

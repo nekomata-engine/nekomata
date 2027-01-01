@@ -6,7 +6,7 @@
 //!
 //! A model init sets the part's model controls, aux mix, low-pass gate (on
 //! or off, decay, colour) and modulators, and for `synth.SIX_OP` its DX7
-//! voice; it clears the part's words and flat slide ([`apply`] says why).
+//! voice; it clears the part's words ([`apply`] says why).
 //! It leaves the part's placement (transpose, detune, pin, delay), filter,
 //! amp and pan alone, and the instrument's other part. Every init plays the
 //! model's main output with the low-pass gate off, and a speech part sings
@@ -14,8 +14,9 @@
 //! reach for.
 //!
 //! The level follows the model: one that shapes its own decay
-//! ([`Model::shapes_own_decay`]) gets no level envelope, so its own decay
-//! is what plays; a sustained model gets an ADSR. Every init is tuned to
+//! ([`Model::shapes_own_decay`]) gets an open level envelope
+//! ([`ModSpec::self_shaped`]), so its own decay is what is heard; a
+//! sustained model gets an ADSR. Every init is tuned to
 //! sit within 3 dB of the VA init's loudness at middle C (measured as
 //! the test-only `measure` module does), so switching models compares
 //! sounds, not levels.
@@ -29,7 +30,7 @@ use crate::plaits::{Model, dx7};
 /// How a model init shapes the part's level.
 #[derive(Debug, Clone, Copy)]
 enum Level {
-    /// No level envelope: the model shapes its own decay.
+    /// An open level envelope: the model shapes its own decay.
     Own,
     /// An ADSR aimed at the level.
     Adsr {
@@ -183,26 +184,25 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
     // the speech init sings its vowels instead. Other models ignore words,
     // and a part switched back to speech starts from that same init.
     part.words = None;
-    // The flat slide goes too: it is a pitch modulator, and an init's
-    // modulators are all the part has.
-    part.slide = 0.0;
     let mut mods = ModSlots::default();
-    if let Level::Adsr {
-        attack_ms,
-        decay_ms,
-        sustain,
-        release_ms,
-    } = init.level
-    {
-        let env = EnvSpec {
+    mods.push(match init.level {
+        Level::Own => ModSpec::self_shaped(),
+        Level::Adsr {
             attack_ms,
-            hold_ms: 0.0,
             decay_ms,
             sustain,
             release_ms,
-        };
-        mods.push(ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0));
-    }
+        } => {
+            let env = EnvSpec {
+                attack_ms,
+                hold_ms: 0.0,
+                decay_ms,
+                sustain,
+                release_ms,
+            };
+            ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0)
+        }
+    });
     for m in init.mods {
         mods.push(match *m {
             Mod::Lfo {
@@ -230,22 +230,14 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
             ),
         });
     }
-    if mods.count() == 0 {
-        // The model's own decay, as a file with no envelope plays it.
-        part.mods = None;
-        part.default_envelope = true;
-    } else {
-        part.mods = Some(mods);
-        part.default_envelope = false;
-    }
+    part.set_mods(mods);
 }
 
 /// Makes `part` play the sample `sfx/<stem>.wav` (ADR 0033). A sample
 /// has no init: from a model the part becomes the bare sample part the
-/// reader plays ([`PartDoc::bare_sample`]: full level while held, no
-/// modulators or gate), keeping its placement, filter, amp, pan and
-/// `slide_ms`, so the
-/// first note plays the file as recorded. From another sample only the
+/// reader plays ([`PartDoc::bare_sample`]: full level while held, no other
+/// modulator and no gate), keeping its placement, filter, amp, pan and
+/// degrade, so the first note plays the file as recorded. From another sample only the
 /// sample changes: the part's envelope was set for a sound like it.
 pub(crate) fn apply_sample(part: &mut PartDoc, stem: &str) {
     if part.sample.is_some() {
@@ -263,8 +255,6 @@ pub(crate) fn apply_sample(part: &mut PartDoc, stem: &str) {
         amp: part.amp,
         pan: part.pan,
         degrade: part.degrade,
-        // A model init leaves the step slide's time too.
-        slide_ms: part.slide_ms,
         ..PartDoc::bare_sample(stem)
     };
 }

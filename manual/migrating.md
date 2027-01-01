@@ -267,7 +267,9 @@ An instrument file could set a part's envelope and slide in the short form, as p
 part's **level envelope**: the envelope on `synth.LEVEL` that opens and closes its sound.
 
 The engine still reads the short form, so a game you don't migrate plays as it did, and
-`synth.sfx({ freq = 440, decay = 80 })` in your game's code is still right.
+`synth.sfx({ freq = 440, decay = 80 })` in your game's code is still right. The
+[instrument editor](instrument-editor.md#modulators) opens an older file converted as migrate
+would, and saves it that way once you edit it.
 
 **What migrate does.** In each file in `instruments/`, for each part:
 

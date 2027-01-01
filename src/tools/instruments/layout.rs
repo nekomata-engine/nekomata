@@ -10,8 +10,8 @@
 //!   with Assign right of its list;
 //! - the encoders, with Randomize and Mutate right of them;
 //! - the bank row: one button per bank the part has;
-//! - the level row: FLAT / MODS, then the flat envelope's shape, or the
-//!   modulator slots, add and remove, and the selected modulator's kind;
+//! - the modulator row: the slots, add and remove, and the selected
+//!   modulator's kind;
 //! - the detail row: the part's filter, low-pass gate and pin toggles,
 //!   then the selected modulator's destination, LFO shape and sync.
 //!
@@ -44,8 +44,8 @@ pub(crate) const KNOB_RADIUS: f32 = 34.0;
 const KNOB_PITCH: f32 = 160.0;
 pub(crate) const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 50.0;
 pub(crate) const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 22.0;
-pub(crate) const LEVEL_Y: f32 = STRIP_Y + ROW_H + 8.0;
-pub(crate) const DETAIL_Y: f32 = LEVEL_Y + ROW_H + 8.0;
+pub(crate) const MODS_Y: f32 = STRIP_Y + ROW_H + 8.0;
+pub(crate) const DETAIL_Y: f32 = MODS_Y + ROW_H + 8.0;
 /// The piano hint's line, under the detail row.
 pub(crate) const PIANO_HINT_Y: f32 = HINT_Y - 30.0;
 
@@ -95,6 +95,23 @@ pub(crate) fn wet_toggle() -> Rectangle {
     rect(x, BOUNCE_Y, LIST_X + LIST_W - x)
 }
 
+/// `text` broken between words into lines that fit the editing area, 12
+/// pixels a letter.
+pub(crate) fn lines(text: &str) -> Vec<String> {
+    const LETTERS: usize = (EDIT_W / 12.0) as usize;
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= LETTERS => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
 /// Randomize and Mutate, right of the encoders, and Assign.
 const SIDE_W: f32 = 120.0;
 const SIDE_H: f32 = 32.0;
@@ -109,6 +126,7 @@ fn after(r: Rectangle, w: f32) -> Rectangle {
 }
 
 /// A toggle group's first item at `first`, and the whole group of `n`.
+#[cfg(test)]
 fn group(first: Rectangle, n: usize) -> Rectangle {
     let n = n as f32;
     Rectangle::new(
@@ -246,34 +264,20 @@ pub(crate) fn mutate_button() -> Rectangle {
     Rectangle::new(EDIT_X + EDIT_W - SIDE_W, KNOB_Y + 4.0, SIDE_W, SIDE_H)
 }
 
-/// The most banks a part has (a filtered, gated model part of two with a
-/// flat ADSR).
+/// The most banks a part has (a filtered, gated model part of two, an
+/// ADSR modulator selected).
 #[cfg(test)]
-const MAX_BANKS: usize = 10;
+const MAX_BANKS: usize = 9;
 
 /// The button of the part's `i`th bank.
 pub(crate) fn bank_button(i: usize) -> Rectangle {
     rect(EDIT_X + i as f32 * 78.0, STRIP_Y, 74.0)
 }
 
-/// FLAT / MODS, a toggle group.
-pub(crate) fn level_mode() -> Rectangle {
-    rect(EDIT_X, LEVEL_Y, 64.0)
-}
-
-/// The flat envelope's AHD / ADSR / DRUM, a toggle group.
-pub(crate) fn shape_group() -> Rectangle {
-    after(group(level_mode(), 2), 62.0)
-}
-
 /// Modulator slot tab `i` (0 to 3).
 pub(crate) fn mod_slot(i: usize) -> Rectangle {
-    let first = after(group(level_mode(), 2), 36.0);
-    rect(
-        first.x + i as f32 * (first.width + GROUP_PAD),
-        LEVEL_Y,
-        36.0,
-    )
+    const W: f32 = 36.0;
+    rect(EDIT_X + i as f32 * (W + GROUP_PAD), MODS_Y, W)
 }
 
 /// Adds an envelope modulator, an LFO, and removes the selected one.
@@ -289,7 +293,8 @@ pub(crate) fn remove_mod() -> Rectangle {
     after(add_lfo(), 34.0)
 }
 
-/// The selected modulator's AHD / ADSR / DRUM / LFO, a toggle group.
+/// The selected modulator's AHD / ADSR / DRUM / LFO, a toggle group. The
+/// level envelope's has no LFO.
 pub(crate) fn kind_group() -> Rectangle {
     after(remove_mod(), 58.0)
 }
@@ -337,8 +342,6 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("play mode", play_mode_combo()),
         ("randomize", randomize_button()),
         ("mutate", mutate_button()),
-        ("level mode", group(level_mode(), 2)),
-        ("shape", group(shape_group(), 3)),
         ("add envelope", add_envelope()),
         ("add lfo", add_lfo()),
         ("remove mod", remove_mod()),
@@ -422,13 +425,12 @@ mod tests {
         }
     }
 
-    /// Whether `a` and `b` never show together: a part shows the flat
-    /// envelope's shape or the modulator controls, and an instrument has a
-    /// second part or the button that adds one.
+    /// Whether `a` and `b` never show together: a part has a play mode or
+    /// a DX7 voice, and an instrument a second part or the button that adds
+    /// one.
     fn alternatives(a: &str, b: &str) -> bool {
-        const MODS: [&str; 5] = ["mod slot", "add envelope", "add lfo", "remove mod", "kind"];
         let either = |x: &str, y: &[&str]| (a == x && y.contains(&b)) || (b == x && y.contains(&a));
-        either("shape", &MODS) || either("play mode", &["dx7"]) || either("add part", &["part 2"])
+        either("play mode", &["dx7"]) || either("add part", &["part 2"])
     }
 
     #[test]
@@ -444,6 +446,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_reason_breaks_into_lines_that_fit_the_editing_area() {
+        let reason = "part 2: its four modulators leave no slot for a level envelope; \
+                      remove one, or aim an envelope at synth.LEVEL";
+        let broken = lines(reason);
+        assert_eq!(broken.len(), 2, "{broken:?}");
+        assert!(broken.iter().all(|l| l.len() as f32 * 12.0 <= EDIT_W));
+        assert_eq!(broken.join(" "), reason);
+        assert_eq!(lines("short"), ["short"]);
     }
 
     #[test]
@@ -510,7 +523,7 @@ mod tests {
             filter: true,
             gate: true,
             paired: true,
-            ..View::flat(crate::modulator::ModShape::Adsr)
+            ..View::plain(crate::modulator::ModShape::Adsr)
         };
         assert_eq!(banks(&fullest).len(), MAX_BANKS);
     }

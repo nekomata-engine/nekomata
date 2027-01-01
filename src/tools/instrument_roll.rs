@@ -228,15 +228,19 @@ fn rolls(lock: Lock, part: &PartDoc, locks: &[Lock]) -> bool {
 }
 
 /// Gives the level envelope `shape`, as the editor's buttons do, but
-/// keeping a locked release.
+/// keeping a locked decay and release.
 fn reshape_level(p: &mut InstrumentDoc, level: At, shape: ModShape, locks: &[Lock]) {
-    let release = p.get_at(level, Field::ModRelease);
+    let locked: Vec<(Field, f32)> = [Field::ModDecay, Field::ModRelease]
+        .into_iter()
+        .filter(|field| locks.contains(&Lock::Level(*field)))
+        .map(|field| (field, p.get_at(level, field)))
+        .collect();
     let mods = p.part_mut(level.part).mods.as_mut();
     if let Some(m) = mods.and_then(|mods| mods.get_mut(level.slot)) {
         *m = ModChoice::Envelope(shape).reshape(*m);
     }
-    if locks.contains(&Lock::Level(Field::ModRelease)) {
-        p.set_at(level, Field::ModRelease, release);
+    for (field, value) in locked {
+        p.set_at(level, field, value);
     }
 }
 
@@ -638,6 +642,16 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_locked_decay_stays_when_the_shape_rolls() {
+        let decay = Lock::Level(Field::ModDecay);
+        for seed in seeds(30) {
+            let commands = [Command::ToggleLock(decay), Command::Randomize(seed)];
+            let part = rolled("return { model = synth.BASS_DRUM }", 0, &commands);
+            assert_eq!(level(&part).1[2], 0.0);
         }
     }
 

@@ -334,6 +334,10 @@ apply in this order: `degrade`, `aux`, the low-pass gate, the filter, `amp`.
 Each part of an instrument has its own, so two parts can have two different
 filters. Every one is `0..1`, except where it says otherwise.
 
+Some models' waves sit above or below zero, such as a narrow pulse. Nobody hears
+that offset, and it takes room in the mix, so the synth takes it out of a model's
+sound before the low-pass gate. A sample plays as it is in its file.
+
 - `degrade`: a rough, lo-fi sound (default `0`, off). It lowers the part's
   sample rate, as the DEGRADE of the M8 tracker does, by holding each frame of
   the sound for longer. Each step of `1/6` doubles how long, from one mixer

@@ -13,7 +13,7 @@ return {
       filter = synth.LOWPASS,
       cutoff = 0.7,
       resonance = 0,
-      amp = 1,
+      amp = 1.35,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 40, decay = 300, sustain = 0.7, release = 600 },
@@ -29,7 +29,7 @@ return {
       filter = synth.LOWPASS,
       cutoff = 0.7,
       resonance = 0,
-      amp = 0.6,
+      amp = 0.81,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 200, decay = 300, sustain = 0.7, release = 900 },

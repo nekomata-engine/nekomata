@@ -812,10 +812,15 @@ The other `fx_` presets were built from these patterns:
 
 Two limits met on the way:
 
-- **A narrow `VA` pulse carries a constant offset**, which counts as loudness
-  and can't be heard. With morph 1, timbre 0 is almost all offset, and even
-  0.3 has plenty. Put a `HIGHPASS` at cutoff 0.3 (128 Hz) on a pulse away from
-  timbre 0.5, and use `CHIPTUNE` aux for a triangle bass.
+- **A narrow pulse is quieter than its peak says.** The mixer takes the
+  constant offset out of every model (#673), and a `VA` pulse at morph 1,
+  timbre 0 was almost all offset: what is left is short spikes, which clip
+  before they reach the category's loudness. Widen it a little (morph 0.95
+  at timbre 0) before raising `amp`. A `VA_VCF` pulse at morph 0.7 or more
+  has the same trouble under a short attack, where the offset still jumps
+  for an instant: `bass_pick` uses 0.65 and a 20 ms attack, and leaves the
+  pick to its string. No `HIGHPASS` is needed for the
+  offset any more. Use `CHIPTUNE` aux for a triangle bass.
 - **`MODAL` peaks far above its ring**, so a short metal hit clips before it
   reaches the FX loudness. `FM2` doesn't.
 

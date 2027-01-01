@@ -7,7 +7,7 @@ return {
   morph = 0.7,
   freq = 65.41,
   volume = 0.6,
-  amp = 1,
+  amp = 5.5,
   aux = 0,
   mods = {
     { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 60, decay = 400, sustain = 0.7, release = 600 },

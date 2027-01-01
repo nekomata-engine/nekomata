@@ -1,7 +1,7 @@
 //! Per-model benchmark (`just bench-plaits`): what one part of each model
 //! costs per second of audio, while it sounds and while a long decay fades
-//! to silence, and what each send (reverb, delay) costs fed and ringing
-//! out. The second number guards the denormal flushing: a model whose
+//! to silence, what its tone adds, and what each send (reverb, delay)
+//! costs fed and ringing out. The second number guards the denormal flushing: a model whose
 //! tail sinks into subnormal floats renders it several times slower.
 //!
 //! An `#[ignore]` test, run in release builds only:
@@ -11,7 +11,7 @@
 
 use std::time::Instant;
 
-use super::{Controls, Model, PartRenderer};
+use super::{BLOCK_SIZE, Controls, Model, PartRenderer, PartTone, ToneOffsets, ToneSettings};
 use crate::synth::SAMPLE_RATE;
 
 /// Seconds of audio rendered per measurement.
@@ -60,19 +60,44 @@ pub(crate) fn report() {
         part.start(model);
         part.next_sample(true, || controls);
         let decay = time_ms(&mut part, &controls, false) / SECONDS as f64;
-        println!(
-            "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
-            model.lua_name(),
-            sounding,
-            decay,
-            sounding / 10.0,
-            decay / 10.0,
-        );
+        row(model.lua_name(), sounding, decay);
     }
+    tone();
     let mut reverb = Box::new(super::Reverb::new());
     send("reverb send", |input| reverb.next(input));
     let mut delay = Box::new(super::Delay::new());
     send("delay send", |input| delay.next((input, -input)));
+}
+
+/// Prints what a model part's tone costs at its default settings, in the
+/// models' columns: the aux crossfade, the offset filter and the amp, fed
+/// a sound and then silence.
+fn tone() {
+    let mut tone = PartTone::start_model(ToneSettings::default());
+    let blocks = SECONDS * SAMPLE_RATE as usize / BLOCK_SIZE;
+    let mut run = |level: f32| {
+        let start = Instant::now();
+        let input = [level; BLOCK_SIZE];
+        let mut dst = [0.0f32; BLOCK_SIZE];
+        for _ in 0..blocks {
+            let input = std::hint::black_box(&input);
+            let still = &[0.0; BLOCK_SIZE];
+            tone.render(input, input, still, ToneOffsets::default, || 48.0, &mut dst);
+            std::hint::black_box(&dst);
+        }
+        start.elapsed().as_secs_f64() * 1000.0 / SECONDS as f64
+    };
+    row("part tone", run(0.5), run(0.0));
+}
+
+/// Prints one row of the table: `name`'s cost in ms per second of audio,
+/// sounding and fading.
+fn row(name: &str, sounding: f64, fading: f64) {
+    println!(
+        "{name:<16} {sounding:>9.3} ms {fading:>13.3} ms   ({:.2}% / {:.2}%)",
+        sounding / 10.0,
+        fading / 10.0,
+    );
 }
 
 /// Prints a send's cost per second of audio, in the models' columns: fed
@@ -99,12 +124,5 @@ fn send(name: &str, mut next: impl FnMut(f32) -> (f32, f32)) {
     };
     let fed = run(true);
     let tail = run(false);
-    println!(
-        "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
-        name,
-        fed,
-        tail,
-        fed / 10.0,
-        tail / 10.0,
-    );
+    row(name, fed, tail);
 }

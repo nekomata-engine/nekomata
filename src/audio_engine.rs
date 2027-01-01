@@ -24,7 +24,7 @@
 //! renderer, whose work buffer is too big for the engine `static`:
 //! [`attach`] allocates them all once, before the mixer starts. Each part
 //! then runs its model's output through its own tone (aux crossfade,
-//! low-pass gate, filter, amp), which is small and lives in the part,
+//! offset filter, low-pass gate, filter, amp), which is small and lives in the part,
 //! before each part is panned to its own place (ADR 0032) and the parts are
 //! summed. A stereo sample stays stereo through its part's filter, and its
 //! part's place balances it.
@@ -1402,7 +1402,11 @@ impl PartVoice {
             model_pending: true,
             sample: sample.unwrap_or(SampleVoice::silent()),
             hold: Hold::EMPTY,
-            tone: PartTone::start(p.tone),
+            tone: if sample.is_some() {
+                PartTone::start(p.tone)
+            } else {
+                PartTone::start_model(p.tone)
+            },
             mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
@@ -4221,11 +4225,12 @@ mod tests {
         render_ms(&e, 60)
     }
 
-    /// Whether `out`, past the mixer's opening ramps, only moves every
-    /// `step` frames, and does move.
+    /// Whether `out`, past the mixer's opening ramps, only jumps every
+    /// `step` frames, and does jump. Between two jumps the filter that
+    /// takes out a model's offset still lets it drift, slowly.
     fn moves_every(out: &[f32], step: usize) -> bool {
         let from = frames(20) / step * step;
-        let moved = |k: usize| out[k] != out[k - 1];
+        let moved = |k: usize| (out[k] - out[k - 1]).abs() > 1e-4;
         (from + 1..out.len()).all(|k| k % step == 0 || !moved(k))
             && (from + step..out.len()).step_by(step).any(moved)
     }
@@ -4933,6 +4938,159 @@ mod tests {
         e.paused.store(true, Ordering::Relaxed);
         take(&e, 5.0);
         assert_eq!(playing_ids(&e).len(), 64);
+    }
+
+    /// `part`'s sound alone at middle C, before the mix's soft clip, held
+    /// for `held_ms` of `ms`, its level at full 1 ms after the note-on and
+    /// gone 20 ms after its release.
+    fn held_part(part: Part, held_ms: usize, ms: usize) -> Vec<f32> {
+        let env = EnvSpec {
+            attack_ms: 1.0,
+            hold_ms: 0.0,
+            decay_ms: 1.0,
+            sustain: 1.0,
+            release_ms: 20.0,
+        };
+        let part = Part {
+            mods: level(ModShape::Adsr, env),
+            ..part
+        };
+        let note = one_part(1, 261.63, 0.5, part);
+        AudioEngine::render_released_for_test(note, frames(held_ms), frames(ms))
+            .into_iter()
+            .map(f32::atanh)
+            .collect()
+    }
+
+    fn mean(w: &[f32]) -> f32 {
+        w.iter().sum::<f32>() / w.len() as f32
+    }
+
+    /// `model` played with its three controls at these values.
+    fn model_at(model: Model, harmonics: f32, timbre: f32, morph: f32) -> ModelSettings {
+        ModelSettings {
+            model,
+            harmonics,
+            timbre,
+            morph,
+            ..sine_model()
+        }
+    }
+
+    #[test]
+    fn no_model_puts_a_constant_offset_in_the_mix() {
+        let corners = [0.0f32, 0.5, 1.0];
+        let mut failures = Vec::new();
+        for &model in Model::ALL {
+            for timbre in corners {
+                for morph in corners {
+                    for aux in [0.0, 1.0] {
+                        let mut p = part(model_at(model, 0.5, timbre, morph));
+                        p.tone.aux = aux;
+                        let offset = mean(&held_part(p, 600, 600)[frames(300)..]);
+                        if offset.abs() > 0.005 {
+                            failures.push(format!(
+                                "{} timbre {timbre} morph {morph} aux {aux}: {offset:+.3}",
+                                model.lua_name()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A narrow pulse, nearly all offset, its edges rounded by a low-pass
+    /// so that a click would stand out.
+    const OFFSET_PULSE: &str = "model = 0, timbre = 0, morph = 1, filter = 0, cutoff = 0.5";
+
+    #[test]
+    fn a_control_that_moves_a_models_offset_leaves_none_in_the_mix() {
+        // Timbre swings the pulse between narrow and square twice a second.
+        let note = instrument(
+            1,
+            "return { freq = 261.63, volume = 0.5, model = 0, timbre = 0.25, morph = 1, mods = {
+               { shape = 1, attack = 1, decay = 0, sustain = 1 },
+               { lfo = 1, rate = 0.5, dest = 3, amount = 0.25 } } }",
+        );
+        let out = AudioEngine::render_released_for_test(note, frames(3000), frames(3000));
+        // Each window holds whole cycles of the note, to a sample.
+        let worst = out[frames(200)..]
+            .as_chunks::<3669>()
+            .0
+            .iter()
+            .fold(0.0f32, |m, w| m.max(mean(w).abs()));
+        // Held still at its narrowest, the pulse's own offset is 0.229.
+        assert!(worst < 0.229 / 5.0, "an offset of {worst}");
+    }
+
+    #[test]
+    fn a_model_that_loses_an_offset_starts_ends_and_retriggers_without_a_click() {
+        let note = |id| {
+            instrument(
+                id,
+                &format!(
+                    "return {{ freq = 261.63, volume = 0.5, {OFFSET_PULSE}, mods = {{
+                       {{ shape = 1, attack = 5, decay = 0, sustain = 1, release = 20 }} }} }}"
+                ),
+            )
+        };
+        let e = fresh();
+        e.post(Event::NoteOn(note(1)));
+        let mut out = render_ms(&e, 300);
+        // Retriggered as it is let go, then let go for good.
+        e.post(Event::NoteOff { id: 1 });
+        e.post(Event::NoteOn(note(2)));
+        out.extend(render_ms(&e, 300));
+        e.post(Event::NoteOff { id: 2 });
+        out.extend(render_ms(&e, 100));
+        let steepest = |ms: std::ops::Range<usize>| {
+            out[frames(ms.start)..frames(ms.end)]
+                .windows(2)
+                .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+        };
+        let held = steepest(200..299);
+        for (what, ms) in [("start", 0..50), ("retrigger", 299..350), ("end", 599..700)] {
+            let steepest = steepest(ms);
+            assert!(
+                steepest < held * 1.1,
+                "{what}: jumps {steepest}, held {held}"
+            );
+        }
+        assert_eq!(out.last(), Some(&0.0), "the last note ended");
+    }
+
+    #[test]
+    fn a_sample_part_keeps_its_files_own_offset() {
+        let mut wav = Vec::new();
+        let data: Vec<u8> = std::iter::repeat_n(8192i16.to_le_bytes(), 24_000)
+            .flatten()
+            .collect();
+        let (rate, size) = (SAMPLE_RATE, data.len() as u32);
+        wav.extend(b"RIFF");
+        wav.extend((36 + size).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]); // PCM, mono
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend([2, 0, 16, 0]); // 16 bits
+        wav.extend(b"data");
+        wav.extend(size.to_le_bytes());
+        wav.extend(data);
+        let sample = crate::sample::bank::sample_of(Some(wav)).unwrap();
+        let name = SampleName::intern("offset-test").unwrap();
+        let note = instrument(
+            1,
+            "return { sample = 'offset-test', freq = 261.63, volume = 0.5, mods = {
+               { shape = 1, attack = 1, decay = 0, sustain = 1 } } }",
+        );
+        let n = frames(300);
+        let out = AudioEngine::render_samples_for_test(note, &[(name, sample)], n, n);
+        let offset = mean(&out[frames(200)..]);
+        // A quarter of full scale, at half volume.
+        assert!((offset - 0.125f32.tanh()).abs() < 0.002, "{offset}");
     }
 
     #[test]
@@ -7052,6 +7210,9 @@ mod tests {
         renderer.start(Model::from_i32(part.model.unwrap_or(0)).unwrap());
         let mut out = Vec::with_capacity(n);
         let mut done = false;
+        // The model's offset, as a 5 Hz low-pass follows it.
+        let follow = 1.0 - (-std::f32::consts::TAU * 5.0 / SAMPLE_RATE as f32).exp();
+        let mut offset = 0.0;
         for i in 0..n {
             if done {
                 out.push(0.0);
@@ -7072,7 +7233,8 @@ mod tests {
                     accent: DEFAULT_ACCENT,
                 })
                 .0;
-            out.push((raw * g * volume).tanh());
+            offset += (raw - offset) * follow;
+            out.push(((raw - offset) * g * volume).tanh());
             done = amp.is_done();
         }
         out
@@ -7363,7 +7525,8 @@ mod tests {
         assert!((0.35..0.65).contains(&fades[5]), "mid-ramp: {fades:?}");
         // From ~6 ms on: there.
         for (w, fade) in fades.iter().enumerate().skip(12) {
-            assert!((fade - 1.0).abs() < 0.01, "settled, window {w}: {fades:?}");
+            // The two outputs' offsets take a little longer to settle.
+            assert!((fade - 1.0).abs() < 0.02, "settled, window {w}: {fades:?}");
         }
 
         // `None` heads back to the note-on's value, ramped the same way.

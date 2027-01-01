@@ -31,6 +31,9 @@
 //! reverb tail would stretch a one-shot's decay. `nekomata bounce --wet`
 //! renders them.
 //!
+//! A constant offset can't be heard, so the RMS leaves out what moves
+//! slower than [`HEARD_FROM_HZ`].
+//!
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
 //! peak of 1 or more is a sound that would clip.
 
@@ -71,7 +74,7 @@ pub(crate) const LOUDNESS_TOLERANCE_DB: f32 = 3.0;
 pub(crate) struct Measurement {
     /// The loudest sample before the mixer's soft clip, linear.
     pub peak: f32,
-    /// RMS over the measured span, linear.
+    /// RMS over the measured span, without what is too low to hear, linear.
     pub rms: f32,
     /// The pitch it plays in Hz, if it has one.
     pub pitch_hz: Option<f32>,
@@ -156,20 +159,13 @@ pub(crate) fn measure_with(
     // A sustained instrument from its swell on, a one-shot from its
     // note-on (see the module doc).
     let read_from = if one_shot { 0 } else { frames(swell_ms(doc)) };
-    let mono = &rendered[read_from.min(rendered.len())..];
     // The peak over the whole render: an attack can overshoot the sustain.
     let peak = rendered
         .iter()
         .fold(0.0f32, |m, s| m.max(s.abs()))
         .min(1.0 - f32::EPSILON)
         .atanh();
-    let end = if one_shot {
-        decay_end(mono)
-    } else {
-        mono.len()
-    };
-    let span = &mono[..end.max(1)];
-    let rms = (span.iter().map(|s| s * s).sum::<f32>() / span.len() as f32).sqrt();
+    let (rms, end) = loudness(&rendered, read_from, one_shot);
     // A steady stretch to read the pitch from, early in the note, before a
     // slow part (a sub-octave, a noise bed) swells over the one that plays
     // it: past the first transient, before any release. A one-shot's
@@ -188,14 +184,52 @@ pub(crate) fn measure_with(
     }
 }
 
+/// The lowest pitch heard, in Hz: what moves slower adds no loudness.
+const HEARD_FROM_HZ: f32 = 20.0;
+
+/// `rendered` as it is heard: without what moves slower than
+/// [`HEARD_FROM_HZ`], so without a constant offset, even one that swells
+/// and fades with its note. Two one-pole high-passes, which start settled
+/// on the first sample.
+fn heard(rendered: &[f32]) -> Vec<f32> {
+    let pole = (-std::f32::consts::TAU * HEARD_FROM_HZ / SAMPLE_RATE as f32).exp();
+    let mut heard = rendered.to_vec();
+    for _ in 0..2 {
+        let mut last = heard.first().copied().unwrap_or(0.0);
+        let mut out = 0.0;
+        for s in &mut heard {
+            out = pole * (out + *s - last);
+            last = *s;
+            *s = out;
+        }
+    }
+    heard
+}
+
+/// The loudness of the sound `rendered` from `from` on, as an RMS over its
+/// measured span, and where that span ends, in samples from `from`: at the
+/// end of a one-shot's decay, or of the render.
+fn loudness(rendered: &[f32], from: usize, one_shot: bool) -> (f32, usize) {
+    let heard = heard(rendered);
+    let heard = &heard[from.min(heard.len())..];
+    let end = if one_shot {
+        decay_end(heard)
+    } else {
+        heard.len()
+    };
+    (rms(&heard[..end]), end)
+}
+
+/// The RMS of `w`.
+fn rms(w: &[f32]) -> f32 {
+    (w.iter().map(|s| s * s).sum::<f32>() / w.len().max(1) as f32).sqrt()
+}
+
 /// Where a one-shot's decay ends: the end of the last 10 ms window whose
 /// RMS is within [`DECAY_FLOOR_DB`] of the loudest window's.
 fn decay_end(mono: &[f32]) -> usize {
     let n = frames(10);
-    let windows: Vec<f32> = mono
-        .chunks(n)
-        .map(|w| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt())
-        .collect();
+    let windows: Vec<f32> = mono.chunks(n).map(rms).collect();
     let loudest = windows.iter().copied().fold(0.0f32, f32::max);
     let floor = loudest * 10f32.powf(DECAY_FLOOR_DB / 20.0);
     windows
@@ -289,6 +323,47 @@ mod tests {
             "measured over {:.0} ms, a game hears {heard_ms:.0} ms",
             m.span_ms
         );
+    }
+
+    #[test]
+    fn a_constant_offset_leaves_a_signals_level_and_decay_alone() {
+        let held = sine(261.63, 48_000);
+        let struck: Vec<f32> = held
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * (-(i as f32) / 4800.0).exp())
+            .collect();
+        for (signal, one_shot) in [(held, false), (struck, true)] {
+            let (level, end) = loudness(&signal, 0, one_shot);
+            let moved: Vec<f32> = signal.iter().map(|s| s + 0.5).collect();
+            let (moved_level, moved_end) = loudness(&moved, 0, one_shot);
+            let gap = db(moved_level) - db(level);
+            assert!(gap.abs() < 0.01, "one-shot {one_shot}: {gap:+.2} dB");
+            assert_eq!(moved_end, end, "one-shot {one_shot}");
+        }
+        // A sine's level is its peak over the square root of 2.
+        let (level, _) = loudness(&sine(1000.0, 48_000), 0, false);
+        assert!((db(level) - -3.01).abs() < 0.05);
+    }
+
+    #[test]
+    fn an_offset_that_swells_and_fades_with_its_note_adds_no_loudness() {
+        // Up over 70 ms, held, down over 120 ms.
+        let envelope = |i: usize| {
+            let ms = i as f32 / 48.0;
+            (ms / 70.0).min((1000.0 - ms) / 120.0).clamp(0.0, 1.0)
+        };
+        let swelling = |offset: f32| -> Vec<f32> {
+            sine(523.25, 48_000)
+                .iter()
+                .enumerate()
+                .map(|(i, s)| envelope(i) * (0.1 * s + offset))
+                .collect()
+        };
+        let (plain, _) = loudness(&swelling(0.0), 0, false);
+        let (moved, _) = loudness(&swelling(0.3), 0, false);
+        let gap = db(moved) - db(plain);
+        assert!(gap.abs() < 1.0, "the offset reads {gap:+.2} dB");
     }
 
     #[test]

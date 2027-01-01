@@ -9,7 +9,7 @@ return {
       harmonics = 0.2,
       timbre = 0.5,
       morph = 0.5,
-      amp = 1.1,
+      amp = 4.2,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
@@ -18,12 +18,12 @@ return {
     {
       model = synth.VA_VCF,
       harmonics = 0.5,
-      timbre = 0.25,
-      morph = 0.7,
-      amp = 1.2,
+      timbre = 0.35,
+      morph = 0.65,
+      amp = 1.4,
       aux = 0,
       mods = {
-        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 3, decay = 400, sustain = 0.6, release = 80 },
+        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 20, decay = 400, sustain = 0.6, release = 80 },
         { shape = synth.AHD, dest = synth.TIMBRE, amount = 0.15, attack = 0, hold = 0, decay = 120 },
       },
     },

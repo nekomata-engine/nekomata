@@ -427,8 +427,8 @@ Two headless benchmarks guard the synth's cost (ADR 0021), with no window
 and no audio device:
 
 - `just bench-plaits`: what one part of each Plaits model costs per second
-  of audio, sounding and decaying to silence, and what each send (reverb,
-  delay) costs fed and ringing out.
+  of audio, sounding and decaying to silence, what the part's tone adds, and
+  what each send (reverb, delay) costs fed and ringing out.
 - `just bench-voices`: the voice budget check. It renders the mixer one
   480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
   with the voice budget, 16 voices of two parts, of each model in turn

@@ -10,6 +10,7 @@ description: Website work (`site/`): adding a community game or publishing a new
 - **A game to add, or a new version of one**: it goes through the "Share a game" issue, whoever made the game. Follow `templates/init/nekomata_agents.md` → "Publishing" for the author's side and `site/README.md` → "Accepting a community game" for ours. A game with `follow_releases` in its `item.json` gets that issue by itself for each release. The Action or `just add-game` opens the pull request that moves the submodule; `ci ok` fails on one moved by hand (`scripts/check_game_moves.sh`).
 - **A listed game's cover, controls or text**: an ordinary pull request on its `item.json` and `cover.png`, with `source` left where it is.
 - **An embedded game that looks frozen**: check that its canvas has focus first, since the engine stops a game without it (`pause_on_focus_lost`). In Playwright, a page behind another tab stops its game loop too.
+- **An instrument under `site/`**: the site is built with the latest release, so its file has to load and sound right there. Leave out a field that no release has yet, also where this checkout's `nekomata migrate` writes one.
 - **A page or its layout**: the menu keeps the same five links on every page, so a new way in goes in the front page's content. Rooftops stays the front page's top game.
 
 A merge to `main` publishes the site.

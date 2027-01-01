@@ -13,7 +13,7 @@ return {
       amp = 1,
       aux = 0,
       mods = {
-        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000 },
       },
     },
     {
@@ -26,7 +26,7 @@ return {
       amp = 0.62,
       aux = 0,
       mods = {
-        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000 },
       },
     },
   },

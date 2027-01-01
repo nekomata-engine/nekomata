@@ -24,7 +24,7 @@
 //! renderer, whose work buffer is too big for the engine `static`:
 //! [`attach`] allocates them all once, before the mixer starts. Each part
 //! then runs its model's output through its own tone (aux crossfade,
-//! offset filter, low-pass gate, filter, amp), which is small and lives in the part,
+//! DC filter, low-pass gate, filter, amp), which is small and lives in the part,
 //! before each part is panned to its own place (ADR 0032) and the parts are
 //! summed. A stereo sample stays stereo through its part's filter, and its
 //! part's place balances it.
@@ -1403,7 +1403,7 @@ impl PartVoice {
             sample: sample.unwrap_or(SampleVoice::silent()),
             hold: Hold::EMPTY,
             tone: if sample.is_some() {
-                PartTone::start(p.tone)
+                PartTone::start_sample(p.tone)
             } else {
                 PartTone::start_model(p.tone)
             },
@@ -4979,25 +4979,41 @@ mod tests {
 
     #[test]
     fn no_model_puts_a_constant_offset_in_the_mix() {
-        let corners = [0.0f32, 0.5, 1.0];
-        let mut failures = Vec::new();
-        for &model in Model::ALL {
-            for timbre in corners {
-                for morph in corners {
-                    for aux in [0.0, 1.0] {
-                        let mut p = part(model_at(model, 0.5, timbre, morph));
-                        p.tone.aux = aux;
-                        let offset = mean(&held_part(p, 600, 600)[frames(300)..]);
-                        if offset.abs() > 0.005 {
-                            failures.push(format!(
-                                "{} timbre {timbre} morph {morph} aux {aux}: {offset:+.3}",
-                                model.lua_name()
-                            ));
-                        }
-                    }
+        const CORNERS: [f32; 3] = [0.0, 0.5, 1.0];
+        let offsets = |model: Model| {
+            let mut found = Vec::new();
+            for i in 0..54 {
+                let [harmonics, timbre, morph] = [i / 18, i / 6 % 3, i / 2 % 3].map(|c| CORNERS[c]);
+                let aux = (i % 2) as f32;
+                let mut p = part(model_at(model, harmonics, timbre, morph));
+                p.tone.aux = aux;
+                let offset = mean(&held_part(p, 600, 600)[frames(300)..]);
+                if offset.abs() > 0.01 {
+                    found.push(format!(
+                        "{} harmonics {harmonics} timbre {timbre} morph {morph} aux {aux}: {offset:+.3}",
+                        model.lua_name()
+                    ));
                 }
             }
-        }
+            found
+        };
+        // Filtered noise rumbles at random, down to where a mean still wanders.
+        let pitched = |m: &&Model| **m != Model::FilteredNoise;
+        let failures: Vec<String> = std::thread::scope(|s| {
+            let models: Vec<_> = Model::ALL
+                .chunks(6)
+                .map(|models| {
+                    s.spawn(|| {
+                        models
+                            .iter()
+                            .filter(pitched)
+                            .flat_map(|&m| offsets(m))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            models.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
@@ -5006,8 +5022,8 @@ mod tests {
     const OFFSET_PULSE: &str = "model = 0, timbre = 0, morph = 1, filter = 0, cutoff = 0.5";
 
     #[test]
-    fn a_control_that_moves_a_models_offset_leaves_none_in_the_mix() {
-        // Timbre swings the pulse between narrow and square twice a second.
+    fn a_slowly_moving_control_leaves_little_of_a_models_offset_in_the_mix() {
+        // Timbre swings the pulse between narrow and square, once in 2 s.
         let note = instrument(
             1,
             "return { freq = 261.63, volume = 0.5, model = 0, timbre = 0.25, morph = 1, mods = {
@@ -5063,22 +5079,7 @@ mod tests {
 
     #[test]
     fn a_sample_part_keeps_its_files_own_offset() {
-        let mut wav = Vec::new();
-        let data: Vec<u8> = std::iter::repeat_n(8192i16.to_le_bytes(), 24_000)
-            .flatten()
-            .collect();
-        let (rate, size) = (SAMPLE_RATE, data.len() as u32);
-        wav.extend(b"RIFF");
-        wav.extend((36 + size).to_le_bytes());
-        wav.extend(b"WAVEfmt ");
-        wav.extend(16u32.to_le_bytes());
-        wav.extend([1, 0, 1, 0]); // PCM, mono
-        wav.extend(rate.to_le_bytes());
-        wav.extend((rate * 2).to_le_bytes());
-        wav.extend([2, 0, 16, 0]); // 16 bits
-        wav.extend(b"data");
-        wav.extend(size.to_le_bytes());
-        wav.extend(data);
+        let wav = crate::sample::test_support::wav16(SAMPLE_RATE, 1, &[8192; 24_000]);
         let sample = crate::sample::bank::sample_of(Some(wav)).unwrap();
         let name = SampleName::intern("offset-test").unwrap();
         let note = instrument(

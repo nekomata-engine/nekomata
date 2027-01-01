@@ -265,11 +265,12 @@ overshoot (L1 99, L2 85); 5←6 at ratio 1 with feedback 6 and a low level
 low-pass near 2 kHz, a slightly slow attack, full sustain, and a 5-6 Hz
 wobble on brightness (not pitch) from breath pressure ([SS53], [SS54]).
 
-- **Part A: `VA`** morph 1 (triangle), timbre 0. Part `LOWPASS` 0.7
+- **Part A: `VA`** morph 0.95 (a narrow pulse: section 7.1 says why not
+  1), timbre 0, `amp` 1.8. Part `LOWPASS` 0.7
   (≈2 kHz), resonance 0.2. ADSR on `LEVEL`: attack 70, decay 100, sustain
   1, release 120. `LFO_SINE` 5.5 Hz on `CUTOFF` ±0.04.
 - **Part B (breath): `FILTERED_NOISE`**, harmonics 0.5 (band-pass), timbre
-  1 (white), morph 0.3, `transpose` +24, `amp` 0.12, same ADSR. A touch
+  1 (white), morph 0.3, `transpose` +24, `amp` 0.48, same ADSR. A touch
   of air the article leaves out; drop it if it sounds hissy.
 
 **Clarinet ingredients.** Mostly odd harmonics, from a closed tube
@@ -437,10 +438,11 @@ amount +2, decay 80.
 the note, mostly harmonic; a pick adds a sharper transient ([SS28],
 [SS30]).
 
-- **Part A: `STRING`**, harmonics 0.25, timbre 0.3 (finger; 0.55 for pick),
-  morph 0.55. **Part B: `VA_VCF`**, morph 0.85 (with sub), harmonics 0.5,
-  timbre 0.25 (filter near the note), ADSR `LEVEL` attack 3, decay 400,
-  sustain 0.6, release 80, AHD on `TIMBRE` amount +0.15 decay 120. `amp` 0.6.
+- **Part A: `STRING`**, harmonics 0.25, timbre 0.3 (finger; 0.5 for pick),
+  morph 0.5, `amp` 4.2 for pick. **Part B: `VA_VCF`**, morph 0.65,
+  harmonics 0.5, timbre 0.35 (filter near the note), ADSR `LEVEL` attack 20
+  (the string is the pick), decay 400, sustain 0.6, release 80, AHD on
+  `TIMBRE` amount +0.15 decay 120, `amp` 1.4.
   Part B holds the low end steady under the string's ring.
 - **FM alternative.** The shipped `bass` DX7 voice; harmonics 0.6.
 

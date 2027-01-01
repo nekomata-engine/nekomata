@@ -195,4 +195,6 @@ Each part needs about 27 KB of state and work buffer.
 - **5 Hz.** The fundamentals of the kicks and basses stay within 0.2 dB. A
   higher cutoff would follow a moving control sooner, but would bend the
   waves of the lowest notes.
+- **Loudness is measured from 20 Hz up**, in the tests that hold the presets
+  (ADR 0022) and the model inits level, so an offset can't pass for it.
 - **Sample parts are left alone.** Their sound is the author's file.

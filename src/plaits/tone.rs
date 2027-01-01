@@ -1,12 +1,13 @@
 //! What a **part** does to its model's sound before the mix: the M8-style
 //! tone controls ADR 0021 keeps. A [`PartTone`] crossfades the model's main
-//! output into its **aux output**, runs the optional **low-pass gate**, then
-//! a multi-mode filter, then scales by the part's amp level.
+//! output into its **aux output**, takes out the sound's constant offset,
+//! runs the optional **low-pass gate**, then a multi-mode filter, then
+//! scales by the part's amp level.
 //!
 //! A part's settings arrive in a [`ToneSettings`], carried by the note-on;
 //! a [`PartTone`] is the per-part state the mixer keeps, small and
-//! allocation-free. With the gate and filter off a part costs a crossfade
-//! and a multiply. A stereo **sample** runs through
+//! allocation-free. With the gate and filter off a model part costs a
+//! crossfade, a one-pole filter and a multiply. A stereo **sample** runs through
 //! [`PartTone::render_frames`], the filter on each side.
 //!
 //! The filter is stmlib's state-variable filter, as Plaits' own models use
@@ -120,16 +121,16 @@ pub struct ToneOffsets {
 /// sound cuts, in Hz: low enough that the lowest basses and kicks keep
 /// their weight, high enough that an offset is gone within a tenth of a
 /// second of a note's start or a control's move.
-const OFFSET_FILTER_HZ: f32 = 5.0;
+const DC_FILTER_HZ: f32 = 5.0;
 
 /// One part's tone state on the audio thread.
 #[derive(Debug, Clone, Copy)]
 pub struct PartTone {
     settings: ToneSettings,
     /// Takes the constant offset out of a model's sound
-    /// ([`OFFSET_FILTER_HZ`]). `None` in a sample part, which plays its
+    /// ([`DC_FILTER_HZ`]). `None` in a sample part, which plays its
     /// file as it is.
-    offset_filter: Option<OnePole>,
+    dc_filter: Option<OnePole>,
     filter: Svf,
     /// The filter on a stereo sample's right side; `filter` takes the
     /// left.
@@ -149,7 +150,7 @@ impl PartTone {
     pub const fn silent() -> Self {
         Self {
             settings: ToneSettings::DEFAULT,
-            offset_filter: None,
+            dc_filter: None,
             filter: Svf::new(),
             filter_right: Svf::new(),
             filter_set: (f32::NAN, f32::NAN),
@@ -160,21 +161,21 @@ impl PartTone {
 
     /// A sample part's tone at a note-on: the filter at rest, the low-pass
     /// gate struck.
-    pub fn start(settings: ToneSettings) -> Self {
+    pub fn start_sample(settings: ToneSettings) -> Self {
         Self {
             settings,
             ..Self::silent()
         }
     }
 
-    /// A model part's tone at a note-on: [`start`](Self::start)'s, which
+    /// A model part's tone at a note-on: [`start_sample`](Self::start_sample)'s, which
     /// also takes the constant offset out of the model's sound.
     pub fn start_model(settings: ToneSettings) -> Self {
         let mut filter = OnePole::new();
-        filter.set_f(Approximation::Dirty, OFFSET_FILTER_HZ / SAMPLE_RATE as f32);
+        filter.set_f(Approximation::Dirty, DC_FILTER_HZ / SAMPLE_RATE as f32);
         Self {
-            offset_filter: Some(filter),
-            ..Self::start(settings)
+            dc_filter: Some(filter),
+            ..Self::start_sample(settings)
         }
     }
 
@@ -221,7 +222,7 @@ impl PartTone {
         }
         // Ahead of the gate and the part's level, which would turn an
         // offset into a thump as they close.
-        if let Some(filter) = &mut self.offset_filter {
+        if let Some(filter) = &mut self.dc_filter {
             for d in dst.iter_mut() {
                 *d = filter.high_pass(*d);
             }

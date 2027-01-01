@@ -330,7 +330,7 @@ one-shots are measured over their own decay. No window.
 measure-instrument file note="60":
     NEKO_MEASURE_FILE={{ absolute_path(file) }} NEKO_MEASURE_NOTE={{ note }} cargo test -q --release --lib measure_instrument_file -- --ignored --nocapture --test-threads=1
 
-# Headless benchmark of each Plaits model and each send: its cost per second of audio while it sounds and while a long decay fades to silence. No window. Release build; the models are Rust only, so one Lua flavor covers them.
+# Headless benchmark of each Plaits model, a part's tone and each send: its cost per second of audio while it sounds and while a long decay fades to silence. No window. Release build; the models are Rust only, so one Lua flavor covers them.
 bench-plaits:
     cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1
 

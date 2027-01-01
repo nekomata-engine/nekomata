@@ -406,7 +406,7 @@ ships with nekomata.
 
 Measured at middle C with `amp = 1`. A held model plays at its defaults with an
 `ADSR` envelope at full sustain. A struck model plays at its defaults over its
-own decay. RMS is in dB below full scale. The last column is the **model init**:
+own decay. RMS is in dB below full scale, without what is too low to hear. The last column is the **model init**:
 what picking the model in the [instrument editor](instrument-editor.md) sets.
 
 | Model                    | Own decay | RMS at defaults | Model init: harmonics, timbre, morph; level; modulators |
@@ -426,11 +426,11 @@ what picking the model in the [instrument editor](instrument-editor.md) sets.
 | `synth.MODAL`            | yes       | -23.4           | 0.3, 0.1, 0.6; its own decay                             |
 | `synth.BASS_DRUM`        | yes       | -24.2           | 0.2, 0.5, 0.7; its own decay                             |
 | `synth.SNARE`            | yes       | -21.1           | 0.6, 0.5, 0.5; its own decay                             |
-| `synth.HI_HAT`           | yes       | -23.7           | 0.9, 0.1, 0.8; its own decay                             |
+| `synth.HI_HAT`           | yes       | -23.5           | 0.9, 0.1, 0.8; its own decay                             |
 | `synth.VA_VCF`           | no        | -12.2           | 0.7, 0.35, 0.3; ADSR 2/200/0.07/300; AHD on timbre       |
-| `synth.PHASE_DISTORTION` | no        | -9.5            | 0.3, 0.5, 0.5; ADSR 2/150/0.04/300; AHD on timbre        |
+| `synth.PHASE_DISTORTION` | no        | -9.7            | 0.3, 0.5, 0.5; ADSR 2/150/0.04/300; AHD on timbre        |
 | `synth.SIX_OP`           | yes       | -12.6           | 0.1, 0.5, 0.5; its own decay; the `"e_piano"` voice      |
-| `synth.WAVE_TERRAIN`     | no        | -11.9           | 0.2, 0.5, 0.5; ADSR 10/200/0.07/400; LFO on morph        |
+| `synth.WAVE_TERRAIN`     | no        | -12.9           | 0.2, 0.5, 0.5; ADSR 10/200/0.07/400; LFO on morph        |
 | `synth.STRING_MACHINE`   | no        | -20.3           | 0.0, 0.6, 0.3; ADSR 150/300/0.8/700                      |
 | `synth.CHIPTUNE`         | no        | -15.5           | 0.0, 0.5, 0.3; ADSR 2/200/0.8/150                        |
 | `synth.RIDE`             | yes       | -22.1           | 0.4, 0.5, 0.7; its own decay                             |

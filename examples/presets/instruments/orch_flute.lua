@@ -9,11 +9,11 @@ return {
       model = synth.VA,
       harmonics = 0.5,
       timbre = 0,
-      morph = 1,
+      morph = 0.95,
       filter = synth.LOWPASS,
       cutoff = 0.7,
       resonance = 0.2,
-      amp = 1,
+      amp = 1.8,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 70, decay = 100, sustain = 1, release = 120 },
@@ -26,7 +26,7 @@ return {
       timbre = 1,
       morph = 0.3,
       transpose = 24,
-      amp = 0.05,
+      amp = 0.48,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 70, decay = 100, sustain = 1, release = 120 },

@@ -6,7 +6,8 @@ Date: 2026-12-16
 
 Accepted. Supersedes the one-voice **patch** of ADR 0005 and turns ADR
 0014's patch files into instrument files under `instruments/`. Extended by ADR
-0048: instrument files always list their modulators.
+0048: instrument files always list their modulators. Amended 2027-01-01: a
+model part plays without its constant offset (see the end).
 
 ## Context
 
@@ -178,3 +179,22 @@ Each part needs about 27 KB of state and work buffer.
   that too). A larger AAudio buffer
   helps a late burst, not a mix that needs more than real time, and adds
   latency to every game.
+
+## Amendment, 2027-01-01 (no constant offset)
+
+- **A model part's offset is taken out in its tone.** Several models put out
+  a constant offset: a narrow `VA` pulse is nearly all offset, and a
+  `VA_VCF`, wave terrain or FM part can carry a large one. Nobody hears it,
+  it takes headroom, and it counted as loudness, so presets that sounded far
+  too quiet measured level (#673). The part's tone runs a one-pole high-pass
+  at 5 Hz after the aux crossfade, where one filter covers both outputs and
+  the degrade, and ahead of the low-pass gate and the level, which would turn
+  an offset into a thump as they close.
+- **The models keep their own output.** The port still matches Plaits'
+  recordings; only what the mixer does with it changed.
+- **5 Hz.** The fundamentals of the kicks and basses stay within 0.2 dB. A
+  higher cutoff would follow a moving control sooner, but would bend the
+  waves of the lowest notes.
+- **Loudness is measured from 20 Hz up**, in the tests that hold the presets
+  (ADR 0022) and the model inits level, so an offset can't pass for it.
+- **Sample parts are left alone.** Their sound is the author's file.

@@ -1,7 +1,7 @@
 //! The Android entry (ADR 0009). Android loads the engine as
 //! `libnekomata.so` from a NativeActivity. raylib's `native_app_glue`
-//! runs `android_main` on the app thread, which sets the window up and
-//! then calls the C `main` exported here.
+//! runs `android_main` on the app thread, which calls the C `main`
+//! exported here; the window comes later, when the session opens it.
 //!
 //! This module is the only Android entry and holds the Android-only FFI.
 //! `main` reads the game's bundle from the APK's `assets/game.neko` and
@@ -69,9 +69,10 @@ pub fn log_static(priority: LogPriority, message: &CStr) {
     }
 }
 
-/// The C `main` raylib's `android_main` calls once the native window
-/// exists. Returning ends the app. The glue's `argc` / `argv` carry
-/// nothing and are ignored.
+/// The C `main` raylib's `android_main` calls. There may be no native
+/// window yet: raylib waits for one when the session opens. Returning
+/// ends the app. The glue's `argc` / `argv` carry nothing and are
+/// ignored.
 ///
 /// The glue can call it more than once in one process: when the system
 /// relaunches the activity (a config change it can't absorb), the old
@@ -101,6 +102,11 @@ pub extern "C" fn main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
     });
     let code = match result {
         Ok(()) => 0,
+        // No window is coming, so there's nothing to show an error on.
+        Err(e @ crate::Error::ActivityDestroyed) => {
+            crate::msg::info!("boot: {e}");
+            0
+        }
         Err(e) => {
             let text = e.to_string();
             crate::msg::err!("{text}");

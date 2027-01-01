@@ -31,7 +31,8 @@
 //!   with `gate_decay` and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
-//!   (ADSR only), `slide` when not zero) or a `mods` list of one table a
+//!   (ADSR only, but for a `release` of another shape's level envelope that
+//!   isn't the reader's default), `slide` when not zero) or a `mods` list of one table a
 //!   modulator, on one line: an envelope's `shape`, `dest`, `amount` and
 //!   times as above, or an LFO's `lfo`, `rate` or `sync`, `dest` and
 //!   `amount`;
@@ -899,7 +900,9 @@ impl InstrumentDoc {
     /// Moves the pan of an instrument's one part into the instrument's,
     /// where a flat file keeps it: the part stays where it sits.
     fn fold_lone_pan(&mut self) {
-        if self.second.is_none() && self.first.pan != 0.0 {
+        if self.second.is_none() && self.pan == 0.0 {
+            self.pan = std::mem::take(&mut self.first.pan);
+        } else if self.second.is_none() && self.first.pan != 0.0 {
             let per_unit = Field::Pan.scale().per_unit;
             let pan = clamp_pan(self.pan + std::mem::take(&mut self.first.pan));
             self.pan = (pan * per_unit).round() / per_unit;
@@ -1142,8 +1145,12 @@ impl ModChoice {
     /// it stays an envelope.
     fn reshape(self, m: ModSpec) -> ModSpec {
         let kind = match (self, m.kind) {
-            (ModChoice::Envelope(shape), ModKind::Envelope { env, .. }) => {
-                ModKind::Envelope { shape, env }
+            (ModChoice::Envelope(shape), ModKind::Envelope { shape: from, env }) => {
+                let release_ms = reshaped_release(from, shape, env.release_ms);
+                ModKind::Envelope {
+                    shape,
+                    env: EnvSpec { release_ms, ..env },
+                }
             }
             (ModChoice::Envelope(shape), ModKind::Lfo { .. }) => ModKind::Envelope {
                 shape,
@@ -1191,7 +1198,7 @@ impl PartDoc {
     /// The flat envelope and slide as the modulators they play as: the
     /// envelope aimed at the level, and the slide, if it moves, as a ramp
     /// aimed at the pitch.
-    fn flat_mods(&self) -> ModSlots {
+    pub(super) fn flat_mods(&self) -> ModSlots {
         let env = EnvSpec {
             attack_ms: self.attack,
             hold_ms: self.hold,
@@ -1200,6 +1207,22 @@ impl PartDoc {
             release_ms: self.release,
         };
         ModSlots::flat(self.shape, env, self.slide, self.slide_ms)
+    }
+
+    /// Gives the part `mods` in place of its flat envelope and slide, whose
+    /// fields then hold what the reader takes beside a `mods` list.
+    pub(super) fn set_mods(&mut self, mods: ModSlots) {
+        let unset = EnvSpec::default_ahd();
+        self.mods = Some(mods);
+        self.default_envelope = false;
+        self.shape = ModShape::Ahd;
+        self.attack = unset.attack_ms;
+        self.hold = unset.hold_ms;
+        self.decay = unset.decay_ms;
+        self.sustain = unset.sustain;
+        self.release = unset.release_ms;
+        self.slide = 0.0;
+        self.slide_ms = unset.decay_ms;
     }
 }
 
@@ -1273,7 +1296,7 @@ impl PartDoc {
     /// Whether the part plays the self-shaped default envelope as saved:
     /// the file gave it none and something other than an envelope shapes
     /// its level.
-    fn plays_default_envelope(&self) -> bool {
+    pub(super) fn plays_default_envelope(&self) -> bool {
         let shapes_own = crate::audio_engine::part_shapes_own_decay(
             self.sample.is_some(),
             self.model,
@@ -1298,6 +1321,7 @@ impl PartDoc {
     /// Sets the flat envelope's shape: the part now has an envelope of its
     /// own.
     pub(crate) fn set_shape(&mut self, shape: ModShape) {
+        self.release = reshaped_release(self.shape, shape, self.release);
         self.shape = shape;
         self.default_envelope = false;
     }
@@ -1394,7 +1418,7 @@ impl PartDoc {
                     release_ms: self.release,
                 };
                 if !self.plays_default_envelope() {
-                    fields.extend(envelope_fields(self.shape, env));
+                    fields.extend(envelope_fields(self.shape, env, ModDest::Level));
                 }
                 if self.slide != 0.0 {
                     fields.push(("slide", Value::Num(self.slide)));
@@ -1422,9 +1446,22 @@ impl PartDoc {
     }
 }
 
-/// An envelope's `shape` and times as the file writes them: `hold` for
-/// ADSR only when not zero, `sustain` and `release` for ADSR only.
-fn envelope_fields(shape: ModShape, env: EnvSpec) -> Vec<(&'static str, Value)> {
+/// The release an envelope of shape `from` keeps as it becomes `to`: the
+/// editor shows a release only for ADSR, so leaving ADSR drops it for the
+/// default rather than leave one that is heard but not shown.
+fn reshaped_release(from: ModShape, to: ModShape, release_ms: f32) -> f32 {
+    if from == ModShape::Adsr && to != ModShape::Adsr {
+        EnvSpec::default_ahd().release_ms
+    } else {
+        release_ms
+    }
+}
+
+/// An envelope's `shape` and times, aimed at `dest`, as the file writes
+/// them: `hold` for ADSR only when not zero, `sustain` for ADSR only, and
+/// `release` for ADSR and, as a note-off fades every level envelope, for
+/// another shape aimed at the level when it isn't the reader's default.
+fn envelope_fields(shape: ModShape, env: EnvSpec, dest: ModDest) -> Vec<(&'static str, Value)> {
     let adsr = shape == ModShape::Adsr;
     let (name, value) = shape.lua_const();
     let mut fields = vec![
@@ -1437,6 +1474,9 @@ fn envelope_fields(shape: ModShape, env: EnvSpec) -> Vec<(&'static str, Value)> 
     fields.push(("decay", Value::Num(env.decay_ms)));
     if adsr {
         fields.push(("sustain", Value::Num(env.sustain)));
+    }
+    let released = dest == ModDest::Level && env.release_ms != EnvSpec::default_ahd().release_ms;
+    if adsr || released {
         fields.push(("release", Value::Num(env.release_ms)));
     }
     fields
@@ -1450,7 +1490,7 @@ fn mod_entry(m: &ModSpec) -> Value {
     ];
     let fields = match m.kind {
         ModKind::Envelope { shape, env } => {
-            let mut times = envelope_fields(shape, env);
+            let mut times = envelope_fields(shape, env, m.dest);
             let shape = times.remove(0);
             let mut fields = vec![shape];
             fields.extend(aim);
@@ -2608,6 +2648,7 @@ const MUTATE_SWEEP: f32 = 0.06;
 /// locking one field doesn't change what the others roll.
 fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
+    let before = (p.part(at.part).shape, p.part(at.part).release);
     // Half the rolls have no slide.
     let slides = rng.next_f32() < 0.5;
     for field in Field::ROLLED {
@@ -2627,6 +2668,11 @@ fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     if !locks.contains(&Lock::Shape) {
         p.part_mut(at.part).set_shape(shape);
     }
+    // The rolled release is an ADSR's.
+    let part = p.part_mut(at.part);
+    if part.shape != ModShape::Adsr {
+        part.release = reshaped_release(before.0, part.shape, before.1);
+    }
     // Drawn last: a small seed's first draws are small.
     let models = Model::ALL;
     let model = models[(rng.next_f32() * models.len() as f32) as usize % models.len()];
@@ -2637,13 +2683,14 @@ fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
 }
 
 /// Mutate: like [`randomize`], draws for locked fields too. A patch
-/// without a slide keeps none.
+/// without a slide keeps none, and only an ADSR's release moves.
 fn mutate(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     for field in Field::ROLLED {
         let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
         if locks.contains(&Lock::Field(field))
             || (field == Field::Slide && p.part(at.part).slide == 0.0)
+            || (field == Field::Release && p.part(at.part).shape != ModShape::Adsr)
         {
             continue;
         }
@@ -2758,13 +2805,16 @@ return {
     /// Hand-written instruments the editor has to keep: models that shape
     /// their own decay with no envelope, a gated part, a mods list with a
     /// slide time, a hex DX7 voice, a `parts` list of one part.
-    const HAND_WRITTEN: [&str; 6] = [
+    const HAND_WRITTEN: [&str; 8] = [
         "return { model = synth.BASS_DRUM, freq = 55 }",
         "return { model = synth.STRING, low_pass_gate = true, gate_decay = 0.9 }",
         "return { model = synth.FM2, slide_ms = 40, mods = { { lfo = synth.LFO_RAMP_UP } } }",
         "return { model = synth.WAVESHAPING, shape = synth.ADSR, slide_ms = 300 }",
         "return { parts = { { model = synth.CHIPTUNE, transpose = -12 } } }",
         "return { parts = { { model = synth.SNARE }, { model = synth.HI_HAT, delay = 15, pin = 8000 } } }",
+        // A note-off fades an AHD or DRUM level envelope over its release.
+        "return { model = synth.VA, shape = synth.AHD, decay = 300, release = 400 }",
+        "return { model = synth.VA, mods = { { shape = synth.DRUM, decay = 300, release = 400 } } }",
     ];
 
     #[test]
@@ -3767,6 +3817,12 @@ return {
             .collect();
         for field in Field::ROLLED {
             let moved = rolls.iter().filter(|r| r.get(field) != before.get(field));
+            if field == Field::Release {
+                // Only an ADSR shows a release, so only its rolls.
+                let adsr = rolls.iter().filter(|r| r.first.shape == ModShape::Adsr);
+                assert_eq!(moved.count(), adsr.count());
+                continue;
+            }
             assert!(moved.count() >= 10, "{field:?} rarely moves");
         }
         assert!(

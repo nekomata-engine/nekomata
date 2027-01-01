@@ -1016,7 +1016,9 @@ synth = {}
 ---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT, SIX_OP and RIDE, given no
 ---  envelope plays at full level, releases its note after a second and
----  ends once it falls silent; give it an ADSR to hold longer); `attack`
+---  ends once it falls silent, and so it does with that envelope written in
+---  `mods`: an ADSR of attack 0, decay 0, sustain 1, release 1000; give it
+---  another ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):

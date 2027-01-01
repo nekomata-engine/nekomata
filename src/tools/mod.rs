@@ -17,6 +17,7 @@ mod instrument_banks;
 mod instrument_doc;
 mod instrument_rename;
 mod instruments;
+mod level_envelope;
 mod master_volume;
 #[cfg(test)]
 pub(crate) mod measure;

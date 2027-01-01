@@ -385,7 +385,9 @@ enum Command {
     /// lose the step slide's `slide_ms` beside `parts`. Songs replaced
     /// patterns: each `patterns/<name>.lua` gets a song file,
     /// `songs/<name>.lua`, and the Lua files still calling `pattern.*` are
-    /// listed to move to `song`. Running it again changes nothing.
+    /// listed to move to `song`. In instrument files, each part's envelope
+    /// and slide become modulators in its `mods` list. Running it again
+    /// changes nothing.
     Migrate {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

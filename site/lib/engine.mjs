@@ -117,8 +117,9 @@ export function unpackCommit(commit, dest, root = ROOT) {
   const git = gitIn(root);
   // `git archive` fails on a path the commit doesn't have.
   const manual = git("ls-tree", "--name-only", commit, "manual").toString().trim();
-  mkdirSync(CACHE, { recursive: true });
-  const partial = mkdtempSync(join(CACHE, "source-"));
+  // Beside `dest`: a rename can't move a folder to another filesystem.
+  mkdirSync(dirname(dest), { recursive: true });
+  const partial = mkdtempSync(join(dirname(dest), "source-"));
   const tar = git("archive", "--format=tar", commit, ...SOURCES, ...(manual ? [manual] : []));
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
   moveInto(partial, dest);

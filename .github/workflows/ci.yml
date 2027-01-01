@@ -20,11 +20,13 @@ jobs:
     # `nekomata share` fills in by name. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
-    # as code. So do the completion snippets and the plug-ins' copies
-    # (`editors/snippets/`, `editors/*/snippets/`): the engine's tests run
-    # them, on both Lua VMs. Nothing compiles examples in, but a changed example still
-    # gets the `examples` parse job below. Manual runs, new branches and
-    # anything unexpected run everything.
+    # as code. The manual's chapters (`manual/`) are compiled in too, and
+    # count as code like any folder the filter doesn't name. So do the
+    # completion snippets and the plug-ins' copies (`editors/snippets/`,
+    # `editors/*/snippets/`): the engine's tests run them, on both Lua VMs.
+    # Nothing compiles examples in, but a changed example still gets the
+    # `examples` parse job below. Manual runs, new branches and anything
+    # unexpected run everything.
     #
     # A PR diffs against `HEAD^1`, not `pull_request.base.sha`. The
     # checkout is GitHub's merge commit with the current base branch, and

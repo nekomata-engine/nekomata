@@ -50,6 +50,8 @@ mod bindings;
 mod bundle;
 mod camera;
 mod cell_edits;
+#[cfg(all(test, desktop))]
+mod cheatsheet;
 #[cfg(not(android))]
 mod cli;
 mod config;
@@ -78,6 +80,8 @@ mod input;
 mod left_out;
 mod lua_limit;
 mod lua_vm;
+#[cfg(all(test, desktop))]
+mod manual_tests;
 mod modulator;
 mod mouse_grab;
 mod msg;
@@ -354,16 +358,19 @@ enum Command {
     },
     /// Update the nekomata binary in place to the latest GitHub release.
     Update,
-    /// Re-sync engine-managed files (NEKOMATA_MANUAL.md, meta/nekomata.lua,
+    /// Re-sync engine-managed files (the manual, meta/nekomata.lua,
     /// .luarc.json, NEKOMATA_AGENTS.md) from the running engine version, and
-    /// create AGENTS.md / CLAUDE.md when missing. Interactive by default;
+    /// create AGENTS.md / CLAUDE.md when missing. The manual is one question,
+    /// and chapters this version doesn't have are removed; files of yours in
+    /// manual/ are kept. Interactive by default;
     /// never overwrites AGENTS.md or CLAUDE.md, never touches main.lua or
     /// .gitignore. Also prints what to add to guidance no agent is led to, and
     /// to a workflow that checks the game on GitHub when none releases it.
     Refresh {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
-        /// Skip prompts and overwrite all engine-managed files that differ.
+        /// Skip prompts: overwrite all engine-managed files that differ, and
+        /// remove the manual's chapters this version doesn't have.
         #[arg(short, long, conflicts_with = "dry_run")]
         yes: bool,
         /// Report what would change without writing anything.

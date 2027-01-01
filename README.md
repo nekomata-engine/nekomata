@@ -20,7 +20,7 @@ play in the browser, the manual, and snippets, sounds and art to reuse.
 ![The title NEKOMATA in big colored letters over a spinning cube with nekomata's cat on every side, ginger with a blue flame on each of its two tails, with small colored boxes flying around it and stars behind](docs/images/demo.gif)
 
 Nekomata is a 2D engine, but it can also draw simple 3D scenes with
-[`gfx.tri_batch`](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch). The three
+[`gfx.tri_batch`](manual/3d.md). The three
 scenes below use
 [poly3d](https://nekomata-engine.github.io/community/libraries/poly3d.html), a
 Lua library in one file. You can play them on its page.
@@ -57,9 +57,9 @@ nekomata dev
 ```
 
 `init` writes a `main.lua` with `_init` / `_update` / `_draw` stubs, Lua LSP
-setup, `NEKOMATA_MANUAL.md`, the manual for your engine version, and
-guidance for coding agents. Edit `main.lua`, save, and the change shows up
-straight away:
+setup, the manual for your engine version (`NEKOMATA_MANUAL.md` and its chapters
+in `manual/`), and guidance for coding agents. Edit `main.lua`, save, and the
+change shows up straight away:
 
 ```lua
 function _draw(_dt)
@@ -72,28 +72,28 @@ end
 
 - **Live reload.** `nekomata dev` watches your code and assets, so you can
   tweak a sprite or a function and see it update without losing game state.
-  [More](NEKOMATA_MANUAL.md#writing-reload-friendly-scripts)
+  [More](manual/live-reload.md)
 - **One-command export.** `nekomata export` packages your game for Linux,
-  macOS, Windows, the web and Android. [More](NEKOMATA_MANUAL.md#export)
+  macOS, Windows, the web and Android. [More](manual/export.md)
 - **Free pause menu.** Sfx and music volume, a fullscreen toggle, and
   per-game keyboard and gamepad remapping, plus your own
-  [menu items](NEKOMATA_MANUAL.md#neko).
+  [menu items](manual/saves-and-menu.md).
 - **Easy save data.** One function saves and loads your game state as a Lua
-  table. [More](NEKOMATA_MANUAL.md#neko)
+  table. [More](manual/saves-and-menu.md)
 - **Sound in code.** Synthesise sound effects and sequence music in code,
   and play your own `.wav` files as samples through the same mixer.
-  [More](NEKOMATA_MANUAL.md#synth)
+  [More](manual/synth.md)
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
-  [More](NEKOMATA_MANUAL.md#effects-hitstop-screen-shake-flash-slow-mo)
+  [More](manual/effects.md)
 - **Simple 3D.** Draw flat-colored or textured triangles with a depth buffer
   and fog, in the same frame as your sprites and text.
-  [More](NEKOMATA_MANUAL.md#3d-with-a-triangle-batch)
+  [More](manual/3d.md)
 - **Dev tools.** Synth instrument and song editors, an animation editor, a
   sprite sheet editor, save inspector and colour palette.
-  [More](NEKOMATA_MANUAL.md#tools)
+  [More](manual/tools.md)
 - **Works with coding agents.** Every project carries guidance for coding
   agents, and you choose whether they coach you through the code or write it.
-  [More](NEKOMATA_MANUAL.md#working-with-coding-agents)
+  [More](manual/coding-agents.md)
 - **Small, fixed API.** You can't do everything, but you've got what you need
   for a great 2D game.
 - **Constraints that spark ideas.** 320×180 by default, a 16×16 sprite grid,
@@ -111,7 +111,7 @@ and [Neovim](https://github.com/nekomata-engine/nekomata.nvim) mark script
 errors on their line when you save and while `nekomata dev` runs. They also
 complete image, music and sample names, show your palette's colors beside
 `gfx.COLOR_*`, and add completion snippets.
-[More](NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+[More](manual/code-editors.md)
 
 They need nekomata v4.1.0 or later. Each plug-in's README says how to install
 it.
@@ -142,15 +142,16 @@ You can also [play some of them in the browser](https://nekomata-engine.github.i
 
 ## Learn more
 
-The manual, [`NEKOMATA_MANUAL.md`](NEKOMATA_MANUAL.md), covers everything. You
-can also [read it on the website](https://nekomata-engine.github.io/manual/).
+The manual covers everything, one subject per chapter:
+[`NEKOMATA_MANUAL.md`](NEKOMATA_MANUAL.md) is its contents page. You can also
+[read it on the website](https://nekomata-engine.github.io/manual/).
 Every project carries a copy for its own engine version.
 
-- [Project layout](NEKOMATA_MANUAL.md#project-layout)
-- [Lua API cheatsheet](NEKOMATA_MANUAL.md#cheatsheet)
-- [Coming from Pico-8?](NEKOMATA_MANUAL.md#coming-from-pico-8)
-- [Exporting, including Android](NEKOMATA_MANUAL.md#export)
-- [Debugging](NEKOMATA_MANUAL.md#debugging)
+- [Project layout](manual/project-layout.md)
+- [Lua API cheatsheet](manual/cheatsheet.md)
+- [Coming from Pico-8?](manual/from-pico-8.md)
+- [Exporting](manual/export.md), and [to Android](manual/android.md)
+- [Debugging](manual/debugging.md)
 - [Changelog](CHANGELOG.md)
 
 Found a bug or have a request?

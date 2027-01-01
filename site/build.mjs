@@ -3,13 +3,16 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
-import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
+import { ADDRESSES, MOVES } from "./lib/addresses.mjs";
+import { EXTRAS, GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
 import { loadCommunity } from "./lib/community.mjs";
+import { parseChapters } from "./lib/contents.mjs";
 import { coverOf } from "./lib/cover.mjs";
 import { pngColors, pngSize } from "./lib/png.mjs";
 import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
+import { forwardPage, newAddress } from "./lib/moved.mjs";
 import { leftOutWarning, touchButtons } from "./lib/pad.mjs";
 import * as pages from "./lib/pages.mjs";
 import { wavPeaks } from "./lib/wav.mjs";
@@ -177,13 +180,23 @@ community.forEach(describe);
 
 // --- Pages ---
 
-const manual = parseManual(readFileSync(join(engine.source, "NEKOMATA_MANUAL.md"), "utf8"), GROUPS, LEFT_OUT);
+/** The release's manual: its chapters, or the one file it was before them. */
+function readManual() {
+  const text = readFileSync(join(engine.source, "NEKOMATA_MANUAL.md"), "utf8");
+  const dir = join(engine.source, "manual");
+  if (!existsSync(dir)) return parseManual(text, GROUPS, LEFT_OUT);
+  const files = new Map(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => [basename(f, ".md"), readFileSync(join(dir, f), "utf8")]));
+  return parseChapters(text, files, { extras: EXTRAS, addresses: ADDRESSES, moves: MOVES });
+}
+const manual = readManual();
+if (manual.unknown.length) console.warn(`lib/chapters.mjs names chapters the manual doesn't have: ${manual.unknown.join(", ")}`);
 for (const c of manual.chapters) c.games = (c.games ?? []).map((id) => examples.get(id)).filter(Boolean);
 
 const hero = makeGame({ id: "rooftops", path: ROOFTOPS, title: "Rooftops", item: rooftops });
 const demo = makeGame({ id: "bounce", path: join(SITE, "games/bounce"), title: "Bouncing cats" });
 write("index.html", pages.homePage({
   hero, demo, version, items: community,
+  about3d: `manual/${newAddress(manual.moved, "graphics.html#3d-with-a-triangle-batch")}`,
   sounds: HOME_SOUNDS.map((n) => sounds.find((s) => s.name === n)).filter(Boolean),
   examples: HOME_EXAMPLES.map((id) => examples.get(id)).filter(Boolean),
 }));
@@ -196,8 +209,11 @@ write("changelog.html", pages.changelogPage({ changelog, version }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));
 manual.chapters.forEach((chapter, i) => {
-  write(`manual/${chapter.slug}.html`, pages.chapterPage({ chapter, groups: manual.groups, next: manual.chapters[i + 1], sounds, version }));
+  if (chapter.isCheatsheet) return; // it has its own page, above
+  const moved = manual.moved.get(chapter.slug);
+  write(`manual/${chapter.slug}.html`, pages.chapterPage({ chapter, groups: manual.groups, next: manual.chapters[i + 1], moved, sounds, version }));
 });
+for (const [page, moved] of manual.moved) if (moved.to) write(`manual/${page}.html`, forwardPage(moved));
 write("play/index.html", pages.examplesIndex({ groups: exampleGroups, version }));
 for (const game of examples.values()) write(`play/${game.id}.html`, pages.examplePage({ game, version }));
 write("community/index.html", pages.communityIndex({ items: community, version }));

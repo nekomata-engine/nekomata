@@ -28,9 +28,10 @@ npm run test:games     # starts every game on the site
   highlights, its breaking changes, then each area. Releases up to 4.0.0 group
   their entries as added, fixed and changed instead. The older versions are
   only in the file.
-- **Chapters**: `lib/chapters.mjs` groups the manual's headings. A new heading
-  needs no change here: a `###` follows its `##`, and an unknown `##` gets its
-  own chapter. A link to a missing heading stops the build.
+- **Chapters** come from [the manual's contents page](#the-manuals-contents-page).
+  `lib/chapters.mjs` adds the examples to play and the picture of a chapter. A
+  release whose manual is still one file works too: the lists `GROUPS` and
+  `LEFT_OUT` there group its headings.
 - **Examples**: `lib/examples.mjs` gives each a title and a line of text. One
   that isn't listed lands under "More", and the build says so.
 - **Pictures of games** are in `shots/`, taken by `npm run shots` after a
@@ -57,6 +58,56 @@ npm run test:games     # starts every game on the site
 The games in `games/` belong to the site: the small one beside the editor, and
 the player that wraps a tune. The front page's game is the community game
 Rooftops, on the latest release.
+
+## The manual's contents page
+
+`NEKOMATA_MANUAL.md` sets the order, groups, titles and descriptions of the
+chapters. A group is a `##` heading. Under it is a list with one chapter per
+item: a link to the chapter's file, a colon, and a description.
+
+```md
+## Sound
+
+- [Synth](manual/synth.md): Instruments, tone and modulators.
+- [Samples](manual/samples.md): Playing .wav files.
+```
+
+A description can go on over several lines. The site shows titles and
+descriptions as plain text. Other text on the page, and headings without
+chapters under them, are not on the site.
+
+A chapter is a file directly in `manual/`. Its name is its address:
+`manual/synth.md` is `manual/synth.html`. It starts with one `#` heading, and
+its sections are `##` headings, which the page lists at its top. Only the line
+that says which version wrote the file goes before the `#` heading: the site
+leaves out anything there. The site shows the title from the contents page.
+`manual/cheatsheet.md` has its list in one code block. The cheatsheet's page shows
+that list, under the text that is above it in the file.
+
+Links between chapters are relative: `samples.md#slices` from another chapter,
+`../NEKOMATA_MANUAL.md` for the contents page.
+
+The build stops, and lists every mistake, when:
+
+- a link leads to a missing chapter or heading
+- a chapter is missing from the contents page, or is on it twice
+- a chapter has no file, title or description
+
+### Old addresses
+
+`lib/addresses.mjs` lists the manual's addresses from when it was one file.
+A section that is now in another chapter is found by its heading's id, and the
+old page sends its link there. A page that went away becomes a small page that
+forwards to its new address. The build stops when an old address leads nowhere,
+or when several chapters have a heading with that text. Then add a line to
+`MOVES` in that file:
+
+```js
+export const MOVES = {
+  "old-page": "chapter",
+  "synth#old-section": "chapter#heading",
+};
+```
 
 ## Accepting a community game
 

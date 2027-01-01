@@ -11,6 +11,10 @@
 //! `$OUT_DIR/stand_ins.rs` as `(stem, bytes)` pairs. The factory words,
 //! every `.lua` file in `examples/presets/words/`, go to
 //! `$OUT_DIR/factory_words.rs` as `(name, text)` pairs.
+//!
+//! And the manual's chapters: every `.md` file in `manual/`, written to
+//! `$OUT_DIR/manual_chapters.rs` as `(path in a project, text)` pairs that
+//! `init.rs` embeds.
 
 use cfg_aliases::cfg_aliases;
 use std::path::Path;
@@ -21,6 +25,8 @@ const PRESETS_DIR: &str = "examples/presets/instruments";
 const STAND_INS_DIR: &str = "examples/presets/sfx";
 /// The factory words' folder, under the crate root.
 const WORDS_DIR: &str = "examples/presets/words";
+/// The folder of the manual's chapters, under the crate root and in a project.
+const MANUAL_DIR: &str = "manual";
 
 fn main() {
     cfg_aliases! {
@@ -35,21 +41,41 @@ fn main() {
     println!("cargo:rerun-if-changed={PRESETS_DIR}");
     println!("cargo:rerun-if-changed={STAND_INS_DIR}");
     println!("cargo:rerun-if-changed={WORDS_DIR}");
-    write_embedded(PRESETS_DIR, "lua", "include_str", "factory_presets.rs");
-    write_embedded(STAND_INS_DIR, "wav", "include_bytes", "stand_ins.rs");
-    write_embedded(WORDS_DIR, "lua", "include_str", "factory_words.rs");
+    println!("cargo:rerun-if-changed={MANUAL_DIR}");
+    let stem = |stem: &str| stem.to_string();
+    write_embedded(
+        PRESETS_DIR,
+        "lua",
+        "include_str",
+        "factory_presets.rs",
+        stem,
+    );
+    write_embedded(STAND_INS_DIR, "wav", "include_bytes", "stand_ins.rs", stem);
+    write_embedded(WORDS_DIR, "lua", "include_str", "factory_words.rs", stem);
+    write_embedded(
+        MANUAL_DIR,
+        "md",
+        "include_str",
+        "manual_chapters.rs",
+        |stem| format!("{MANUAL_DIR}/{stem}.md"),
+    );
 }
 
-/// Writes `$OUT_DIR/<out>`: a slice of the stem and `<include>!` of every
-/// `.<extension>` file in `dir`, sorted by stem.
-fn write_embedded(dir: &str, extension: &str, include: &str, out_file: &str) {
+/// Writes `$OUT_DIR/<out>`: a slice of the `name` (made from the stem) and
+/// `<include>!` of every `.<extension>` file in `dir`, sorted by stem.
+fn write_embedded(
+    dir: &str,
+    extension: &str,
+    include: &str,
+    out_file: &str,
+    name: impl Fn(&str) -> String,
+) {
     let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let dir = Path::new(&root).join(dir);
-    // The instrument editor needs these files: a build from a source tree
-    // missing the folder, or with it empty, fails here rather than embed
-    // none.
-    let entries = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("the instrument editor's {}: {e}", dir.display()));
+    // The engine needs these files: a build from a source tree missing the
+    // folder, or with it empty, fails here rather than embed none.
+    let entries =
+        std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()));
     let mut files: Vec<(String, String)> = entries
         .map(|e| {
             e.unwrap_or_else(|e| panic!("listing {}: {e}", dir.display()))
@@ -69,12 +95,13 @@ fn write_embedded(dir: &str, extension: &str, include: &str, out_file: &str) {
         .collect();
     assert!(
         !files.is_empty(),
-        "the instrument editor's {} holds no .{extension} file",
+        "{} holds no .{extension} file",
         dir.display()
     );
     files.sort();
     let mut out = String::from("&[\n");
-    for (name, path) in files {
+    for (stem, path) in files {
+        let name = name(&stem);
         out.push_str(&format!("    ({name:?}, {include}!({path:?})),\n"));
     }
     out.push_str("]\n");

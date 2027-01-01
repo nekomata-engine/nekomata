@@ -15,10 +15,10 @@ games in Zed:
 
 It starts the engine's language server, `nekomata lsp`, beside
 lua-language-server, which keeps giving you completion and docs for Nekomata's
-API. [Nekomata in your code editor](../../NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+API. [Code editors](../../manual/code-editors.md)
 in the manual says how each of these works.
 
-[Completion snippets](../../NEKOMATA_MANUAL.md#completion-snippets) in the manual
+[Completion snippets](../../manual/code-editors.md#completion-snippets) in the manual
 lists them. Tab goes to a snippet's next blank. When a completion list is open,
 the first Tab picks from the list and the next one moves on.
 
@@ -66,7 +66,7 @@ nekomata init --editor zed
 ```
 
 Then pick one with **task: spawn** in the command palette. See
-[Zed tasks](../../NEKOMATA_MANUAL.md#zed-tasks) in the manual.
+[Zed tasks](../../manual/code-editors.md#zed-tasks) in the manual.
 
 Two things to know:
 

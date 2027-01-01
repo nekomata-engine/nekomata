@@ -37,7 +37,7 @@ You can also download it by hand from
 [GitHub Releases](https://github.com/nekomata-engine/nekomata/releases/latest). On
 Linux on ARM64 that is the only way: there, the installer stops with an error.
 
-Latest release: **v4.4.0**.
+Latest release: **v4.5.0**.
 
 [View the changelog.](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md)
 

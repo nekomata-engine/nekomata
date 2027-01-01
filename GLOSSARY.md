@@ -492,14 +492,23 @@ details, no specs.
   _Avoid_: pattern file (retired with patterns, ADR 0028).
 - **Instrument editor** — the **tools window** tab for shaping one
   **instrument**, a **part** at a time, and auditioning it at any pitch.
-  It reads and writes **instrument files**.
+  What belongs to the whole instrument shows above the selected part,
+  whose settings are grouped in named **sections**. It reads and writes
+  **instrument files**.
   _Avoid_: patch editor (retired with patches, ADR 0021).
+- **Section** — a named group of settings in the **instrument editor**:
+  INSTRUMENT for the whole **instrument**, and for the selected **part**
+  SOURCE (its **model** or **sample**), PITCH, FILTER, LOW-PASS GATE,
+  OUTPUT and MODULATORS. A section shows all its **encoders** at once, and
+  the choice that turns it on or picks its type sits beside its name.
+  _Avoid_: bank (the four encoders' changing set of fields, retired),
+  TONE, OSC, PLACE.
 - **Model init** — the starting settings a **model** gives a **part**
   when it is picked in the **instrument editor**: its three controls, its
   **aux output** mix, its **low-pass gate** and its **modulators**, chosen
   so the model shows what it can do from the first note. It also clears
-  the part's words (the speech model's init sings vowels) and its flat
-  slide (a pitch modulator). The part's placement, filter and level stay
+  the part's words (the speech model's init sings vowels) and its
+  **slide**. The part's placement, filter and level stay
   as they were. Only the editor applies one: a file that leaves a part's
   fields out still plays the engine's plain defaults. Every model has
   one.
@@ -766,11 +775,22 @@ details, no specs.
   per sample in the callback: an **envelope**
   or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph, pan) with an
   amount. Level modulators scale the gain (multiplicative), the others
-  add an offset. A part's flat envelope and **slide** are two modulators: the
-  envelope aimed at the level, the slide (a ramp that then holds) at the
-  pitch. The slide bends a note away from its own pitch; it never moves
+  add an offset. A part's **slide** is a modulator too: a ramp aimed at the
+  pitch that then holds. The slide bends a note away from its own pitch; it never moves
   between notes (that is a **glide**).
   _Avoid_: mod slot, modulation source.
+- **Level envelope** (ADR 0048) — the **modulator** that opens and closes a
+  **part**'s level. In the **instrument editor** and the files it writes,
+  every part has one, in its first slot, always aimed at the level. A
+  struck **model**, whose own decay shapes it, has one that opens at once
+  and stays open while the note is held.
+  _Avoid_: amp envelope (`amp` is the part's fixed output level), flat
+  envelope.
+- **Short form** (ADR 0048) — writing a **part**'s **level envelope** and
+  **slide** as plain fields (`shape`, `attack`, `decay`, `slide`) in place
+  of a list of **modulators**. Lua code may use it; **instrument files**
+  don't.
+  _Avoid_: flat.
 - **Envelope shape** — the named contour of a modulator: **AHD**
   (attack–hold–decay, self-terminating one-shot), **ADSR**
   (attack–decay–sustain–release, sustains while held), **DRUM** (a

@@ -1,55 +1,58 @@
 //! Instruments tab, the instrument editor: lists the project's instrument
-//! files (`instruments/*.lua`), opens the selected one as a [`Document`] and
-//! edits it one part at a time ([`layout`] places the controls). The
-//! part row picks PART 1 or PART 2, adds a plain second part or removes
+//! files (`instruments/*.lua`), opens the selected one as a [`Document`]
+//! and edits it one part at a time ([`layout`] places the controls). The
+//! INSTRUMENT [`strip`] holds the encoders of what belongs to the whole
+//! instrument, with their names and values under them, and the live output.
+//! The part row picks PART 1 or PART 2, adds a plain second part or removes
 //! one, copies the selected part (Copy, or Ctrl+C) and pastes the copy over
 //! the selected one, or as part 2 of an instrument with one (Paste, or
-//! Ctrl+V), and picks the part's source, one of the Plaits models or SAMPLE (the
-//! picker opens over the screen; SAMPLE opens the samples picker, the
-//! project's `sfx/*.wav` files by stem, held by [`ProjectSamples`] and
-//! reloaded when they change: Up / Down or a click highlights one and
-//! plays it as recorded, Space plays it again, and only Assign or
-//! Enter gives it to the part), for a sample part its play mode, for
-//! `synth.SIX_OP` its DX7 voice, and for
-//! `synth.SPEECH` its words: the screen lists them, and the words picker
-//! removes one, adds a word file from the project's `words/` folder, or
-//! copies a factory word ([`factory_words`]) there and adds the copy.
-//! The display-only [`screen`] shows the selected part (a sample part's
-//! waveform in place of the model controls, marked where its start, loop
-//! start, length and slices fall); four encoders
-//! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
-//! instrument, the model controls or a sample part's start, loop start,
-//! length and slices, the placement, the tone (with the degrade), the
-//! gate, or the selected modulator). Under them, the bank
-//! buttons; the modulator slots, add and remove, and the modulator's kind;
-//! and the filter, gate and pin toggles beside the modulator's destination,
-//! LFO shape and sync. Slot 1 is the part's **level envelope** (ADR 0048):
-//! its remove button and destination are greyed out, and it has no LFO.
+//! Ctrl+V), and shows the encoder being turned or hovered in large text.
+//! Under it, the source row picks the part's source, one of the Plaits
+//! models or SAMPLE (the picker opens over the screen; SAMPLE opens the
+//! samples picker, the project's `sfx/*.wav` files by stem, held by
+//! [`ProjectSamples`] and reloaded when they change: Up / Down or a click
+//! highlights one and plays it as recorded, Space plays it again, and only
+//! Assign or Enter gives it to the part), for a sample part its play mode,
+//! for `synth.SIX_OP` its DX7 voice, and for `synth.SPEECH` its words: the
+//! screen lists them, and the words picker removes one, adds a word file
+//! from the project's `words/` folder, or copies a factory word
+//! ([`factory_words`]) there and adds the copy. The display-only [`screen`]
+//! shows the selected part (a sample part's waveform in place of the model
+//! controls, marked where its start, loop start, length and slices fall);
+//! four encoders turn the fields of the current
+//! [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the model
+//! controls or a sample part's start, loop start, length and slices, the
+//! placement, the tone (with the degrade), the gate, or the selected
+//! modulator). Under them, the bank buttons; the modulator slots, add and
+//! remove, and the modulator's kind; and the filter, gate and pin toggles
+//! beside the modulator's destination, LFO shape and sync. Slot 1 is the
+//! part's **level envelope** (ADR 0048): its remove button and destination
+//! are greyed out, and it has no LFO.
 //!
-//! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
-//! becomes document [`Command`]s; each finished change is saved to the
-//! file. Edits are silent, except that Randomize and Mutate play what
-//! they rolled. Play, on the name row, plays the instrument at its `freq`,
-//! as `synth.sfx` does; Space is its shortcut, except in the samples
-//! picker. PageUp / PageDown pick the
-//! file. A `.syx` file dropped on the window imports its DX7 voice into a
-//! 6-op FM part, or opens the voice picker on its 32-voice bank.
-//! The files are handled by [`editor_file`]. A file that isn't plain
-//! instrument data opens read-only with its reason, and an edit says so.
-//! Ctrl+R renames the open file, keeping its undo history, and rewrites
-//! the song files that link it ([`instrument_rename`](super::instrument_rename)).
-//! The file buttons sit under the file list. New opens the factory preset
-//! picker ([`factory_presets`]), the factory presets under their category
-//! labels: picking one copies its file into the project under a numbered
-//! name (`fx_coin_1`), opens it and starts renaming it, leaving the open
+//! Tab and Shift+Tab go through the strip and the banks, F1–F5 select an
+//! encoder there, the arrows turn it. Input becomes document [`Command`]s;
+//! each finished change is saved to the file. Edits are silent, except that
+//! Randomize and Mutate play what they rolled. Play, on the name row, plays
+//! the instrument at its `freq`, as `synth.sfx` does; Space is its
+//! shortcut, except in the samples picker. PageUp / PageDown pick the file.
+//! A `.syx` file dropped on the window imports its DX7 voice into a 6-op FM
+//! part, or opens the voice picker on its 32-voice bank. The files are
+//! handled by [`editor_file`]. A file that isn't plain instrument data
+//! opens read-only with its reason, and an edit says so. Ctrl+R renames the
+//! open file, keeping its undo history, and rewrites the song files that
+//! link it ([`instrument_rename`](super::instrument_rename)). The file
+//! buttons sit under the file list. New opens the factory preset picker
+//! ([`factory_presets`]), the factory presets under their category labels:
+//! picking one copies its file into the project under a numbered name
+//! (`fx_coin_1`), opens it and starts renaming it, leaving the open
 //! instrument alone. Dup, or Ctrl+D, copies the open instrument into a new
-//! file (`kick_copy`, then `kick_copy_2`), opens it and starts renaming
-//! it; the two files share nothing after that.
-//! Delete deletes it after a second click, unless a song file links it:
-//! then it says which, and nothing is deleted. Bounce, Bounce all and WET
-//! write instruments to WAV files ([`bounce`]).
-//! The two-octave [`piano`] plays the instrument at any note without
-//! changing its `freq`; an ADSR note sustains while its key is held.
+//! file (`kick_copy`, then `kick_copy_2`), opens it and starts renaming it;
+//! the two files share nothing after that. Delete deletes it after a second
+//! click, unless a song file links it: then it says which, and nothing is
+//! deleted. Bounce, Bounce all and WET write instruments to WAV files
+//! ([`bounce`]). The two-octave [`piano`] plays the instrument at any note
+//! without changing its `freq`; an ADSR note sustains while its key is
+//! held.
 //!
 //! Preset, left of Play on the name row, opens the same picker to replace
 //! the open instrument, in one undo step. Randomize and Mutate, right of
@@ -60,6 +63,7 @@
 
 mod layout;
 mod screen;
+mod strip;
 
 use super::audition;
 use super::bounce;
@@ -67,7 +71,7 @@ use super::editor_file::{self, ConfirmDelete, EditorFiles, Event, scroll_to};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::factory_presets::{self, FactoryPreset};
 use super::factory_words;
-use super::instrument_banks::{self, Selection, View};
+use super::instrument_banks::{self, INSTRUMENT, Selection, View};
 use super::instrument_doc::{
     self, Command, Document, Field, InstrumentDoc, InstrumentKind, LEVEL_SLOT, ModChoice, PartDoc,
     SyxImport,
@@ -89,7 +93,7 @@ use sola_raylib::prelude::*;
 use std::path::Path;
 use std::time::SystemTime;
 
-/// How long a turned field's name and value stay on the screen.
+/// How long a turned field's name and value stay in the readout.
 const VALUE_SECS: f32 = 1.0;
 
 /// How long a sustained (ADSR) voice that Randomize or Mutate played holds
@@ -172,9 +176,10 @@ pub(super) struct State {
     auto_release: Option<f32>,
     can_play: bool,
     encoders: Encoders<Field>,
-    /// The bank showing and the selected encoder (drawn with a ring).
+    /// The bank showing and the selected encoder (drawn with a ring), in it or
+    /// in the strip.
     banks: Selection,
-    /// The field last turned and how long its value stays on the screen.
+    /// The field last turned and how long its value stays in the readout.
     shown: Option<(Field, f32)>,
     /// Whether an arrow-key turn (one gesture while arrows are held) is
     /// open.
@@ -756,7 +761,7 @@ impl State {
         self.encoders.grip()
     }
 
-    /// The field the screen's title line names with its value: the one
+    /// The field the part row names in large text with its value: the one
     /// being turned, else the encoder the mouse is over. Nothing while a
     /// picker covers the editor.
     fn readout(&self) -> Option<Field> {
@@ -910,7 +915,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         return Some(msg);
     }
     // Ctrl+C and Ctrl+V copy and paste a part, Ctrl+D duplicates the
-    // instrument, Ctrl+R renames it (not F2: F1–F4 select encoders).
+    // instrument, Ctrl+R renames it (not F2: F1–F5 select encoders).
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     for key in [KeyboardKey::KEY_C, KeyboardKey::KEY_V] {
@@ -1064,8 +1069,8 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
     toast
 }
 
-/// Encoders and editing keys: turns the encoder actions and the bank,
-/// F1–F4 and arrow keys into document commands, saves and plays.
+/// Encoders and editing keys: turns the encoder actions and the section,
+/// F1–F5 and arrow keys into document commands, saves and plays.
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
@@ -1091,7 +1096,11 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         state.run(Command::Undo);
     }
     if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
-        state.banks.next_bank(&view);
+        if shift {
+            state.banks.previous_section(&view);
+        } else {
+            state.banks.next_section(&view);
+        }
     }
     if !ctrl
         && state.picker.is_none()
@@ -1114,6 +1123,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         KeyboardKey::KEY_F2,
         KeyboardKey::KEY_F3,
         KeyboardKey::KEY_F4,
+        KeyboardKey::KEY_F5,
     ];
     for (slot, key) in f_keys.into_iter().enumerate() {
         if rl.is_key_pressed(key) {
@@ -1122,12 +1132,9 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     }
     arrow_input(rl, state, &view, shift);
 
-    let fields = state.banks.bank(&view).fields(&view);
-    let knobs: Vec<(Field, Vector2)> = knob_layout(fields);
-    for (field, action) in state.encoders.update(rl, &knobs, KNOB_RADIUS) {
-        if let Some(slot) = fields.iter().position(|f| *f == field) {
-            state.banks.select(slot, &view);
-        }
+    let knobs = live_knobs(state, &view);
+    for (field, action) in state.encoders.update_sized(rl, &knobs) {
+        state.banks.pick(field, &view);
         match action {
             Action::Begin => {
                 state.run(Command::Begin);
@@ -1222,13 +1229,28 @@ fn end_arrow_turn(state: &mut State) {
     }
 }
 
-/// Each encoder's field and centre, left to right, for the showing bank.
-fn knob_layout(fields: &[Field]) -> Vec<(Field, Vector2)> {
-    fields
+/// Each encoder's field, centre and radius: the strip's, then the showing
+/// bank's.
+fn knob_layout(state: &State, view: &View) -> Vec<(Field, Vector2, f32)> {
+    let strip = INSTRUMENT
         .iter()
         .enumerate()
-        .map(|(i, f)| (*f, knob_center(i)))
-        .collect()
+        .map(|(i, f)| (*f, strip_knob_center(i), encoder::SMALL_RADIUS));
+    let fields = state.banks.bank(view).fields(view);
+    let bank = fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (*f, knob_center(i), KNOB_RADIUS));
+    strip.chain(bank).collect()
+}
+
+/// The encoders that take the mouse: none under an open picker, which
+/// covers some of them.
+fn live_knobs(state: &State, view: &View) -> Vec<(Field, Vector2, f32)> {
+    if state.picker.is_some() {
+        return Vec::new();
+    }
+    knob_layout(state, view)
 }
 
 /// The opened patch, or the toast saying why it can't play.
@@ -1314,27 +1336,20 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
     };
 
-    d.gui_panel(
-        Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
-        "Instruments",
-    );
+    d.gui_panel(Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H), "");
+    text(d, "instruments", LIST_X, ROW_Y, theme::TEXT_MUTED);
 
-    let info_y = PANEL_Y + 30.0;
-    let dir_line = match state.files.dir() {
-        Some(dir) => format!("instruments: {}", dir.display()),
-        None => "no project. Run `nekomata tools path/to/project`.".into(),
-    };
-    text(d, &dir_line, 30.0, info_y, theme::TEXT_DIM);
-
-    let (list_x, list_y, list_w, list_h) = (LIST_X, ROW_Y, LIST_W, LIST_H);
+    let (list_x, list_y) = (LIST_X, LIST_Y);
     let mut active = state.files.picked().map_or(-1, |i| i as i32);
-    d.gui_list_view_ex(
-        Rectangle::new(list_x, list_y, list_w, list_h),
-        state.files.names().iter(),
-        &mut state.scroll,
-        &mut active,
-        &mut state.focus,
-    );
+    left_aligned_lists(d, |d| {
+        d.gui_list_view_ex(
+            Rectangle::new(list_x, list_y, LIST_W, LIST_H),
+            state.files.names().iter(),
+            &mut state.scroll,
+            &mut active,
+            &mut state.focus,
+        );
+    });
     state.files.pick(usize::try_from(active).ok());
     if state.files.names().is_empty() {
         text(
@@ -1349,6 +1364,11 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = EDIT_X;
     let y = ROW_Y;
     match state.files.open_name() {
+        None if state.files.dir().is_none() => {
+            let s = "no project. Run `nekomata tools path/to/project`.";
+            // Under the name row, whose buttons the line would reach.
+            text(d, s, x, y + 40.0, theme::TEXT_DIM);
+        }
         None => text(d, "select an instrument", x, y, theme::TEXT_MUTED),
         Some(name) => {
             match &state.renaming {
@@ -1365,11 +1385,8 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                         y + 40.0,
                         theme::DANGER,
                     );
-                    // New's list opens where the reason is.
-                    if state.picker.is_none() {
-                        for (i, line) in lines(&read_only.reason).iter().enumerate() {
-                            text(d, line, x, y + 66.0 + 26.0 * i as f32, theme::DANGER);
-                        }
+                    for (i, line) in lines(&read_only.reason).iter().enumerate() {
+                        text(d, line, x, y + 66.0 + 26.0 * i as f32, theme::DANGER);
                     }
                 }
                 Some(Ok(doc)) => {
@@ -1402,9 +1419,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
-        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn file  ^D dup  ^R rename"
+        "tab section  F1-F5 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn file  ^D dup  ^R rename"
     } else {
-        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^D dup  ^R rename  (no audio)"
+        "tab section  F1-F5 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^D dup  ^R rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
     if state.can_play && !state.is_typing() {
@@ -1417,29 +1434,34 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 }
 
-/// The part row, the screen, the four encoders, the bank, modulator
-/// and detail rows, Undo and Revert, an open text box and an open picker.
+/// The strip, the part row, the source row, the screen, the four encoders,
+/// the bank, modulator and detail rows, Undo and Revert, an open text box and
+/// an open picker.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
     let view = View::of(doc);
     let at = doc.at();
     let part = doc.patch().part(at.part).clone();
     let bank = state.banks.bank(&view);
-    let shown = state.readout();
+    let selected = state.banks.field(&view);
     // An open picker takes the mouse: everything under it is locked.
     if state.picker.is_some() {
         d.gui_lock();
     }
-    draw_part_row(d, state, doc, &part);
+    strip::draw(d, font, doc, selected);
+    draw_part_row(d, state, doc);
+    if let Some(field) = state.readout() {
+        draw_readout(d, font, doc, field);
+    }
+    draw_source_row(d, state, &part);
     let wave = part.sample.as_deref().map(|stem| match &mut state.samples {
         Some(samples) => samples.waveform(stem, screen::WAVE_COLUMNS),
         None => Err("samples live in a project's sfx/ folder".into()),
     });
-    screen::draw(d, font, doc, bank.element(), shown, wave);
+    screen::draw(d, font, doc, bank.element(), wave);
 
     // Four encoders, coloured, unlabelled; a slot the bank leaves empty is
     // drawn blank.
     let fields = bank.fields(&view);
-    let selected = state.banks.slot(&view);
     for slot in 0..4 {
         let c = knob_center(slot);
         match fields.get(slot) {
@@ -1450,7 +1472,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
                 doc.patch().knob_n(at, field),
                 field.color(),
                 true,
-                slot == selected,
+                selected == Some(field),
             ),
             None => encoder::draw(d, c, KNOB_RADIUS, 0.0, theme::BORDER, false, false),
         }
@@ -1495,12 +1517,13 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     d.gui_enable();
     d.gui_unlock();
 
+    let knobs = knob_layout(state, &view);
     if let Some(entry) = &mut state.entry {
-        let c = fields
+        let (c, radius) = knobs
             .iter()
-            .position(|f| *f == entry.key)
-            .map_or(knob_center(0), knob_center);
-        let bounds = Rectangle::new(c.x - 44.0, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
+            .find(|(field, _, _)| *field == entry.key)
+            .map_or((knob_center(0), KNOB_RADIUS), |&(_, c, radius)| (c, radius));
+        let bounds = Rectangle::new(c.x - 44.0, c.y + radius + 4.0, 88.0, 30.0);
         match entry.draw(d, bounds) {
             None => {}
             Some(Entry::Cancel) => state.entry = None,
@@ -1540,9 +1563,8 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     }
 }
 
-/// The part tabs, add, copy, paste and remove a part, the model button,
-/// and for a 6-op FM part the DX7 voice button.
-fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, part: &PartDoc) {
+/// The part tabs, and add, copy, paste and remove a part.
+fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document) {
     let count = doc.patch().part_count();
     let tabs = if count == 2 {
         "PART 1;PART 2"
@@ -1570,6 +1592,31 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
             state.pending.push(Command::RemovePart);
         }
     });
+}
+
+/// The name and value of `field`, whose encoder is turned or hovered, in the
+/// middle of the part row's [`readout`]. A chord or a word reads as its
+/// name alone.
+fn draw_readout(d: &mut RaylibDrawHandle, font: &Font, doc: &Document, field: Field) {
+    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+    let at = doc.at();
+    let choice = (field == Field::Harmonics)
+        .then(|| doc.patch().part(at.part).harmonics_choice())
+        .flatten();
+    let s = choice.unwrap_or_else(|| {
+        let value = field.format(doc.patch().get_at(at, field));
+        format!("{}  {value}", field.label())
+    });
+    let r = readout();
+    let width = font.measure_text(&s, LARGE, 0.0).x;
+    let x = (r.x + (r.width - width) / 2.0).max(r.x).round();
+    let y = r.y + ((r.height - LARGE) / 2.0).round();
+    d.draw_text_ex(font, &s, Vector2::new(x, y), LARGE, 0.0, field.color());
+}
+
+/// The model button, and for a 6-op FM part the DX7 voice button, for a
+/// speech part its words, for a sample part its play mode.
+fn draw_source_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc) {
     let source = match &part.sample {
         Some(stem) => format!("SAMPLE {stem} ..."),
         None => format!("{} ...", part.model.lua_name()),
@@ -2040,22 +2087,26 @@ fn draw_factory_presets(d: &mut RaylibDrawHandle, state: &mut State) {
     let current = state
         .last_preset
         .and_then(|i| factory_preset_current(&entries, i));
+    left_aligned_lists(d, |d| draw_picker(d, state, (entries, current)));
+}
+
+/// Runs `draw` with the text of raygui's lists at their left edge.
+fn left_aligned_lists(d: &mut RaylibDrawHandle, draw: impl FnOnce(&mut RaylibDrawHandle)) {
     let align = GuiControlProperty::TEXT_ALIGNMENT;
-    let centered = d.gui_get_style(GuiControl::LISTVIEW, align);
+    let before = d.gui_get_style(GuiControl::LISTVIEW, align);
     d.gui_set_style(
         GuiControl::LISTVIEW,
         align,
         GuiTextAlignment::TEXT_ALIGN_LEFT as i32,
     );
-    draw_picker(d, state, (entries, current));
-    d.gui_set_style(GuiControl::LISTVIEW, align, centered);
+    draw(d);
+    d.gui_set_style(GuiControl::LISTVIEW, align, before);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::audio_engine::{Event, engine, lock_engine_for_test};
-    use instrument_banks::Bank;
 
     /// A project with instruments `bass` and `lead`, `bass` open, and
     /// `songs/verse.lua` linking `lead`.
@@ -2239,33 +2290,36 @@ mod tests {
         assert!(!auditioning());
     }
 
-    /// The mouse resting on encoder `slot` (0 to 3, or off them all),
-    /// over the INST bank: freq, volume and pan, slot 3 empty.
-    fn hover(state: &mut State, slot: Option<usize>) {
-        let fields = Bank::Inst.fields(&View::plain(ModShape::Adsr));
-        let mouse = slot.map_or(Vector2::new(0.0, 0.0), knob_center);
+    /// The mouse resting at `at`, over the encoders as the tab lays them
+    /// out.
+    fn hover(state: &mut State, at: Vector2) {
+        let view = View::of(state.doc().unwrap());
         let input = encoder::Input {
-            mouse,
+            mouse: at,
             ..Default::default()
         };
-        state
-            .encoders
-            .step(&input, &knob_layout(fields), KNOB_RADIUS);
+        let knobs = live_knobs(state, &view);
+        state.encoders.step_sized(&input, &knobs);
     }
+
+    const OFF: Vector2 = Vector2 { x: 0.0, y: 0.0 };
 
     #[test]
     fn hovering_an_encoder_names_its_field_until_the_mouse_leaves() {
         let (_dir, mut state) = project();
-        hover(&mut state, Some(1));
-        assert_eq!(state.readout(), Some(Field::Volume));
-        hover(&mut state, None);
+        hover(&mut state, strip_knob_center(4));
+        assert_eq!(state.readout(), Some(Field::DelaySend));
+        hover(&mut state, knob_center(1));
+        assert_eq!(state.readout(), Some(Field::Timbre));
+        hover(&mut state, OFF);
         assert_eq!(state.readout(), None);
     }
 
     #[test]
     fn hovering_an_empty_slot_names_nothing() {
         let (_dir, mut state) = project();
-        hover(&mut state, Some(3));
+        // OSC has three encoders.
+        hover(&mut state, knob_center(3));
         assert_eq!(state.readout(), None);
     }
 
@@ -2273,16 +2327,18 @@ mod tests {
     fn a_turned_field_wins_over_the_hovered_one() {
         let (_dir, mut state) = project();
         state.shown = Some((Field::Freq, VALUE_SECS));
-        hover(&mut state, Some(1));
+        hover(&mut state, strip_knob_center(1));
         assert_eq!(state.readout(), Some(Field::Freq));
     }
 
     #[test]
-    fn an_open_picker_hides_the_hover_readout() {
+    fn an_open_picker_takes_the_mouse_from_the_encoders_under_it() {
         let (_dir, mut state) = project();
-        hover(&mut state, Some(1));
+        hover(&mut state, knob_center(0));
         state.picker = Some(Picker::Source);
-        assert_eq!(state.readout(), None);
+        assert_eq!(state.readout(), None, "the readout goes at once");
+        hover(&mut state, knob_center(0));
+        assert_eq!(state.encoders.hovered(), None);
     }
 
     fn exists(dir: &tempfile::TempDir, name: &str) -> bool {

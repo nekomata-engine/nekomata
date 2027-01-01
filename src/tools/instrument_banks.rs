@@ -1,20 +1,28 @@
-//! The instrument editor's encoder banks: which four fields the encoders
-//! turn. A bank's fields depend on the selected part ([`View`]): a filter
+//! Which fields the instrument editor's encoders turn, and which encoder the
+//! keys have selected. The INSTRUMENT strip's ([`INSTRUMENT`]) always show.
+//! Under it, four large encoders turn one bank of the selected part's
+//! fields. A bank's fields depend on the selected part ([`View`]): a filter
 //! and a low-pass gate add their controls, a sample part has a SAMPLE bank
-//! in place of OSC and no aux, one of two parts has a pan
-//! beside its amp, and the MOD banks turn the selected modulator. No raylib, so the mapping is tested here and the
-//! Instruments tab only draws it.
+//! in place of OSC and no aux, one of two parts has a pan beside its amp,
+//! and the MOD banks turn the selected modulator. No raylib, so the mapping
+//! is tested here and the Instruments tab only draws it.
 
 use super::instrument_doc::{Document, Field};
 use crate::modulator::{LfoRate, ModKind, ModShape};
 
-/// A set of fields the four encoders control.
+/// The INSTRUMENT strip's fields, left to right: what belongs to the whole
+/// instrument, the reverb and delay send levels (ADR 0027) last.
+pub(crate) const INSTRUMENT: [Field; 5] = [
+    Field::Freq,
+    Field::Volume,
+    Field::Pan,
+    Field::Reverb,
+    Field::DelaySend,
+];
+
+/// A set of the part's fields the four encoders control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bank {
-    /// The instrument's pitch and volume.
-    Inst,
-    /// The instrument's reverb and delay send levels (ADR 0027).
-    Send,
     /// The part's model controls.
     Osc,
     /// A sample part's stretch and slices, in place of OSC.
@@ -105,8 +113,6 @@ impl Bank {
     pub(crate) fn fields(self, view: &View) -> &'static [Field] {
         use Field::*;
         match self {
-            Bank::Inst => &[Freq, Volume, Pan],
-            Bank::Send => &[Reverb, DelaySend],
             Bank::Osc => &[Harmonics, Timbre, Morph],
             Bank::Sample => &[Start, LoopStart, Length, Slices],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
@@ -138,18 +144,14 @@ impl Bank {
     pub(crate) fn element(self) -> Element {
         match self {
             Bank::Osc | Bank::Sample | Bank::Tone | Bank::Tone2 | Bank::Gate => Element::Source,
-            // The sends have no drawing of their own; their levels act on
-            // the note as it plays and rings out, which the envelope shows.
-            Bank::Send | Bank::Mod | Bank::Mod2 => Element::Envelope,
-            Bank::Inst | Bank::Place => Element::PitchCurve,
+            Bank::Mod | Bank::Mod2 => Element::Envelope,
+            Bank::Place => Element::PitchCurve,
         }
     }
 
     /// The bank button's label.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Bank::Inst => "INST",
-            Bank::Send => "SEND",
             Bank::Osc => "OSC",
             Bank::Sample => "SAMPLE",
             Bank::Place => "PLACE",
@@ -174,10 +176,9 @@ pub(crate) enum Element {
 /// The banks a part showing `view` has, in Tab order.
 pub(crate) fn banks(view: &View) -> Vec<Bank> {
     use Bank::*;
-    let mut list = vec![Inst, Send];
     // A sample part has its sample controls in place of model controls.
-    list.push(if view.sample { Sample } else { Osc });
-    list.extend([Place, Tone]);
+    let source = if view.sample { Sample } else { Osc };
+    let mut list = vec![source, Place, Tone];
     if view.tone_overflows() {
         list.push(Tone2);
     }
@@ -193,19 +194,24 @@ pub(crate) fn banks(view: &View) -> Vec<Bank> {
     list
 }
 
-/// Which bank is showing and which encoder is selected.
+/// Which bank is showing, and which encoder is selected: one of the bank's
+/// or of the INSTRUMENT strip's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Selection {
+    /// Whether the selected encoder is in the strip, not the bank. The
+    /// bank still shows.
+    in_strip: bool,
     bank: Bank,
-    /// The selected encoder, 0 to 3. Kept when the bank changes, so F2
+    /// The selected encoder, from 0. Kept when the section changes, so F2
     /// stays the second encoder.
     slot: usize,
 }
 
 impl Selection {
-    /// OSC showing, the first encoder selected.
+    /// OSC showing, its first encoder selected.
     pub(crate) fn new() -> Self {
         Selection {
+            in_strip: false,
             bank: Bank::Osc,
             slot: 0,
         }
@@ -230,36 +236,69 @@ impl Selection {
             .expect("every part has a TONE bank")
     }
 
-    /// Tab: the part's next bank, wrapping.
-    pub(crate) fn next_bank(&mut self, view: &View) {
-        let list = banks(view);
-        let current = self.bank(view);
-        let i = list.iter().position(|b| *b == current).unwrap_or(0);
-        self.bank = list[(i + 1) % list.len()];
+    /// Tab: the next section, the strip coming before the part's first
+    /// bank, wrapping.
+    pub(crate) fn next_section(&mut self, view: &View) {
+        self.step_section(view, 1);
     }
 
-    /// A bank button: shows `bank`, keeping the selected encoder.
+    /// Shift+Tab: the section before.
+    pub(crate) fn previous_section(&mut self, view: &View) {
+        // The list is the banks and the strip: one less than its length
+        // steps back one.
+        self.step_section(view, banks(view).len());
+    }
+
+    fn step_section(&mut self, view: &View, by: usize) {
+        let mut sections = vec![None];
+        sections.extend(banks(view).into_iter().map(Some));
+        let current = (!self.in_strip).then(|| self.bank(view));
+        let i = sections.iter().position(|s| *s == current).unwrap_or(0);
+        match sections[(i + by) % sections.len()] {
+            Some(bank) => self.show(bank),
+            None => self.in_strip = true,
+        }
+    }
+
+    /// A bank button: shows `bank` and selects in it, keeping the encoder's
+    /// place.
     pub(crate) fn show(&mut self, bank: Bank) {
+        self.in_strip = false;
         self.bank = bank;
     }
 
-    /// F1–F4: selects encoder `slot` (0-based) of the showing bank; a slot
-    /// the bank has no field in is ignored.
+    /// The fields of the section the selected encoder is in: the strip's,
+    /// or the showing bank's.
+    fn fields(&self, view: &View) -> &'static [Field] {
+        if self.in_strip {
+            &INSTRUMENT
+        } else {
+            self.bank(view).fields(view)
+        }
+    }
+
+    /// F1–F5: selects encoder `slot` (0-based) of the selected section; a
+    /// slot it has no field in is ignored.
     pub(crate) fn select(&mut self, slot: usize, view: &View) {
-        if slot < self.bank(view).fields(view).len() {
+        if slot < self.fields(view).len() {
             self.slot = slot;
         }
     }
 
-    /// The selected encoder's slot, kept within the showing bank.
-    pub(crate) fn slot(&self, view: &View) -> usize {
-        let len = self.bank(view).fields(view).len();
-        self.slot.min(len.saturating_sub(1))
+    /// The mouse on `field`'s encoder: selects it, in the strip or in the
+    /// showing bank.
+    pub(crate) fn pick(&mut self, field: Field, view: &View) {
+        self.in_strip = INSTRUMENT.contains(&field);
+        if let Some(slot) = self.fields(view).iter().position(|f| *f == field) {
+            self.slot = slot;
+        }
     }
 
-    /// The field the selected encoder turns.
+    /// The field the selected encoder turns: the section's last when it
+    /// has fewer encoders than the selected place.
     pub(crate) fn field(&self, view: &View) -> Option<Field> {
-        self.bank(view).fields(view).get(self.slot(view)).copied()
+        let fields = self.fields(view);
+        fields.get(self.slot).or(fields.last()).copied()
     }
 }
 
@@ -285,16 +324,60 @@ mod tests {
         }
     }
 
+    /// The strip's fields, as its encoders show them left to right.
+    const STRIP: [Field; 5] = [
+        Field::Freq,
+        Field::Volume,
+        Field::Pan,
+        Field::Reverb,
+        Field::DelaySend,
+    ];
+
     #[test]
-    fn every_part_has_the_instrument_s_send_knobs_after_inst() {
-        for shape in SHAPES {
-            let v = plain(shape);
-            assert_eq!(banks(&v)[..2], [Bank::Inst, Bank::Send], "{shape:?}");
-            assert_eq!(Bank::Send.fields(&v), [Field::Reverb, Field::DelaySend]);
+    fn f1_to_f5_select_the_strip_s_encoders_once_tab_reaches_it() {
+        let ahd = plain(ModShape::Ahd);
+        let mut sel = Selection::new();
+        sel.select(4, &ahd);
+        assert_eq!(sel.field(&ahd), Some(Field::Harmonics), "OSC has no fifth");
+        sel.previous_section(&ahd);
+        for (slot, field) in STRIP.into_iter().enumerate() {
+            sel.select(slot, &ahd);
+            assert_eq!(sel.field(&ahd), Some(field));
         }
-        let mods = view(GATED_VA, &[]);
-        assert_eq!(banks(&mods)[..2], [Bank::Inst, Bank::Send]);
-        assert_eq!(Bank::Send.label(), "SEND");
+    }
+
+    #[test]
+    fn the_bank_under_the_strip_stays_while_the_strip_is_selected() {
+        let ahd = plain(ModShape::Ahd);
+        let mut sel = Selection::new();
+        sel.show(Bank::Place);
+        sel.pick(Field::Reverb, &ahd);
+        assert_eq!(sel.field(&ahd), Some(Field::Reverb));
+        assert_eq!(sel.bank(&ahd), Bank::Place);
+        sel.pick(Field::Detune, &ahd);
+        assert_eq!(sel.field(&ahd), Some(Field::Detune));
+        sel.pick(Field::Pan, &ahd);
+        sel.show(Bank::Tone);
+        assert_eq!(
+            sel.field(&ahd),
+            Some(Field::Degrade),
+            "a bank button leaves the strip"
+        );
+    }
+
+    #[test]
+    fn no_bank_turns_a_field_of_the_instrument() {
+        let two = "return { parts = { { model = synth.VA, filter = synth.LOWPASS }, \
+                   { model = synth.VA, mods = { { shape = synth.ADSR } } } } }";
+        let mut views: Vec<View> = SHAPES.map(plain).into();
+        views.extend([view(two, &[]), view(two, &[Command::SelectPart(1)])]);
+        for v in views {
+            for bank in banks(&v) {
+                for field in bank.fields(&v) {
+                    assert!(!STRIP.contains(field), "{bank:?} turns {field:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -302,7 +385,7 @@ mod tests {
         use Bank::*;
         for shape in [ModShape::Ahd, ModShape::Drum] {
             let v = plain(shape);
-            assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Mod]);
+            assert_eq!(banks(&v), [Osc, Place, Tone, Mod]);
             assert_eq!(
                 Mod.fields(&v),
                 [
@@ -314,20 +397,33 @@ mod tests {
             );
         }
         let adsr = plain(ModShape::Adsr);
-        assert_eq!(banks(&adsr), [Inst, Send, Osc, Place, Tone, Mod, Mod2]);
+        assert_eq!(banks(&adsr), [Osc, Place, Tone, Mod, Mod2]);
+    }
+
+    /// The section `sel` has selected: a bank, or `None` for the strip.
+    fn section(sel: &Selection, view: &View) -> Option<Bank> {
+        (sel.fields(view) != STRIP).then(|| sel.bank(view))
     }
 
     #[test]
-    fn tab_cycles_the_part_s_banks_and_wraps() {
-        let adsr = plain(ModShape::Adsr);
-        let mut sel = Selection::new();
-        let mut seen = vec![sel.bank(&adsr)];
-        for _ in 0..7 {
-            sel.next_bank(&adsr);
-            seen.push(sel.bank(&adsr));
-        }
+    fn tab_goes_through_the_strip_and_the_part_s_banks_and_shift_tab_back() {
         use Bank::*;
-        assert_eq!(seen, [Osc, Place, Tone, Mod, Mod2, Inst, Send, Osc]);
+        let adsr = plain(ModShape::Adsr);
+        let order = [Osc, Place, Tone, Mod, Mod2].map(Some);
+        let mut sel = Selection::new();
+        for bank in order {
+            assert_eq!(section(&sel, &adsr), bank);
+            sel.next_section(&adsr);
+        }
+        assert_eq!(section(&sel, &adsr), None, "the strip, after the last bank");
+        sel.next_section(&adsr);
+        assert_eq!(section(&sel, &adsr), Some(Osc));
+        sel.previous_section(&adsr);
+        assert_eq!(section(&sel, &adsr), None);
+        for bank in order.into_iter().rev() {
+            sel.previous_section(&adsr);
+            assert_eq!(section(&sel, &adsr), bank);
+        }
     }
 
     #[test]
@@ -337,12 +433,12 @@ mod tests {
         assert_eq!(sel.field(&ahd), Some(Field::Harmonics));
         sel.select(2, &ahd);
         assert_eq!(sel.field(&ahd), Some(Field::Morph));
-        sel.next_bank(&ahd);
+        sel.next_section(&ahd);
         assert_eq!(sel.field(&ahd), Some(Field::Delay));
     }
 
     #[test]
-    fn mod_2_has_no_third_or_fourth_encoder() {
+    fn a_bank_with_fewer_encoders_selects_its_last() {
         let adsr = plain(ModShape::Adsr);
         let mut sel = Selection::new();
         sel.select(2, &adsr);
@@ -387,10 +483,7 @@ mod tests {
     fn a_model_part_shows_its_controls_tone_gate_and_modulators() {
         use Bank::*;
         let v = view(GATED_VA, &[]);
-        assert_eq!(
-            banks(&v),
-            [Inst, Send, Osc, Place, Tone, Tone2, Gate, Mod, Mod2]
-        );
+        assert_eq!(banks(&v), [Osc, Place, Tone, Tone2, Gate, Mod, Mod2]);
         assert_eq!(
             Osc.fields(&v),
             [Field::Harmonics, Field::Timbre, Field::Morph]
@@ -414,14 +507,13 @@ mod tests {
             ]
         );
         assert_eq!(Mod2.fields(&v), [Field::ModHold, Field::ModRelease]);
-        assert_eq!(Inst.fields(&v), [Field::Freq, Field::Volume, Field::Pan]);
     }
 
     #[test]
     fn the_bare_model_part_has_no_filter_gate_or_pin_encoders() {
         use Bank::*;
         let v = view("return { model = synth.VA }", &[]);
-        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Mod]);
+        assert_eq!(banks(&v), [Osc, Place, Tone, Mod]);
         assert_eq!(Tone.fields(&v), [Field::Amp, Field::Aux, Field::Degrade]);
         assert_eq!(
             Place.fields(&v),
@@ -438,7 +530,7 @@ mod tests {
             Tone.fields(&v),
             [Field::Amp, Field::PartPan, Field::Aux, Field::Degrade]
         );
-        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Mod]);
+        assert_eq!(banks(&v), [Osc, Place, Tone, Mod]);
         let v = view(two, &[Command::SelectPart(1)]);
         assert_eq!(
             Tone.fields(&v),
@@ -453,7 +545,7 @@ mod tests {
                    { sample = \"kick\", filter = synth.LOWPASS } } }";
         let toned = [Field::Cutoff, Field::Resonance, Field::Amp, Field::PartPan];
         let model = view(two, &[]);
-        assert_eq!(banks(&model), [Inst, Send, Osc, Place, Tone, Tone2, Mod]);
+        assert_eq!(banks(&model), [Osc, Place, Tone, Tone2, Mod]);
         assert_eq!(Tone.fields(&model), toned);
         assert_eq!(Tone2.fields(&model), [Field::Aux, Field::Degrade]);
         let sample = view(two, &[Command::SelectPart(1)]);
@@ -505,11 +597,11 @@ mod tests {
         use Bank::*;
         let two = "return { parts = { { model = synth.SWARM }, \
                    { model = synth.VA, mods = { { shape = synth.AHD }, { lfo = synth.LFO_SINE } } } } }";
-        assert_eq!(banks(&view(two, &[])), [Inst, Send, Osc, Place, Tone, Mod]);
+        assert_eq!(banks(&view(two, &[])), [Osc, Place, Tone, Mod]);
 
         let second = view(two, &[Command::SelectPart(1), Command::SelectMod(1)]);
         assert_eq!(second.modulator, Some(ModView::Lfo { synced: false }));
-        assert_eq!(banks(&second), [Inst, Send, Osc, Place, Tone, Mod]);
+        assert_eq!(banks(&second), [Osc, Place, Tone, Mod]);
     }
 
     #[test]
@@ -534,7 +626,7 @@ mod tests {
             "return { model = synth.VA, filter = synth.LOWPASS }",
             &[Command::SetSample("kick".into())],
         );
-        assert_eq!(banks(&v), [Inst, Send, Sample, Place, Tone, Mod, Mod2]);
+        assert_eq!(banks(&v), [Sample, Place, Tone, Mod, Mod2]);
         assert_eq!(
             Sample.fields(&v),
             [Field::Start, Field::LoopStart, Field::Length, Field::Slices]

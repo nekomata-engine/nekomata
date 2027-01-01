@@ -26,8 +26,8 @@ instruments by the same `require`: see [Song editor](song-editor.md).
 | **Q** to **U**               | Piano, the next octave, with the sharps on **2**, **3**, **5**, **6**, **7** |
 | `[` / `]`                    | Moves the piano an octave down / up                    |
 | **PgUp** / **PgDn**          | Opens the file before / after                          |
-| **Tab**                      | Shows the next bank of encoders                        |
-| **F1** to **F4**             | Selects an encoder                                     |
+| **Tab** / **Shift+Tab**      | Goes to the next bank of encoders / the one before, with the [INSTRUMENT strip](#the-instrument-strip) before the first |
+| **F1** to **F5**             | Selects an encoder there, from the left                |
 | **Up** / **Down**            | Turns the selected encoder                             |
 | **Left** / **Right**         | Turns the selected encoder in fine steps               |
 | **Shift** + arrows           | Turns the selected encoder and snaps                   |
@@ -50,11 +50,29 @@ While the list of samples is open, four keys do something else: see
 - The piano plays it at the keys' notes instead, and leaves `freq` unchanged. An
   ADSR note sustains while its key is held. Opening another tab lets go of every
   held note.
-- Both play through the reverb and the delay, at the instrument's SEND levels and
-  with the settings of the space open in the [Sends tab](tools.md#sends). The tails
-  ring on after the note.
+- Both play through the reverb and the delay, at the instrument's reverb and delay
+  levels and with the settings of the space open in the [Sends tab](tools.md#sends).
+  The tails ring on after the note.
 
 Turning an encoder plays nothing. Only Randomize and Mutate play their result.
+
+## The INSTRUMENT strip
+
+The strip under the instrument's name holds what belongs to the whole instrument, so
+it applies to both parts. It shows whichever part or bank you work on:
+
+- **freq**, **volume** and [**pan**](reverb-delay-pan.md#pan);
+- the sends: how much of the instrument feeds the
+  [**reverb**](reverb-delay-pan.md#reverb) and the
+  [**delay**](reverb-delay-pan.md#delay), `reverb` and `delay_send` in the file;
+- the live output: what the tools window plays now.
+
+Each of its [encoders](tools.md#encoders) has its name and value under it. The encoder
+you turn or hover over, here or in a [bank](#encoders-and-banks), also shows its name
+and value in large text, right of the part buttons.
+
+To turn them from the keyboard, press **Tab** or **Shift+Tab** until a ring shows
+around one of them, pick one with **F1** to **F5**, and use the arrows.
 
 ## Instrument files
 
@@ -152,9 +170,9 @@ Two buttons right of the encoders change the selected part and play the result:
 - **Mutate** changes the same values a little. It keeps the model and the envelope's
   shape, and adds no PITCH envelope.
 
-The instrument's freq, volume, pan and SEND levels stay as they were, and so do the
-other part, the part's other modulators and a sample part's sample. One **Ctrl+Z**
-takes a roll back.
+Everything in the INSTRUMENT strip stays as it was, and so do the other part, the
+part's other modulators and a sample part's sample. One **Ctrl+Z** takes a roll
+back.
 
 Each value they change has a padlock on the screen. Click it, or press **L** for the
 selected encoder's value, to keep that value as it is. The padlocks are:
@@ -168,8 +186,8 @@ selected encoder's value, to keep that value as it is. The padlocks are:
 
 ## Parts and models
 
-An instrument has one or two **parts**. The editor shows one at a time, and the row
-under the file name picks it:
+An instrument has one or two **parts**. The editor shows one at a time, and the rows
+under the INSTRUMENT strip pick it and its source:
 
 - **PART 1** / **PART 2** select the part to show.
 - **+**, in place of **PART 2** while there is one part, adds a second: a plain `VA`
@@ -269,18 +287,16 @@ waveform, and Play and the piano play the file as it is now.
 ## Encoders and banks
 
 The screen shows the selected part: its model's name and controls, or its sample's
-waveform. It also shows the selected modulator's envelope or LFO, the transpose, the
-placement and the live output.
+waveform. It also shows the selected modulator's envelope or LFO, the transpose and
+the placement.
 
-Four [encoders](tools.md#encoders) under it turn the fields of one **bank**. Hover
-over an encoder to see its field and its value on the screen's top line. Holding an
-arrow key is one undo step. The rows under the encoders pick the bank, and which
-banks there are depends on the part:
+Four [encoders](tools.md#encoders) under it turn the fields of one **bank** of the
+part. Hover over an encoder to see its field and its value in large text above the
+screen. Holding an arrow key is one undo step. The rows under the encoders pick the
+bank, and which banks there are depends on the part:
 
 | Bank       | Turns                                                                  |
 | ---------- | ---------------------------------------------------------------------- |
-| **INST**   | The instrument's freq, volume and [`pan`](reverb-delay-pan.md#pan)      |
-| **SEND**   | The instrument's [`reverb`](reverb-delay-pan.md#reverb) and [`delay_send`](reverb-delay-pan.md#delay) levels, shared by both parts |
 | **OSC**    | A model's harmonics, timbre and morph                                  |
 | **SAMPLE** | In place of OSC on a sample part: `start`, `loop_start`, `length` and `slices` (off at 1) |
 | **PLACE**  | Transpose, detune, delay and, for a pinned part, its pitch             |
@@ -290,8 +306,8 @@ banks there are depends on the part:
 | **MOD**    | The selected modulator's amount, then an envelope's times or an LFO's rate in Hz |
 | **MOD 2**  | An ADSR modulator's hold and release                                   |
 
-The file holds a sample part's controls and play mode, the SEND levels and a part's
-`pan` and `degrade` only when they aren't at their default.
+The file holds a sample part's controls and play mode, the reverb and delay levels
+and a part's `pan` and `degrade` only when they aren't at their default.
 
 The buttons under the banks set what the part has:
 

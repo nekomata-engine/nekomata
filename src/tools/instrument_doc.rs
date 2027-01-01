@@ -211,6 +211,19 @@ impl Field {
         }
     }
 
+    /// The name the editor shows for the field's encoder: its key in plain
+    /// words, as short as the section it sits in allows.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Field::DelaySend => "delay",
+            Field::Delay => "start delay",
+            Field::GateDecay => "decay",
+            Field::GateColor => "colour",
+            Field::LoopStart => "loop start",
+            other => other.key(),
+        }
+    }
+
     /// How the field's encoder maps its sweep onto values.
     pub(crate) fn scale(self) -> Scale {
         const UNIT: Scale = Scale {

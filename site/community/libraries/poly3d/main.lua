@@ -16,7 +16,13 @@ local SCENES = {
 local NEXT = { flight = "race", race = "room", room = "flight" }
 
 function _config()
-  return { name = "Poly3D", game_id = "engine.nekomata.poly3d", sprite_size = 32 }
+  return {
+    name = "Poly3D",
+    game_id = "engine.nekomata.poly3d",
+    sprite_size = 32,
+    touch_stick = "left",
+    touch_buttons = { input.BTN1, input.BTN2 },
+  }
 end
 
 -- A scene makes a new State when it starts, and puts its own name in it.

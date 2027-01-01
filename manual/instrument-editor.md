@@ -7,10 +7,9 @@ same fields as [`synth.sfx`](synth.md) takes.
 ![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's encoders](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
 
 1. Run `nekomata tools path/to/my_game`. It opens on the Instr tab.
-2. Press **New**, type a name such as `coin` and press **Enter**. This makes
+2. Press **New ...** and pick a [preset](#presets) to start from, such as `fx_coin`.
+3. Type a name such as `coin` and press **Enter**. This makes
    `instruments/coin.lua`.
-3. Press **Presets** and pick a sound to start from, such as `fx_coin`. It replaces
-   the open instrument.
 4. Hold **Space** to hear it. Drag an **encoder**, one of the round dials, up or
    down, and press **Space** again.
 5. Play it in your game: `synth.sfx(require("instruments.coin"))`.
@@ -44,9 +43,9 @@ While the list of samples is open, four keys do something else: see
 
 ## Playing the instrument
 
-- **Play**, left of **Dup**, or **Space** plays the instrument at its `freq`, as `synth.sfx` plays
-  it in the game, with every part. An ADSR instrument sustains while you hold
-  either.
+- **Play**, beside the instrument's name, or **Space** plays the instrument at its
+  `freq`, as `synth.sfx` plays it in the game, with every part. An ADSR instrument
+  sustains while you hold either.
 - The piano plays it at the keys' notes instead, and leaves `freq` unchanged. An
   ADSR note sustains while its key is held. Opening another tab lets go of every
   held note.
@@ -59,11 +58,12 @@ Turning an encoder plays nothing. Only Randomize and Mutate play their result.
 ## Instrument files
 
 The tab lists the `*.lua` files under `instruments/` and opens the first. Click
-another to open it.
+another to open it. The buttons under the list work on whole files:
 
-- **New** copies the picked [preset](#presets) under the next free name, such as
-  `fx_coin_1`, opens the copy and starts renaming it. **Enter** takes the name you
-  type, and **Escape** keeps `fx_coin_1`.
+- **New ...** lists the [presets](#presets). Picking one copies it under the next
+  free name, such as `fx_coin_1`, opens the copy and starts renaming it. **Enter**
+  takes the name you type, and **Escape** keeps `fx_coin_1`. The instrument that was
+  open doesn't change. **Escape** in the list creates nothing.
 - **Dup**, or **Ctrl+D**, copies the open instrument, as you hear it, to
   `<name>_copy`, opens the copy and starts renaming it. The next copies are
   `<name>_copy_2`, `_3` and so on, and a copy of `kick_copy` is `kick_copy_2`. Use
@@ -71,17 +71,21 @@ another to open it.
   keeps playing the instrument it links. The copy has an empty undo history. Dup
   can't be undone: delete the copy instead. A read-only instrument can't be
   duplicated.
+- **Delete** deletes the file after a second click. While a song file links the
+  instrument, it refuses and names the songs: point them at another instrument
+  first.
+- **Bounce**, **Bounce all** and **WET** write instruments to WAV files: see
+  [Bouncing instruments](#bouncing-instruments).
+
+On the open instrument, with the buttons beside its name:
+
 - **Ctrl+R** renames the file. The instrument stays open, and **Ctrl+Z** still
   undoes what you did before. Every song file that links the instrument gets the
   new name. `require("instruments.<old>")` calls in your game code don't, and a
   toast reminds you to change them.
-- **Delete** deletes the file after a second click. While a song file links the
-  instrument, it refuses and names the songs: point them at another instrument
-  first.
+- **Preset ...** replaces the open instrument with a [preset](#presets).
 - **Undo**, or **Ctrl+Z**, takes back one change. **Revert to saved** puts back the
   instrument as it was when you opened it.
-- **Bounce** and **Bounce all** write instruments to WAV files: see
-  [Bouncing instruments](#bouncing-instruments).
 
 The editor opens and saves every field `synth.sfx` plays. It writes them in a fixed
 order, and leaves out those that don't apply. An edit to a read-only instrument
@@ -90,10 +94,16 @@ refused: see [Migrating from patches](migrating.md#migrating-from-patches).
 
 ## Presets
 
-**Presets**, left of the encoders, lists the **factory presets**: instrument files
-that ship with Nekomata, by category (drums, bass, lead, keys, pad/strings, pluck,
-orchestral, FX, voice). The picked one is marked. Picking one replaces the open
-instrument with it, including locked fields. To hear them all, run
+The **factory presets** are instrument files that ship with Nekomata, by category
+(drums, bass, lead, keys, pad/strings, pluck, orchestral, FX, voice). Two buttons
+list them, with the one you picked last marked:
+
+- **New ...**, under the file list, creates a new instrument from the one you pick.
+- **Preset ...**, beside the instrument's name, replaces the open instrument with it,
+  including locked fields. One **Ctrl+Z** puts the instrument back. With no instrument
+  open, or a read-only one, it only says why it can't.
+
+To hear them all, run
 [`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets),
 whose `instruments/` folder holds them.
 
@@ -111,7 +121,7 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
   `fx_engine` and `fx_fire`. Keep the voice `synth.sfx` returns and pass it to
   `synth.stop`.
 - The `drums_sampled_` presets, a crash and a closed and an open hi-hat, are for
-  your own recordings. Picking one, or **New** from it, also adds a **stand-in** to
+  your own recordings. Picking one from either list also adds a **stand-in** to
   `sfx/`: a sound made with Nekomata's synth, so the preset plays at once. A file
   already there is never overwritten, so your own `crash.wav` plays right away.
   - To use your recording, save it over the stand-in: `sfx/crash.wav`, or

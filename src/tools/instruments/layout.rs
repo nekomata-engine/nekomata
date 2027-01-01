@@ -2,20 +2,20 @@
 //! the layout is tested without a window. Top to bottom in the editing
 //! area right of the file list:
 //!
-//! - the name row: the file name, Play, Dup, Delete, Undo and Revert;
+//! - the name row: the file name, Preset ..., Play, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the pickers open, the samples picker
 //!   with Assign right of its list;
-//! - the encoders, with the preset picker and New left of them and
-//!   Randomize and Mutate right;
+//! - the encoders, with Randomize and Mutate right of them;
 //! - the bank row: one button per bank the part has;
 //! - the level row: FLAT / MODS, then the flat envelope's shape, or the
 //!   modulator slots, add and remove, and the selected modulator's kind;
 //! - the detail row: the part's filter, low-pass gate and pin toggles,
 //!   then the selected modulator's destination, LFO shape and sync.
 //!
-//! Under the file list, the bounce row: Bounce, Bounce all and WET.
+//! Under the file list, the file buttons in two rows: New ..., Dup and
+//! Delete, then Bounce, Bounce all and WET.
 
 use super::super::editor_file::LIST_ROW_H;
 use super::super::{HINT_Y, PANEL_Y};
@@ -48,21 +48,45 @@ pub(crate) const DETAIL_Y: f32 = LEVEL_Y + ROW_H + 8.0;
 /// The piano hint's line, under the detail row.
 pub(crate) const PIANO_HINT_Y: f32 = HINT_Y - 30.0;
 
-/// The file list, left of the editing area, down to the bounce row.
+/// The file list, left of the editing area, down to the file buttons.
 pub(crate) const LIST_X: f32 = 30.0;
 pub(crate) const LIST_W: f32 = 360.0;
-/// The bounce row, under the file list.
-pub(crate) const BOUNCE_Y: f32 = HINT_Y - 20.0 - ROW_H;
-pub(crate) const LIST_H: f32 = BOUNCE_Y - GAP - ROW_Y;
+/// The two rows of file buttons, under the file list.
+const BOUNCE_Y: f32 = HINT_Y - 20.0 - ROW_H;
+const FILES_Y: f32 = BOUNCE_Y - GAP - ROW_H;
+pub(crate) const LIST_H: f32 = FILES_Y - GAP - ROW_Y;
+
+/// The file button in column `column` (0 to 2) of the row at `y`.
+fn file_button(column: usize, y: f32) -> Rectangle {
+    let w = (LIST_W - 2.0 * GAP) / 3.0;
+    rect(LIST_X + column as f32 * (w + GAP), y, w)
+}
+
+/// New ..., which opens the factory preset picker to create a file.
+pub(crate) fn new_button() -> Rectangle {
+    file_button(0, FILES_Y)
+}
+
+pub(crate) fn dup_button() -> Rectangle {
+    file_button(1, FILES_Y)
+}
+
+pub(crate) fn delete_button() -> Rectangle {
+    file_button(2, FILES_Y)
+}
 
 /// Bounces the open instrument, Bounces all of them, and WET, a toggle
 /// that bounces the sends too.
 pub(crate) fn bounce_button() -> Rectangle {
-    rect(LIST_X, BOUNCE_Y, 120.0)
+    file_button(0, BOUNCE_Y)
 }
 
 pub(crate) fn bounce_all_button() -> Rectangle {
-    after(bounce_button(), 140.0)
+    // Its label needs more than a third of the row.
+    Rectangle {
+        width: 136.0,
+        ..file_button(1, BOUNCE_Y)
+    }
 }
 
 pub(crate) fn wet_toggle() -> Rectangle {
@@ -70,7 +94,7 @@ pub(crate) fn wet_toggle() -> Rectangle {
     rect(x, BOUNCE_Y, LIST_X + LIST_W - x)
 }
 
-/// The starting-point controls either side of the encoders.
+/// Randomize and Mutate, right of the encoders, and Assign.
 const SIDE_W: f32 = 120.0;
 const SIDE_H: f32 = 32.0;
 
@@ -154,8 +178,8 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
 /// The name row's buttons: their widths, and the gap between two of
 /// them.
 const REVERT_W: f32 = 210.0;
-const NAME_BUTTON_W: f32 = 110.0;
-const DUP_W: f32 = 70.0;
+const PRESET_W: f32 = 140.0;
+const NAME_BUTTON_W: f32 = 80.0;
 const NAME_GAP: f32 = 10.0;
 
 /// The rectangle `w` wide right before `r` in its row, a name-row gap
@@ -178,30 +202,15 @@ pub(crate) fn undo_button() -> Rectangle {
     left_of(revert_button(), NAME_BUTTON_W)
 }
 
-/// Delete, on the name row left of Undo.
-pub(crate) fn delete_button() -> Rectangle {
+/// Play, on the name row left of Undo.
+pub(crate) fn play_button() -> Rectangle {
     left_of(undo_button(), NAME_BUTTON_W)
 }
 
-/// Dup, on the name row left of Delete: the file actions sit together.
-pub(crate) fn dup_button() -> Rectangle {
-    left_of(delete_button(), DUP_W)
-}
-
-/// Play, on the name row left of Dup, as far from it as Delete is from
-/// Undo.
-pub(crate) fn play_button() -> Rectangle {
-    left_of(dup_button(), NAME_BUTTON_W)
-}
-
-/// The factory preset button, which opens the factory preset picker,
-/// left of the encoders above New.
-pub(crate) fn factory_preset_button() -> Rectangle {
-    Rectangle::new(EDIT_X, KNOB_Y - SIDE_H - 4.0, SIDE_W, SIDE_H)
-}
-
-pub(crate) fn new_button() -> Rectangle {
-    Rectangle::new(EDIT_X, KNOB_Y + 4.0, SIDE_W, SIDE_H)
+/// Preset ..., on the name row left of Play: opens the factory preset
+/// picker to replace the open instrument.
+pub(crate) fn preset_button() -> Rectangle {
+    left_of(play_button(), PRESET_W)
 }
 
 /// Randomize and Mutate, right of the encoders.
@@ -293,7 +302,8 @@ pub(crate) fn sync_combo() -> Rectangle {
     after(lfo_shape_combo(), 150.0)
 }
 
-/// Every control's whole extent, by name and row, toggle groups whole.
+/// The whole extent of every control under the name row in the editing
+/// area, by name and row, toggle groups whole.
 #[cfg(test)]
 fn every_control() -> Vec<(&'static str, Rectangle)> {
     let mut all = vec![
@@ -303,8 +313,6 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("source", source_button()),
         ("dx7", dx7_button()),
         ("play mode", play_mode_combo()),
-        ("factory preset", factory_preset_button()),
-        ("new", new_button()),
         ("randomize", randomize_button()),
         ("mutate", mutate_button()),
         ("level mode", group(level_mode(), 2)),
@@ -348,24 +356,41 @@ mod tests {
         height: PIANO_HINT_Y - PART_Y,
     };
 
-    #[test]
-    fn play_dup_delete_undo_and_revert_share_the_name_row_in_order() {
-        let row = [
+    /// The name row's buttons, left to right.
+    fn name_row() -> [(&'static str, Rectangle); 4] {
+        [
+            ("preset", preset_button()),
             ("play", play_button()),
-            ("dup", dup_button()),
-            ("delete", delete_button()),
             ("undo", undo_button()),
             ("revert", revert_button()),
-        ];
-        for pair in row.windows(2) {
+        ]
+    }
+
+    /// The buttons under the file list.
+    fn file_buttons() -> [(&'static str, Rectangle); 6] {
+        [
+            ("new", new_button()),
+            ("dup", dup_button()),
+            ("delete", delete_button()),
+            ("bounce", bounce_button()),
+            ("bounce all", bounce_all_button()),
+            ("wet", wet_toggle()),
+        ]
+    }
+
+    #[test]
+    fn preset_play_undo_and_revert_share_the_name_row_in_order() {
+        for pair in name_row().windows(2) {
             let ((a, ra), (b, rb)) = (pair[0], pair[1]);
             assert_eq!((ra.y, ra.height), (rb.y, rb.height), "{a} {b}");
             assert!(ra.x + ra.width < rb.x, "{a} {ra:?} reaches {b} {rb:?}");
         }
-        let play = play_button();
-        assert!(play.x > EDIT_X, "the name keeps the row's start");
         let revert = revert_button();
         assert!(revert.x + revert.width <= EDIT_X + EDIT_W);
+        // The font draws a letter 12 pixels wide.
+        let room = preset_button().x - EDIT_X;
+        let hint = "select an instrument".len() as f32 * 12.0;
+        assert!(hint < room, "the name keeps the row's start: {room}");
     }
 
     #[test]
@@ -385,7 +410,10 @@ mod tests {
 
     #[test]
     fn no_two_controls_that_show_together_overlap() {
-        let all = every_control();
+        let mut all = every_control();
+        all.extend(name_row());
+        all.extend(file_buttons());
+        all.push(("list", Rectangle::new(LIST_X, ROW_Y, LIST_W, LIST_H)));
         for (i, (a, ra)) in all.iter().enumerate() {
             for (b, rb) in &all[i + 1..] {
                 if !alternatives(a, b) {
@@ -420,19 +448,21 @@ mod tests {
     }
 
     #[test]
-    fn the_bounce_row_fits_under_the_file_list() {
-        let list = Rectangle::new(LIST_X, ROW_Y, LIST_W, LIST_H);
-        let column = Rectangle::new(LIST_X, ROW_Y, LIST_W, HINT_Y - 20.0 - ROW_Y);
-        let row = [bounce_button(), bounce_all_button(), wet_toggle()];
-        for (i, r) in row.iter().enumerate() {
-            assert!(inside(*r, column), "{r:?} is outside the list's column");
-            assert!(!overlap(*r, list), "{r:?} is on the list");
-            assert!(r.x + r.width <= EDIT_X, "{r:?} is in the editing area");
-            for other in &row[i + 1..] {
-                assert!(!overlap(*r, *other), "{r:?} overlaps {other:?}");
-            }
+    fn the_file_buttons_fit_under_the_file_list() {
+        let under = ROW_Y + LIST_H;
+        let column = Rectangle::new(LIST_X, under, LIST_W, HINT_Y - 20.0 - under);
+        for (name, r) in file_buttons() {
+            assert!(inside(r, column), "{name} {r:?} is outside {column:?}");
         }
-        assert!(wet_toggle().width >= 60.0, "WET fits its label");
+        // The widest label of each column, 12 pixels a letter.
+        for (r, label) in [
+            (new_button(), "New ..."),
+            (delete_button(), "Delete?"),
+            (bounce_all_button(), "Bounce all"),
+        ] {
+            let text = label.len() as f32 * 12.0;
+            assert!(r.width >= text, "{label} doesn't fit {r:?}");
+        }
     }
 
     #[test]

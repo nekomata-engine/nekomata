@@ -14,7 +14,8 @@
 //!   as it is.
 //!
 //! `nekomata migrate` rewrites instrument files with it
-//! ([`InstrumentDoc::list_modulators`]).
+//! ([`InstrumentDoc::list_modulators`]), and the instrument editor opens
+//! them through it ([`open_in`](super::instrument_doc::open_in)).
 
 use super::instrument_doc::{InstrumentDoc, PartDoc};
 use crate::modulator::{EnvSpec, ModDest, ModKind, ModShape, ModSlots, ModSpec};
@@ -109,7 +110,6 @@ fn from_short_form(part: &PartDoc) -> ModSlots {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bounce::load_samples;
     use super::super::instrument_doc::{InstrumentDoc, load, load_in, save};
     use crate::audio_engine::{AudioEngine, Bus, Instrument, InstrumentOpts};
     use crate::synth::SAMPLE_RATE;
@@ -293,18 +293,11 @@ mod tests {
         }
     }
 
-    /// The instrument `text` plays in a game whose project is `dir`, read
-    /// by the real `synth.sfx` reader.
-    fn played(text: &str, dir: &Path) -> Instrument {
+    /// The instrument `text` plays in a game, read by the real `synth.sfx`
+    /// reader.
+    fn played(text: &str) -> Instrument {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
-        let dir = dir.to_path_buf();
-        let require = lua.create_function(move |lua, module: String| {
-            let file = dir.join(format!("{}.lua", module.replace('.', "/")));
-            let text = std::fs::read_to_string(file)?;
-            lua.load(text).eval::<mlua::Value>()
-        });
-        lua.globals().set("require", require.unwrap()).unwrap();
         let table: mlua::Table = lua.load(text).eval().unwrap();
         InstrumentOpts::from_lua_table(&table)
             .unwrap()
@@ -315,63 +308,52 @@ mod tests {
     /// level modulators, the order they multiply in moves the last bit.
     const ROUNDING: f32 = 1e-6;
 
-    /// Asserts that the instrument `text` of the project `dir` sounds the
-    /// same once converted: held past the second a struck model's gate
-    /// lasts, and released.
-    fn assert_sounds_the_same(text: &str, dir: &Path, what: &str) {
-        let mut doc = load_in(text, Some(dir)).unwrap_or_else(|e| panic!("{what}: {e}"));
-        doc.list_modulators()
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
-        let samples = load_samples(&dir.join("sfx"), &doc).unwrap();
-        let (before, after) = (played(text, dir), played(&save(&doc), dir));
-        let ms = |ms: usize| SAMPLE_RATE as usize * ms / 1000;
-        for (held, frames) in [(ms(1500), ms(1500)), (ms(150), ms(700))] {
-            let render = |i| AudioEngine::render_samples_for_test(i, &samples, held, frames);
-            let (a, b) = (render(before), render(after));
-            let differs = a.iter().zip(&b).position(|(a, b)| (a - b).abs() > ROUNDING);
-            assert_eq!(differs, None, "{what} held {held} frames");
-        }
-    }
-
     #[test]
     fn made_up_instruments_sound_the_same_converted() {
+        let ms = |ms: usize| SAMPLE_RATE as usize * ms / 1000;
         for text in made_up() {
-            assert_sounds_the_same(&text, Path::new("."), &text);
+            let (before, after) = (played(&text), played(&save(&listed(&text).0)));
+            // Held past the second a struck model's gate lasts, and released.
+            for (held, frames) in [(ms(1500), ms(1500)), (ms(150), ms(700))] {
+                let render = |i| AudioEngine::render_released_for_test(i, held, frames);
+                let (a, b) = (render(before), render(after));
+                let differs = a.iter().zip(&b).position(|(a, b)| (a - b).abs() > ROUNDING);
+                assert_eq!(differs, None, "{text} held {held} frames");
+            }
         }
     }
 
-    /// The instrument files in the repo's `instruments/` folders under
-    /// `dir`, but for the community games kept in their own repositories.
+    /// The instrument files under `dir`, in the repo's `instruments/` folders
+    /// and the website's community sounds, but for the community games kept in their own repositories.
     fn instrument_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let stem = dir.file_name().unwrap();
         for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
             if path.is_dir() {
                 if !path.ends_with("source") && !path.ends_with("node_modules") {
                     instrument_files(&path, out);
                 }
-            } else if dir.ends_with("instruments") && path.extension().is_some_and(|x| x == "lua") {
+            } else if (dir.ends_with("instruments")
+                || dir.ends_with(Path::new("sounds").join(stem)))
+                && path.extension().is_some_and(|x| x == "lua")
+            {
                 out.push(path);
             }
         }
     }
 
     #[test]
-    fn every_instrument_file_in_the_repo_sounds_the_same_converted() {
+    fn every_instrument_file_in_the_repo_lists_its_modulators() {
         let mut files = Vec::new();
         for root in ["examples", "site/community", "tests"] {
             instrument_files(Path::new(root), &mut files);
         }
         assert!(files.len() > 200, "found {}", files.len());
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        std::thread::scope(|scope| {
-            for files in files.chunks(files.len().div_ceil(threads)) {
-                scope.spawn(move || {
-                    for file in files {
-                        let text = std::fs::read_to_string(file).unwrap();
-                        let project = file.parent().unwrap().parent().unwrap();
-                        assert_sounds_the_same(&text, project, &file.display().to_string());
-                    }
-                });
-            }
-        });
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let dir = file.parent().unwrap().parent().unwrap();
+            let doc = load_in(&text, Some(dir));
+            let mut doc = doc.unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+            assert_eq!(doc.list_modulators(), Ok(false), "{}", file.display());
+        }
     }
 }

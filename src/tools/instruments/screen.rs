@@ -2,18 +2,18 @@
 //! showing the selected part. Its source (its model's name and controls,
 //! or its sample's name and waveform, a lane per channel, marked where
 //! its start, loop start, length and slices fall),
-//! its envelope or selected modulator, its pitch curve and placement, and
+//! its selected modulator, its transpose and placement, and
 //! the live output trace, each in its field's colour, with each rolled
 //! field's padlock on its own drawing.
 
 use super::super::instrument_banks::Element;
 use super::super::instrument_doc::{Document, Field, PartDoc, Word};
-use super::super::instrument_roll::Lock;
+use super::super::instrument_roll::{self, Lock};
 use super::super::scope;
 use super::super::theme;
 use super::super::waveform::{Marks, Waveform};
 use super::layout::SCREEN;
-use crate::modulator::{LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
+use crate::modulator::{EnvSpec, LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
 use crate::plaits::{FilterType, Model, dx7};
 use crate::sample::PlayMode;
 use sola_raylib::prelude::*;
@@ -56,7 +56,7 @@ const LOCK_STEP: f32 = LOCK_SIZE + 4.0;
 
 /// The locks on each drawing, left to right: the model and its controls
 /// on the source; the level envelope's shape and times on the envelope;
-/// the transpose and the pitch envelope on the pitch curve.
+/// the transpose and the pitch envelope on the transpose line.
 const LOCK_ROWS: [(Rectangle, &[Lock]); 3] = [
     (
         SOURCE_BOX,
@@ -112,20 +112,19 @@ pub(super) fn lock_at(point: Vector2, part: &PartDoc) -> Option<Lock> {
         .map(|(lock, _)| lock)
 }
 
-/// A padlock's colour: its field's on the drawing, or the text colour for
-/// the model and the shape, which aren't fields.
-fn lock_color(lock: Lock) -> Color {
+/// The colour of `part`'s padlock `lock`: its field's, or the text colour
+/// for the model and the shape, which aren't fields.
+fn lock_color(lock: Lock, part: &PartDoc) -> Color {
     match lock {
         Lock::Field(field) | Lock::Level(field) => field.color(),
-        Lock::PitchAmount => Field::Slide.color(),
-        Lock::PitchTime => Field::SlideMs.color(),
+        Lock::PitchAmount => Field::ModAmount.color(),
+        Lock::PitchTime => instrument_roll::pitch_time(part).map_or(theme::TEXT, Field::color),
         Lock::Model | Lock::Shape => theme::TEXT,
     }
 }
 
 /// The display-only screen for the selected part: its source, its
-/// envelope or selected modulator, its pitch curve and the live output
-/// trace, each in its field's colour, and the padlocks. `outlined` is the
+/// selected modulator, its transpose and the live output trace, each in its field's colour, and the padlocks. `outlined` is the
 /// drawing the showing bank drives; `shown` is the field being turned,
 /// whose name and value appear while it turns. `wave` is a sample part's
 /// [`Waveform`] across [`WAVE_COLUMNS`], or why it has none.
@@ -147,10 +146,7 @@ pub(super) fn draw(
         (Some(stem), Some(wave)) => draw_sample(d, font, part, stem, wave, SOURCE_BOX),
         _ => draw_model(d, font, part, SOURCE_BOX),
     }
-    match part.mods {
-        None => draw_envelope(d, patch.volume, part, ENV_BOX),
-        Some(_) => draw_modulator(d, font, part, at.slot, ENV_BOX),
-    }
+    draw_modulator(d, font, part, at.slot, ENV_BOX);
     draw_pitch(d, font, part, PITCH_BOX);
     draw_trace(d, TRACE_BOX);
 
@@ -165,7 +161,7 @@ pub(super) fn draw(
     for (lock, r) in lock_spots(part) {
         // A black backing keeps the padlock readable over the drawing.
         d.draw_rectangle_rec(r, Color::BLACK);
-        draw_padlock(d, r, lock_color(lock), doc.is_locked(lock));
+        draw_padlock(d, r, lock_color(lock, part), doc.is_locked(lock));
     }
 
     let title = Vector2::new(SCREEN.x + 20.0, SCREEN.y + 8.0);
@@ -360,15 +356,6 @@ fn draw_modulator(
     r: Rectangle,
 ) {
     let Some(m) = part.modulator(slot) else {
-        let s = "no modulators: add an envelope or an LFO";
-        d.draw_text_ex(
-            font,
-            s,
-            Vector2::new(r.x, r.y),
-            SMALL,
-            0.0,
-            theme::TEXT_MUTED,
-        );
         return;
     };
     let caption = format!(
@@ -387,18 +374,7 @@ fn draw_modulator(
     );
     let body = Rectangle::new(r.x, r.y + 24.0, r.width, r.height - 24.0);
     match m.kind {
-        ModKind::Envelope { shape, env } => {
-            let p = PartDoc {
-                shape,
-                attack: env.attack_ms,
-                hold: env.hold_ms,
-                decay: env.decay_ms,
-                sustain: env.sustain,
-                release: env.release_ms,
-                ..part.clone()
-            };
-            draw_envelope(d, 1.0, &p, body);
-        }
+        ModKind::Envelope { shape, env } => draw_envelope(d, shape, env, body),
         ModKind::Lfo { shape, rate } => {
             let mid = body.y + body.height / 2.0;
             let amp = body.height / 2.0 - 2.0;
@@ -442,29 +418,28 @@ fn rate_text(rate: LfoRate) -> String {
     }
 }
 
-/// The part's flat envelope's outline over time, each stage in its
-/// field's colour and `volume` of the box tall. ADSR shows the sustain
-/// for a fixed stretch, and DRUM's decay curves like the engine's. An
-/// endless hold (a slide modulator's) shows as a long one.
-fn draw_envelope(d: &mut RaylibDrawHandle, volume: f32, part: &PartDoc, r: Rectangle) {
+/// An envelope's outline over time, each stage in its field's colour. ADSR
+/// shows the sustain for a fixed stretch, and DRUM's decay curves like the
+/// engine's. An endless hold (a slide's) shows as a long one.
+fn draw_envelope(d: &mut RaylibDrawHandle, shape: ModShape, env: EnvSpec, r: Rectangle) {
     const SUSTAIN_MS: f32 = 250.0;
     const LONGEST_MS: f32 = 2000.0;
     const STEPS: usize = 24;
-    let adsr = part.shape == ModShape::Adsr;
-    let floor = if adsr { part.sustain } else { 0.0 };
+    let adsr = shape == ModShape::Adsr;
+    let floor = if adsr { env.sustain } else { 0.0 };
     let ms = |v: f32| v.min(LONGEST_MS);
     // (field it's coloured by, duration, start level, end level)
     let mut stages = vec![
-        (Field::Attack, ms(part.attack), 0.0, 1.0),
-        (Field::Hold, ms(part.hold), 1.0, 1.0),
-        (Field::Decay, ms(part.decay), 1.0, floor),
+        (Field::ModAttack, ms(env.attack_ms), 0.0, 1.0),
+        (Field::ModHold, ms(env.hold_ms), 1.0, 1.0),
+        (Field::ModDecay, ms(env.decay_ms), 1.0, floor),
     ];
     if adsr {
-        stages.push((Field::Sustain, SUSTAIN_MS, floor, floor));
-        stages.push((Field::Release, ms(part.release), floor, 0.0));
+        stages.push((Field::ModSustain, SUSTAIN_MS, floor, floor));
+        stages.push((Field::ModRelease, ms(env.release_ms), floor, 0.0));
     }
     let total: f32 = stages.iter().map(|s| s.1).sum::<f32>().max(1.0);
-    let height = (r.height - 4.0) * volume;
+    let height = r.height - 4.0;
     let base = r.y + r.height - 2.0;
     d.draw_line_ex(
         Vector2::new(r.x, base),
@@ -480,7 +455,7 @@ fn draw_envelope(d: &mut RaylibDrawHandle, volume: f32, part: &PartDoc, r: Recta
         let points: Vec<Vector2> = (0..=STEPS)
             .map(|i| {
                 let u = i as f32 / STEPS as f32;
-                let left = if field == Field::Decay && part.shape == ModShape::Drum {
+                let left = if field == Field::ModDecay && shape == ModShape::Drum {
                     (1.0 - u) * (1.0 - u)
                 } else {
                     1.0 - u
@@ -493,33 +468,24 @@ fn draw_envelope(d: &mut RaylibDrawHandle, volume: f32, part: &PartDoc, r: Recta
     }
 }
 
-/// The part's pitch over time against a line at the note: the slide ramp
-/// in `slide_ms`'s colour, then the slid-to pitch in `slide`'s (none with
-/// `mods`), shifted by the transpose; and its placement in words.
+/// The pitch the part plays, its transpose away from a line at the note;
+/// and its placement in words.
 fn draw_pitch(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangle) {
     let note = r.y + r.height / 2.0;
     // Two octaves fill half the box.
     let per_semitone = (r.height / 2.0 - 4.0) / 24.0;
-    let mid = note - part.transpose.clamp(-24.0, 24.0) * per_semitone;
-    let slide = if part.mods.is_none() { part.slide } else { 0.0 };
-    let total = (part.slide_ms * 1.5).max(100.0);
-    let end = Vector2::new(
-        r.x + (part.slide_ms / total).min(1.0) * r.width,
-        mid - slide.clamp(-24.0, 24.0) * per_semitone,
-    );
-    d.draw_line_ex(
-        Vector2::new(r.x, note),
-        Vector2::new(r.x + r.width, note),
-        1.0,
-        theme::SURFACE_HIGH,
-    );
-    d.draw_line_ex(Vector2::new(r.x, mid), end, 3.0, Field::SlideMs.color());
-    d.draw_line_ex(
-        end,
-        Vector2::new(r.x + r.width, end.y),
-        3.0,
-        Field::Slide.color(),
-    );
+    let pitch = note - part.transpose.clamp(-24.0, 24.0) * per_semitone;
+    for (y, thick, color) in [
+        (note, 1.0, theme::SURFACE_HIGH),
+        (pitch, 3.0, Field::Transpose.color()),
+    ] {
+        d.draw_line_ex(
+            Vector2::new(r.x, y),
+            Vector2::new(r.x + r.width, y),
+            thick,
+            color,
+        );
+    }
     d.draw_text_ex(
         font,
         &placement_text(part),
@@ -624,7 +590,9 @@ mod tests {
     }
 
     fn part(text: &str) -> PartDoc {
-        crate::tools::instrument_doc::load(text).unwrap().first
+        crate::tools::instrument_doc::open_in(text, None)
+            .unwrap()
+            .first
     }
 
     /// A part that has every padlock.

@@ -89,8 +89,15 @@ On the open instrument, with the buttons beside its name:
   instrument as it was when you opened it.
 
 The editor opens and saves every field `synth.sfx` plays. It writes them in a fixed
-order, and leaves out those that don't apply. An edit to a read-only instrument
-says why it is refused in a toast. Patch files, from before instruments, are
+order, and leaves out those that don't apply. It always writes a part's envelopes and
+slide as [modulators](#modulators). An older file that has them as plain fields, such as
+`decay = 80`, opens with the modulators that sound the same. The file itself changes only
+once you edit it: [`nekomata migrate`](migrating.md#migrating-from-the-short-form-in-instrument-files)
+rewrites them all in one go.
+
+A file the editor can't change opens read-only, with the reason. One reason is a part
+whose four modulators leave no slot for its level envelope. An edit to a read-only
+instrument says why it is refused in a toast. Patch files, from before instruments, are
 refused: see [Migrating from patches](migrating.md#migrating-from-patches).
 
 ## Presets
@@ -138,9 +145,8 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
 Two buttons right of the encoders change the selected part and play the result:
 
 - **Randomize** rolls a new sound: the part's model, its harmonics, timbre and morph,
-  its transpose (up to an octave either way), and the shape and times of its **level
-  envelope**, the modulator that shapes its volume. Half of the time it also bends the
-  pitch with an envelope aimed at PITCH, for coins, jumps and lasers. It uses the
+  its transpose (up to an octave either way), and the shape and times of its
+  [level envelope](#modulators). Half of the time it also bends the pitch with an envelope aimed at PITCH, for coins, jumps and lasers. It uses the
   part's own PITCH envelope, or adds one if a modulator slot is free. The other half,
   it sets the amount of the one the part has to 0.
 - **Mutate** changes the same values a little. It keeps the model and the envelope's
@@ -150,18 +156,13 @@ The instrument's freq, volume, pan and SEND levels stay as they were, and so do 
 other part, the part's other modulators and a sample part's sample. One **Ctrl+Z**
 takes a roll back.
 
-Both work on modulators. A part set to **FLAT** is switched to **MODS** first, with
-modulators that sound the same, and its level envelope in slot 1. When four other
-modulators leave no slot for a level envelope, a toast says so and nothing changes:
-remove one of them first.
-
 Each value they change has a padlock on the screen. Click it, or press **L** for the
 selected encoder's value, to keep that value as it is. The padlocks are:
 
 - on the source: the model, harmonics, timbre and morph (none on a sample part);
 - on the envelope: the level envelope's shape, attack, hold, decay, sustain and
   release, whichever modulator is shown;
-- on the pitch curve: the PITCH envelope's time (only when the part has one) and
+- on the transpose line: the PITCH envelope's time (only when the part has one) and
   amount, and the transpose. With the amount locked, a part without a PITCH envelope
   is given none.
 
@@ -188,7 +189,8 @@ The copy stays while you open other instruments, so you can build one from parts
 others. Editing the pasted part doesn't change the copy. The copy isn't on the system
 clipboard, and it leaves the instrument's own freq, volume, pan and sends behind. A
 read-only instrument takes no paste, and says why. **Ctrl+C** still copies its first
-part, if the editor can read its settings.
+part, if the editor can read its settings. A part with no slot for a level envelope can't
+be pasted.
 
 Picking a model gives the part that model's **model init**: settings that show the
 model at its best from the first note. The table in [Models](models.md) lists them.
@@ -196,12 +198,13 @@ A model init sets:
 
 - harmonics, timbre and morph, and the aux mix (to the main output);
 - the low-pass gate (to off);
-- the modulators: an `ADSR` on the level for a held model, none for a struck one so
-  its own decay plays, and an LFO or envelope that shows what the model does;
+- the modulators: a level envelope, and an LFO or envelope that shows what the model
+  does. The level envelope is an `ADSR` for a held model. For a struck one it stays open,
+  so you hear the model's own decay;
 - for `SIX_OP`, the `"e_piano"` voice.
 
-It removes the part's words, also for a `SPEECH` part, which then sings vowels, and
-its flat slide. The part keeps its transpose, detune, pin, delay, filter, amp and
+It removes the part's words, also for a `SPEECH` part, which then sings vowels. The part
+keeps its transpose, detune, pin, delay, filter, amp and
 pan, and the other part doesn't change. One **Ctrl+Z** puts the part back as it was.
 Only the editor applies a model init. A file that names a model and leaves the other
 fields out plays the plain defaults of `synth.sfx`.
@@ -245,8 +248,8 @@ before.
 
 **Assign** writes `sample = "<name>"` to the file:
 
-- From a model, the part starts with no envelope, modulators or gate, so the first
-  note plays the file as recorded. Its transpose, detune, pin, delay, filter, amp
+- From a model, the part starts with an open level envelope, no other modulators and no
+  gate, so the first note plays the file as recorded. Its transpose, detune, pin, delay, filter, amp
   and pan stay.
 - From another sample, only the file changes.
 - Picking a model from the list makes it a model part again. One **Ctrl+Z** undoes
@@ -266,8 +269,8 @@ waveform, and Play and the piano play the file as it is now.
 ## Encoders and banks
 
 The screen shows the selected part: its model's name and controls, or its sample's
-waveform. It also shows the envelope, or the selected modulator's envelope or LFO,
-the pitch curve, the placement and the live output.
+waveform. It also shows the selected modulator's envelope or LFO, the transpose, the
+placement and the live output.
 
 Four [encoders](tools.md#encoders) under it turn the fields of one **bank**. Hover
 over an encoder to see its field and its value on the screen's top line. Holding an
@@ -284,9 +287,6 @@ banks there are depends on the part:
 | **TONE**   | The filter's cutoff and resonance when it has one, amp, the part's own [`pan`](reverb-delay-pan.md#pan) when there are two parts, aux (not on a sample part) and `degrade` |
 | **TONE 2** | What doesn't fit on TONE with a filter on: `degrade`, and aux beside a part's pan |
 | **GATE**   | With the gate on: its decay and colour                                 |
-| **ENV**    | A flat envelope's attack, hold, decay and volume, or an ADSR's attack, decay, sustain and release |
-| **ENV 2**  | An ADSR's hold and volume                                              |
-| **PITCH**  | The slide and its time, with freq and volume again                      |
 | **MOD**    | The selected modulator's amount, then an envelope's times or an LFO's rate in Hz |
 | **MOD 2**  | An ADSR modulator's hold and release                                   |
 
@@ -295,16 +295,27 @@ The file holds a sample part's controls and play mode, the SEND levels and a par
 
 The buttons under the banks set what the part has:
 
-- **FLAT** or **MODS** picks what moves the part's level and pitch. Switching to MODS
-  starts with the modulators that sound like the flat envelope and slide.
-- With FLAT, the envelope's shape: **AHD**, **ADSR** or **DRUM**.
-- With MODS, the modulator slots **1** to **4**, **+ENV** and **+LFO** to add one,
-  **-** to remove the selected one, and its kind: AHD, ADSR, DRUM or LFO.
+- The modulator slots **1** to **4**, **+ENV** and **+LFO** to add one, **-** to remove
+  the selected one, and its kind: AHD, ADSR, DRUM or LFO.
 - The last row has the filter type (OFF or a filter), **GATE** for the low-pass gate
   and **PIN** for a fixed pitch. Then come the selected modulator's destination, and
   an LFO's shape and rate (**HZ** or a beat division).
-- A sample part's destinations are START, LOOP_START and LENGTH in place of
-  HARMONICS, TIMBRE, MORPH and AUX. A new envelope on it aims at START.
+
+## Modulators
+
+A part has up to four **modulators**: envelopes and LFOs that move its level, pitch or
+another setting. Click a slot to select one. The screen draws it, and the MOD bank turns
+its amount and times.
+
+Slot **1** always holds the part's **level envelope**, which shapes its volume. Change its
+shape (AHD, ADSR or DRUM), amount and times as you like. It always moves LEVEL, it can't
+be an LFO, and it can't be removed. The other three slots are free.
+
+An older file's slide shows as an envelope on PITCH. Its amount is how far the pitch goes,
+in semitones, its attack is how long that takes, and its hold is `forever`.
+
+A sample part's destinations are START, LOOP_START and LENGTH in place of HARMONICS,
+TIMBRE, MORPH and AUX. A new envelope on it aims at START.
 
 ## Bouncing instruments
 

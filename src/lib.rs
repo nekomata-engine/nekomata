@@ -337,7 +337,8 @@ enum Command {
         no_cache: bool,
         /// Custom HTML shell for the web export (the page that hosts the
         /// canvas). Defaults to `<project>/shell.html` when present,
-        /// otherwise the shell baked into the web template. Ignored
+        /// otherwise the web template's own shell, or the engine's default
+        /// when the template has none. Ignored
         /// for non-web targets.
         #[arg(long)]
         web_shell: Option<String>,

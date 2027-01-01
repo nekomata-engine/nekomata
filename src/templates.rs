@@ -1,5 +1,6 @@
 //! Runtime templates for `nekomata export`: download or read a release
-//! archive, extract it, locate the runtime files inside.
+//! archive, extract it, locate the runtime files inside. A local web build
+//! can take a release's place in the cache ([`Source::add_web`]).
 //!
 //! Archives come from `.github/workflows/release.yml`:
 //! - linux / macos: tar.gz with `nekomata` at root
@@ -7,6 +8,7 @@
 //! - linux / windows LuaJIT (`*-luajit`): the same, with `nekomata-jit`
 //!   (`nekomata-jit.exe`) in place of `nekomata` (ADR 0012)
 //! - wasm: tar.gz with `nekomata.js`, `nekomata.wasm`, `shell.html`
+//!   (a local web build has no `shell.html`, and needs none)
 //! - android: tar.gz with `lib/<abi>/libnekomata.so` and
 //!   `framework/android.jar` at root (`scripts/build_android.sh`'s layout)
 //!
@@ -191,6 +193,14 @@ pub fn cache_templates_root() -> Result<PathBuf> {
     Ok(cache_dir()?.join("templates"))
 }
 
+/// Where a template is kept: `<cache_root>/templates/<version>/<target>/`.
+fn template_dir(cache_root: &Path, version: &str, target: Target) -> PathBuf {
+    cache_root
+        .join("templates")
+        .join(version)
+        .join(target.as_str())
+}
+
 /// One extracted template in the cache: `templates/<version>/<target>/`.
 #[derive(Debug)]
 pub struct CachedTemplate {
@@ -304,6 +314,62 @@ impl Source {
         })
     }
 
+    /// Keeps the web runtime in the folder `from`, a local web build, as
+    /// this version's cached web template in place of any earlier one, so
+    /// exports use it with no download. Returns its folder in the cache.
+    ///
+    /// Only for a `-dev` version: a release's own template is the published
+    /// one, which is verified against its checksum.
+    pub fn add_web(&self, from: &Path) -> Result<PathBuf> {
+        if !self.version.ends_with("-dev") {
+            return Err(Error::Cli(format!(
+                "nekomata {} is a release, and exports with its published templates. \
+                 To export with a local build once, pass --template-path",
+                self.version
+            )));
+        }
+        // Only `from`'s own files: a cargo output folder has older builds'
+        // in the folders below, which must not fill in for a missing one.
+        let required = ["nekomata.js", "nekomata.wasm"];
+        if let Some(missing) = required.iter().find(|name| !from.join(name).is_file()) {
+            return Err(Error::Cli(format!(
+                "{missing} not found in {}",
+                from.display()
+            )));
+        }
+        let dir = template_dir(&self.cache_root, &self.version, Target::Wasm);
+        let version_dir = dir.parent().expect("a template is in its version's folder");
+        let fail =
+            |e: io::Error| Error::Cli(format!("adding a template at {}: {e}", dir.display()));
+        std::fs::create_dir_all(version_dir).map_err(fail)?;
+        // Built beside the cache's templates, then moved into place, so a
+        // failed copy leaves the earlier template as it was.
+        let scratch = tempfile::tempdir_in(&self.cache_root).map_err(fail)?;
+        let fresh = scratch.path().join("fresh");
+        std::fs::create_dir(&fresh).map_err(fail)?;
+        let shell = Some("shell.html").filter(|name| from.join(name).is_file());
+        for name in required.into_iter().chain(shell) {
+            std::fs::copy(from.join(name), fresh.join(name)).map_err(fail)?;
+        }
+        let earlier = scratch.path().join("earlier");
+        let had_earlier = dir.exists();
+        if had_earlier {
+            std::fs::rename(&dir, &earlier).map_err(fail)?;
+        }
+        if let Err(e) = std::fs::rename(&fresh, &dir) {
+            if had_earlier && std::fs::rename(&earlier, &dir).is_err() {
+                let kept = scratch.keep().join("earlier");
+                return Err(Error::Cli(format!(
+                    "{}. The earlier template is now at {}",
+                    fail(e),
+                    kept.display()
+                )));
+            }
+            return Err(fail(e));
+        }
+        Ok(dir)
+    }
+
     /// `ensure_cached` for this source.
     pub fn ensure_cached(&self, target: Target, no_cache: bool) -> Result<PathBuf> {
         ensure_cached(
@@ -325,10 +391,7 @@ pub fn ensure_cached(
     target: Target,
     no_cache: bool,
 ) -> Result<PathBuf> {
-    let dir = cache_root
-        .join("templates")
-        .join(version)
-        .join(target.as_str());
+    let dir = template_dir(cache_root, version, target);
     if !no_cache && dir.exists() && locate(&dir, target).is_ok() {
         return Ok(dir);
     }
@@ -355,6 +418,9 @@ pub fn ensure_cached(
     Ok(dir)
 }
 
+/// The engine's own web shell, for a web template without a `shell.html`.
+pub const DEFAULT_WEB_SHELL: &str = include_str!("../web/shell.html");
+
 #[derive(Debug)]
 pub enum Runtime {
     /// Native target: one executable to fuse a bundle onto.
@@ -363,7 +429,9 @@ pub enum Runtime {
     Web {
         js: PathBuf,
         wasm: PathBuf,
-        html: PathBuf,
+        /// `None` when the template has no `shell.html`, as a local web
+        /// build doesn't: the export uses [`DEFAULT_WEB_SHELL`].
+        html: Option<PathBuf>,
     },
     /// Android target: the template root holds `lib/<abi>/libnekomata.so`
     /// and `framework/android.jar`, which `android_export::Template::locate`
@@ -501,17 +569,7 @@ pub fn locate(dir: &Path, target: Target) -> Result<Runtime> {
         Target::Wasm => {
             let js = find_file(dir, "nekomata.js")?;
             let wasm = find_file(dir, "nekomata.wasm")?;
-            // Fall back to the source tree's shell.html for templates
-            // built before release.yml started bundling it.
-            let html = find_file(dir, "shell.html")
-                .ok()
-                .or_else(|| Some(PathBuf::from("web/shell.html")).filter(|p| p.is_file()))
-                .ok_or_else(|| {
-                    Error::Cli(
-                        "shell.html missing from wasm template and no fallback at web/shell.html"
-                            .into(),
-                    )
-                })?;
+            let html = find_file(dir, "shell.html").ok();
             Ok(Runtime::Web { js, wasm, html })
         }
         Target::Android => locate_android(dir),
@@ -569,15 +627,18 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Recursive search for a file by exact name. Returns the first match.
+/// Search for a file by exact name: in `dir` itself first, then in its
+/// folders. Cargo's output folder has older builds' files in folders beside
+/// the newest ones.
 fn find_file(dir: &Path, name: &str) -> Result<PathBuf> {
     fn walk(dir: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+        let here = dir.join(name);
+        if here.is_file() {
+            return Ok(Some(here));
+        }
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            let ft = entry.file_type()?;
-            if ft.is_file() && entry.file_name() == name {
-                return Ok(Some(entry.path()));
-            } else if ft.is_dir()
+            if entry.file_type()?.is_dir()
                 && let Some(found) = walk(&entry.path(), name)?
             {
                 return Ok(Some(found));
@@ -589,7 +650,7 @@ fn find_file(dir: &Path, name: &str) -> Result<PathBuf> {
         .map_err(|e| Error::Cli(format!("scanning {} for {name}: {e}", dir.display())))?
         .ok_or_else(|| {
             Error::Cli(format!(
-                "{name} not found in extracted template at {}",
+                "{name} not found in the template at {}",
                 dir.display()
             ))
         })
@@ -778,7 +839,7 @@ pub(crate) mod tests {
             Runtime::Web { js, wasm, html } => {
                 assert!(js.is_file());
                 assert!(wasm.is_file());
-                assert!(html.is_file());
+                assert!(html.is_some_and(|html| html.is_file()));
             }
             _ => panic!("expected Web runtime"),
         }
@@ -805,6 +866,34 @@ pub(crate) mod tests {
             }
             _ => panic!("expected Native runtime"),
         }
+    }
+
+    #[test]
+    fn a_cargo_build_folder_gives_its_newest_runtime_not_an_older_builds() {
+        // Cargo leaves the files of earlier builds under `build/`. Folders
+        // on both sides of the file, as the listing order is the OS's.
+        let dir = tempdir().unwrap();
+        let old_build = |name: &str| {
+            let out = dir.path().join(name).join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            for f in ["nekomata.js", "nekomata.wasm"] {
+                std::fs::write(out.join(f), b"old").unwrap();
+            }
+        };
+        for n in 0..8 {
+            old_build(&format!("a{n}"));
+        }
+        for f in ["nekomata.js", "nekomata.wasm"] {
+            std::fs::write(dir.path().join(f), b"new").unwrap();
+        }
+        for n in 0..8 {
+            old_build(&format!("z{n}"));
+        }
+        let Runtime::Web { js, wasm, .. } = locate(dir.path(), Target::Wasm).unwrap() else {
+            panic!("expected Web runtime");
+        };
+        assert_eq!(std::fs::read(js).unwrap(), b"new");
+        assert_eq!(std::fs::read(wasm).unwrap(), b"new");
     }
 
     #[test]

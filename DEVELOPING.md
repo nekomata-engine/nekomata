@@ -334,17 +334,35 @@ the contract in place.
 ## Testing the Web Build Locally
 
 `nekomata export --target web` normally fetches a runtime template from the
-matching release tag. On a `-dev` build there's no published release, so point
-the CLI at the locally-built runtime instead. `--template-path` accepts an
-extracted directory in addition to an archive:
+matching release tag. A `-dev` version has no published release, so build the
+web runtime and keep it as that version's template:
 
 ```sh
-just build-web                          # one-time: build the wasm runtime
-cargo run -- export examples/snake --target web \
-    --template-path target/wasm32-unknown-emscripten/release
+just install                 # the nekomata on your PATH, at the checkout's version
+just install-web-template    # its web template
 ```
 
-That writes `snake-web.zip` in the cwd. To run it in a browser:
+Then the plain command works for any game, in any folder:
+
+```sh
+nekomata export examples/snake --target web
+```
+
+Run `just install-web-template` again after engine changes. Every commit between
+two releases has the same version, so nothing tells you that the template is
+older than the engine. `nekomata export --no-cache` deletes the template and
+then fails, as it has nothing to download: run the recipe again.
+
+To try a build without keeping it, point the CLI at it. `--template-path`
+accepts an extracted directory in addition to an archive:
+
+```sh
+just build-web-release
+cargo run -- export examples/snake --target web \
+    --template-path target/web
+```
+
+Either way, that writes `snake-web.zip` in the cwd. To run it in a browser:
 
 ```sh
 unzip -d /tmp/snake-web snake-web.zip
@@ -355,8 +373,8 @@ simple-http-server --index --nocache -p 3535 /tmp/snake-web
 `simple-http-server` is the same server `just serve-web` uses (installed by
 `just setup-web`).
 
-`shell.html` is auto-picked up from `web/shell.html` in the source tree when
-running from the repo root, so you don't need to stage it. Pass
+The web build in `target/web/` has no `shell.html`, so the export uses the page
+in the `nekomata` binary, which is `web/shell.html` from when it was built. Pass
 `--web-shell PATH` (or drop a `shell.html` next to your script) to use a custom
 one.
 

@@ -84,7 +84,7 @@ Every command works on the current folder unless you give it a path, such as
 | `nekomata update` | Fetches the latest Nekomata. See [Updating Nekomata](getting-started.md#updating-nekomata). |
 | `nekomata refresh` | Updates the engine's files in a project, such as this manual. See [Updating Nekomata](getting-started.md#updating-nekomata). |
 | `nekomata migrate` | Brings the files of an old project up to date. See [Migrating old projects](migrating.md). |
-| `nekomata templates` | Lists or clears the files `export` downloaded. See [Cross-platform templates](export.md#cross-platform-templates). |
+| `nekomata templates` | Lists or clears the files `export` downloaded, or adds a web build of your own. See [Cross-platform templates](export.md#cross-platform-templates). |
 | `nekomata font bake` | Turns a TTF or OTF font into a `font.png`. See [Fonts](fonts.md). |
 | `nekomata dx7`, `nekomata word` | Turn a DX7 voice or a recorded word into Lua for the synth. See [Speech and DX7 voices](speech-and-dx7.md). |
 | `nekomata lsp` | For your code editor to run, not you. See [Code editors](code-editors.md). |

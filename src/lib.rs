@@ -294,7 +294,7 @@ enum Command {
     /// It also completes asset names, shows the project's images and colors
     /// and opens instrument, song and animation files in the tools window.
     Lsp,
-    /// Inspect or wipe the local template cache.
+    /// Inspect, wipe or add to the local template cache.
     Templates {
         #[command(subcommand)]
         cmd: TemplatesCmd,
@@ -322,8 +322,8 @@ enum Command {
         /// Local template, either a release archive (`.tar.gz` for
         /// linux/macos/web, `.zip` for windows) or an already-extracted
         /// directory containing the runtime files. Pointing at the local
-        /// wasm build dir is the easy way to test web exports while
-        /// iterating: `--template-path target/wasm32-unknown-emscripten/release`.
+        /// web build is the easy way to test web exports while
+        /// iterating: `--template-path target/web`.
         /// For android, `just build-android` assembles one at
         /// `target/android-template`.
         #[arg(long, conflicts_with = "template_url")]
@@ -337,7 +337,8 @@ enum Command {
         no_cache: bool,
         /// Custom HTML shell for the web export (the page that hosts the
         /// canvas). Defaults to `<project>/shell.html` when present,
-        /// otherwise the shell baked into the web template. Ignored
+        /// otherwise the web template's own shell, or the engine's default
+        /// when the template has none. Ignored
         /// for non-web targets.
         #[arg(long)]
         web_shell: Option<String>,
@@ -509,6 +510,15 @@ enum TemplatesCmd {
     List,
     /// Wipe every cached template.
     Clear,
+    /// Keep a local web build as the web template of this nekomata's
+    /// version, so `export --target web` uses it with no download. Only
+    /// for a `-dev` version, which has no template to download. In the engine's checkout, `just install-web-template`
+    /// builds the web runtime and adds it.
+    Add {
+        /// Folder with `nekomata.js` and `nekomata.wasm`, and a
+        /// `shell.html` if it has its own page.
+        dir: std::path::PathBuf,
+    },
 }
 
 /// The engine entry point the binary calls: the web bundle on the web,
@@ -884,6 +894,16 @@ fn run_templates_cmd(cmd: TemplatesCmd) -> Result<()> {
     match cmd {
         TemplatesCmd::List => templates::list_cache(&root),
         TemplatesCmd::Clear => templates::clear_cache(&root),
+        TemplatesCmd::Add { dir } => {
+            let source = templates::Source::release()?;
+            let added = source.add_web(&dir)?;
+            msg::info!(
+                "web exports with nekomata {} now use {}",
+                source.version,
+                added.display()
+            );
+            Ok(())
+        }
     }
 }
 

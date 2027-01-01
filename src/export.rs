@@ -619,9 +619,13 @@ fn export_from_runtime_dir(
             fuse_exe(bundle, &exe, &staged_exe, target)?;
         }
         templates::Runtime::Web { js, wasm, html } => {
-            let html_src = opts.web_shell_override.unwrap_or(&html);
+            let page = match opts.web_shell_override.or(html.as_deref()) {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| Error::Cli(format!("reading {}: {e}", path.display())))?,
+                None => templates::DEFAULT_WEB_SHELL.to_owned(),
+            };
             stage_web_shell(
-                html_src,
+                &page,
                 &stage.path().join("index.html"),
                 opts.resolution,
                 project_name.display(),
@@ -746,7 +750,7 @@ fn stage_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads the web shell HTML, substitutes the canvas backing-store
+/// Takes the web shell's HTML, substitutes the canvas backing-store
 /// dims to match `_config().game_width / game_height`, puts the
 /// game's display name in `<title>`, and writes the result to `dst`.
 /// The attrs are only the starting backing store: at runtime the engine
@@ -757,13 +761,11 @@ fn stage_file(src: &Path, dst: &Path) -> Result<()> {
 /// users running their own HTML are expected to manage their own
 /// markup.
 fn stage_web_shell(
-    src: &Path,
+    html: &str,
     dst: &Path,
     res: crate::config::Resolution,
     display_name: &str,
 ) -> Result<()> {
-    let html = std::fs::read_to_string(src)
-        .map_err(|e| Error::Cli(format!("reading {}: {e}", src.display())))?;
     let (cw, ch) = web_canvas_dims(res);
     let rendered = html
         .replace(
@@ -829,7 +831,7 @@ fn template_target_for(target: ExportTarget) -> Option<templates::Target> {
 
 /// Picks the web export's shell.html source: the explicit `--web-shell`
 /// flag wins, then a sibling `shell.html` next to the script, otherwise
-/// None (the template's default shell is used).
+/// None (the template's shell is used, or the engine's own when it has none).
 fn resolve_web_shell_override(script_path: &Path, flag: Option<&str>) -> Result<Option<PathBuf>> {
     if let Some(p) = flag {
         let path = PathBuf::from(p);
@@ -1198,15 +1200,10 @@ mod tests {
     #[test]
     fn stage_web_shell_substitutes_canvas_dims() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("shell.html");
         let dst = dir.path().join("index.html");
-        std::fs::write(
-            &src,
-            r#"<canvas id="canvas" width="640" height="360"></canvas>"#,
-        )
-        .unwrap();
+        let html = r#"<canvas id="canvas" width="640" height="360"></canvas>"#;
         let r = crate::config::Resolution { w: 480.0, h: 270.0 };
-        stage_web_shell(&src, &dst, r, "My Game").unwrap();
+        stage_web_shell(html, &dst, r, "My Game").unwrap();
         let written = std::fs::read_to_string(&dst).unwrap();
         assert!(
             written.contains(r#"width="960" height="540""#),
@@ -1221,14 +1218,9 @@ mod tests {
     #[test]
     fn stage_web_shell_substitutes_title_with_game_name() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("shell.html");
         let dst = dir.path().join("index.html");
-        std::fs::write(
-            &src,
-            r#"<!doctype html><html><head><title>Nekomata</title></head></html>"#,
-        )
-        .unwrap();
-        stage_web_shell(&src, &dst, crate::config::Resolution::DEFAULT, "Snake").unwrap();
+        let html = r#"<!doctype html><html><head><title>Nekomata</title></head></html>"#;
+        stage_web_shell(html, &dst, crate::config::Resolution::DEFAULT, "Snake").unwrap();
         let written = std::fs::read_to_string(&dst).unwrap();
         assert!(written.contains("<title>Snake</title>"), "got: {written}");
         assert!(
@@ -1240,11 +1232,10 @@ mod tests {
     #[test]
     fn stage_web_shell_escapes_html_in_game_name() {
         let dir = tempdir().unwrap();
-        let src = dir.path().join("shell.html");
         let dst = dir.path().join("index.html");
-        std::fs::write(&src, "<title>Nekomata</title>").unwrap();
+        let html = "<title>Nekomata</title>";
         stage_web_shell(
-            &src,
+            html,
             &dst,
             crate::config::Resolution::DEFAULT,
             "Cats & Dogs </title><script>",
@@ -1263,13 +1254,11 @@ mod tests {
         // verbatim. Users running their own HTML are responsible for
         // their markup.
         let dir = tempdir().unwrap();
-        let src = dir.path().join("shell.html");
         let dst = dir.path().join("index.html");
         let original =
             r#"<canvas id="canvas" width="800" height="450"></canvas><title>Custom</title>"#;
-        std::fs::write(&src, original).unwrap();
         let r = crate::config::Resolution::DEFAULT;
-        stage_web_shell(&src, &dst, r, "My Game").unwrap();
+        stage_web_shell(original, &dst, r, "My Game").unwrap();
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), original);
     }
 
@@ -1475,6 +1464,169 @@ mod tests {
         for f in ["nekomata.js", "nekomata.wasm", "shell.html"] {
             std::fs::write(dir.join(f), b"fake runtime").unwrap();
         }
+    }
+
+    /// Exports a small web game from the template in `runtime` and returns
+    /// the page in the zip.
+    fn exported_page(runtime: &Path, web_shell: Option<&Path>) -> String {
+        let out_dir = tempdir().unwrap();
+        let out = out_dir.path().join("out.zip");
+        let source = offline_source(&out_dir.path().join("cache"));
+        let name = crate::project_name::ProjectName::resolve(Some("Snake"), None);
+        let opts = Opts {
+            template_path: Some(runtime.to_str().unwrap()),
+            web_shell_override: web_shell,
+            resolution: crate::config::Resolution { w: 480.0, h: 270.0 },
+            ..test_opts(&source)
+        };
+        export_one_target(&hello_bundle(), &name, templates::Target::Wasm, &opts, &out).unwrap();
+        zip_entry(&out, "index.html").expect("index.html in zip")
+    }
+
+    /// A folder with the web runtime's files and no `shell.html`, as a
+    /// local web build leaves it.
+    fn web_build_without_a_shell() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        for f in ["nekomata.js", "nekomata.wasm"] {
+            std::fs::write(dir.path().join(f), b"fake runtime").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_web_template_without_a_shell_exports_with_the_engines_page() {
+        let runtime = web_build_without_a_shell();
+        let page = exported_page(runtime.path(), None);
+        assert!(page.contains("Click to play"), "got: {page}");
+        assert!(page.contains("<title>Snake</title>"), "got: {page}");
+        assert!(page.contains(r#"width="960" height="540""#), "got: {page}");
+    }
+
+    #[test]
+    fn a_web_templates_own_shell_wins_over_the_engines_page() {
+        let runtime = web_build_without_a_shell();
+        std::fs::write(runtime.path().join("shell.html"), "the template's page").unwrap();
+        assert_eq!(exported_page(runtime.path(), None), "the template's page");
+    }
+
+    #[test]
+    fn a_chosen_web_shell_works_with_a_template_without_one() {
+        let runtime = web_build_without_a_shell();
+        let custom = runtime.path().join("custom.html");
+        std::fs::write(&custom, "my page").unwrap();
+        assert_eq!(exported_page(runtime.path(), Some(&custom)), "my page");
+    }
+
+    /// An offline source for an engine between releases.
+    fn dev_source(cache: &Path) -> templates::Source {
+        templates::Source {
+            version: "9.9.9-dev".into(),
+            ..offline_source(cache)
+        }
+    }
+
+    /// Exports a small web game from `source`'s cache and returns the
+    /// runtime's JS in the zip.
+    fn exported_js_from_cache(source: &templates::Source) -> Result<String> {
+        let out_dir = tempdir().unwrap();
+        let out = out_dir.path().join("out.zip");
+        let name = crate::project_name::ProjectName::resolve(Some("Snake"), None);
+        export_one_target(
+            &hello_bundle(),
+            &name,
+            templates::Target::Wasm,
+            &test_opts(source),
+            &out,
+        )?;
+        Ok(zip_entry(&out, "nekomata.js").expect("nekomata.js in zip"))
+    }
+
+    #[test]
+    fn an_added_web_template_exports_without_a_download() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        assert!(exported_js_from_cache(&source).is_err(), "nothing cached");
+        source.add_web(web_build_without_a_shell().path()).unwrap();
+        assert_eq!(exported_js_from_cache(&source).unwrap(), "fake runtime");
+    }
+
+    #[test]
+    fn adding_a_web_template_replaces_the_earlier_one_completely() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        let first = web_build_without_a_shell();
+        std::fs::write(first.path().join("shell.html"), "first page").unwrap();
+        source.add_web(first.path()).unwrap();
+        let second = web_build_without_a_shell();
+        std::fs::write(second.path().join("nekomata.js"), "second").unwrap();
+        let dir = source.add_web(second.path()).unwrap();
+        assert_eq!(exported_js_from_cache(&source).unwrap(), "second");
+        assert!(!dir.join("shell.html").exists());
+    }
+
+    #[test]
+    fn adding_a_web_template_copies_only_the_templates_files() {
+        let cache = tempdir().unwrap();
+        let build = web_build_without_a_shell();
+        std::fs::write(build.path().join("shell.html"), "page").unwrap();
+        std::fs::write(build.path().join("libnekomata.rlib"), "not for the cache").unwrap();
+        std::fs::create_dir(build.path().join("deps")).unwrap();
+        let dir = dev_source(cache.path()).add_web(build.path()).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["nekomata.js", "nekomata.wasm", "shell.html"]);
+    }
+
+    #[test]
+    fn adding_an_incomplete_web_template_names_the_file_and_keeps_the_earlier_one() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        source.add_web(web_build_without_a_shell().path()).unwrap();
+        for missing in ["nekomata.js", "nekomata.wasm"] {
+            let broken = web_build_without_a_shell();
+            // An older build below doesn't fill in for it.
+            let old_build = broken.path().join("build/out");
+            std::fs::create_dir_all(&old_build).unwrap();
+            std::fs::rename(broken.path().join(missing), old_build.join(missing)).unwrap();
+            let err = source.add_web(broken.path()).unwrap_err().to_string();
+            assert!(err.contains(missing), "got: {err}");
+            assert_eq!(exported_js_from_cache(&source).unwrap(), "fake runtime");
+        }
+    }
+
+    #[test]
+    fn only_a_dev_version_accepts_an_added_web_template() {
+        let cache = tempdir().unwrap();
+        for version in ["9.9.9", "9.9.9-rc.1"] {
+            let source = templates::Source {
+                version: version.into(),
+                ..offline_source(cache.path())
+            };
+            let err = source
+                .add_web(web_build_without_a_shell().path())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(version), "got: {err}");
+            assert!(exported_js_from_cache(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn an_added_web_template_is_listed_and_cleared() {
+        let cache = tempdir().unwrap();
+        let root = cache.path().join("templates");
+        dev_source(cache.path())
+            .add_web(web_build_without_a_shell().path())
+            .unwrap();
+        let listed = templates::cached_templates(&root).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].version, "9.9.9-dev");
+        assert_eq!(listed[0].target, "web");
+        templates::clear_cache(&root).unwrap();
+        assert!(templates::cached_templates(&root).unwrap().is_empty());
     }
 
     #[test]

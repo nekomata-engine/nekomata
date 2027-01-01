@@ -2072,7 +2072,8 @@ pub(crate) enum Command {
     SetPinned(bool),
     /// The selected sample part's **play mode**.
     SetPlayMode(PlayMode),
-    /// Replaces the whole instrument with a factory preset's, locks or not.
+    /// Replaces the whole instrument with a factory preset's, locks or not;
+    /// its parts are new ones, with no locks.
     FactoryPreset(FactoryPreset),
     /// Rolls the selected part's unlocked values from this seed
     /// ([`instrument_roll::randomize`]).
@@ -2080,8 +2081,8 @@ pub(crate) enum Command {
     /// Nudges the same values a little, by amounts drawn from this seed
     /// ([`instrument_roll::mutate`]).
     Mutate(u32),
-    /// Locks or unlocks a value against Randomize and Mutate. Not a patch
-    /// edit: nothing to undo.
+    /// Locks or unlocks a value of the selected part against Randomize and
+    /// Mutate. Not an instrument edit: nothing to undo.
     ToggleLock(Lock),
     /// Adds a second part, a plain `synth.VA` one, and selects it. An
     /// instrument has two parts at most.
@@ -2127,19 +2128,40 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
     patch: InstrumentDoc,
+    /// Which parts `patch`'s two are; the second's means nothing while
+    /// there is one part.
+    parts: [PartId; 2],
     opened: InstrumentDoc,
-    undo: Vec<InstrumentDoc>,
+    undo: Vec<Past>,
     gesture: Option<Gesture>,
-    locks: Vec<Lock>,
+    /// Each locked value, and the part it is of.
+    locks: Vec<(PartId, Lock)>,
+    /// The identity the next new part gets.
+    next_part: PartId,
     at: At,
 }
 
-/// The gesture in progress: the patch before it, and the unsnapped
+/// A part's identity for as long as its document is open, whatever its place
+/// in the instrument: an undo brings the same part back, a pasted or added
+/// one is new. Its locks go by it.
+type PartId = u32;
+
+/// The parts a file is opened with.
+const OPENED_PARTS: [PartId; 2] = [0, 1];
+
+/// The instrument before a gesture, and which parts it had.
+#[derive(Debug, Clone, PartialEq)]
+struct Past {
+    patch: InstrumentDoc,
+    parts: [PartId; 2],
+}
+
+/// The gesture in progress: the instrument before it, and the unsnapped
 /// sweep position of the field being turned, so a slow snapped drag keeps
 /// moving.
 #[derive(Debug, Clone, PartialEq)]
 struct Gesture {
-    before: InstrumentDoc,
+    before: Past,
     turning: Option<(Field, f32)>,
 }
 
@@ -2148,17 +2170,36 @@ impl Document {
     pub(crate) fn new(patch: InstrumentDoc) -> Self {
         Document {
             patch: patch.clone(),
+            parts: OPENED_PARTS,
             opened: patch,
             undo: Vec::new(),
             gesture: None,
             locks: Vec::new(),
+            next_part: OPENED_PARTS[1] + 1,
             at: At::default(),
         }
     }
 
     /// Whether Randomize and Mutate skip the selected part's `lock`.
     pub(crate) fn is_locked(&self, lock: Lock) -> bool {
-        self.locks.contains(&lock)
+        self.locks.contains(&(self.selected_part(), lock))
+    }
+
+    /// The selected part's locks.
+    fn locks(&self) -> Vec<Lock> {
+        let selected = self.selected_part();
+        let of_part = self.locks.iter().filter(|(part, _)| *part == selected);
+        of_part.map(|(_, lock)| *lock).collect()
+    }
+
+    fn selected_part(&self) -> PartId {
+        self.parts[self.at().part]
+    }
+
+    /// Makes the part in place `part` a new one, which has no locks.
+    fn renew_part(&mut self, part: usize) {
+        self.parts[part] = self.next_part;
+        self.next_part += 1;
     }
 
     pub(crate) fn patch(&self) -> &InstrumentDoc {
@@ -2199,7 +2240,7 @@ impl Document {
 
     fn end_gesture(&mut self) {
         if let Some(g) = self.gesture.take()
-            && g.before != self.patch
+            && g.before.patch != self.patch
         {
             self.undo.push(g.before);
         }
@@ -2290,7 +2331,10 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
         Command::Begin => {
             doc.end_gesture();
             doc.gesture = Some(Gesture {
-                before: doc.patch.clone(),
+                before: Past {
+                    patch: doc.patch.clone(),
+                    parts: doc.parts,
+                },
                 turning: None,
             });
         }
@@ -2306,6 +2350,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             }
         }
         Command::ToggleLock(lock) => {
+            let lock = (doc.selected_part(), lock);
             if let Some(i) = doc.locks.iter().position(|l| *l == lock) {
                 doc.locks.remove(i);
             } else {
@@ -2315,7 +2360,8 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
         Command::Undo => {
             doc.end_gesture();
             if let Some(before) = doc.undo.pop() {
-                doc.patch = before;
+                doc.patch = before.patch;
+                doc.parts = before.parts;
             }
         }
         edit => {
@@ -2368,6 +2414,7 @@ fn turn_choice(
 /// Applies an edit inside the open gesture.
 fn change(doc: &mut Document, edit: Command) {
     let at = doc.at();
+    let locks = doc.locks();
     let p = &mut doc.patch;
     match edit {
         Command::Set(field, value) => p.set_at(at, field, value),
@@ -2490,6 +2537,7 @@ fn change(doc: &mut Document, edit: Command) {
                     .list_modulators()
                     .expect("the short form has room for its level envelope");
                 p.second = Some(plain);
+                doc.renew_part(1);
                 doc.at = At { part: 1, slot: 0 };
             }
         }
@@ -2502,6 +2550,7 @@ fn change(doc: &mut Document, edit: Command) {
                 0 => p.first = *copied,
                 _ => p.second = Some(*copied),
             }
+            doc.renew_part(part);
             doc.at = At { part, slot: 0 };
         }
         Command::RemovePart => {
@@ -2509,11 +2558,15 @@ fn change(doc: &mut Document, edit: Command) {
                 && at.part == 0
             {
                 p.first = second;
+                doc.parts[0] = doc.parts[1];
             }
             p.fold_lone_pan();
             doc.at = At::default();
         }
-        Command::Revert => *p = doc.opened.clone(),
+        Command::Revert => {
+            *p = doc.opened.clone();
+            doc.parts = OPENED_PARTS;
+        }
         Command::FactoryPreset(preset) => {
             *p = open_in(preset.text, None).unwrap_or_else(|e| {
                 panic!(
@@ -2522,9 +2575,11 @@ fn change(doc: &mut Document, edit: Command) {
                     preset.name
                 )
             });
+            doc.renew_part(0);
+            doc.renew_part(1);
         }
-        Command::Randomize(seed) => instrument_roll::randomize(p, at, &doc.locks, seed),
-        Command::Mutate(seed) => instrument_roll::mutate(p, at, &doc.locks, seed),
+        Command::Randomize(seed) => instrument_roll::randomize(p, at, &locks, seed),
+        Command::Mutate(seed) => instrument_roll::mutate(p, at, &locks, seed),
         Command::Begin
         | Command::End
         | Command::Undo

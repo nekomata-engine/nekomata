@@ -688,6 +688,69 @@ mod tests {
         assert!(!apply(doc, Command::ToggleLock(lock)).is_locked(lock));
     }
 
+    /// The document after `commands` on `doc`.
+    fn after(doc: &Document, commands: &[Command]) -> Document {
+        commands.iter().cloned().fold(doc.clone(), apply)
+    }
+
+    /// Whether each part of `doc` has its transpose locked.
+    fn transposes_locked(doc: &Document) -> Vec<bool> {
+        (0..doc.patch().part_count())
+            .map(|part| after(doc, &[Command::SelectPart(part)]).is_locked(TRANSPOSE))
+            .collect()
+    }
+
+    const TRANSPOSE: Lock = Lock::Field(Field::Transpose);
+
+    #[test]
+    fn a_lock_keeps_the_value_of_its_own_part_only() {
+        let doc = document(TWO_PARTS, &[Command::ToggleLock(TRANSPOSE)]);
+        assert_eq!(transposes_locked(&doc), [true, false]);
+        let rolled = after(&doc, &[Command::SelectPart(1), Command::Randomize(11)]);
+        assert_ne!(rolled.patch().part(1).transpose, 7.0);
+        // Unlocking the other part's leaves this one locked.
+        let toggle = Command::ToggleLock(TRANSPOSE);
+        let doc = after(&doc, &[Command::SelectPart(1), toggle.clone(), toggle]);
+        assert_eq!(transposes_locked(&doc), [true, false]);
+    }
+
+    #[test]
+    fn a_lock_stays_with_its_part_when_the_other_is_removed_and_through_undo() {
+        let locked = document(
+            TWO_PARTS,
+            &[Command::SelectPart(1), Command::ToggleLock(TRANSPOSE)],
+        );
+        // The second part becomes the first, and keeps its lock.
+        let alone = after(&locked, &[Command::SelectPart(0), Command::RemovePart]);
+        assert_eq!(transposes_locked(&alone), [true]);
+        let back = after(&alone, &[Command::Undo]);
+        assert_eq!(transposes_locked(&back), [false, true]);
+        let reverted = after(&alone, &[Command::Revert]);
+        assert_eq!(transposes_locked(&reverted), [false, true]);
+        let removed = after(&locked, &[Command::RemovePart]);
+        assert_eq!(transposes_locked(&removed), [false]);
+    }
+
+    #[test]
+    fn a_part_that_is_pasted_or_added_starts_unlocked() {
+        let doc = document(TWO_PARTS, &[Command::ToggleLock(TRANSPOSE)]);
+        let copied = Box::new(doc.patch().part(1).clone());
+        let pasted = after(&doc, &[Command::PastePart(copied)]);
+        assert_eq!(transposes_locked(&pasted), [false, false]);
+        let undone = after(&pasted, &[Command::Undo]);
+        assert_eq!(transposes_locked(&undone), [true, false]);
+        // A part added where a locked one was.
+        let both = after(
+            &doc,
+            &[Command::SelectPart(1), Command::ToggleLock(TRANSPOSE)],
+        );
+        let added = after(&both, &[Command::RemovePart, Command::AddPart]);
+        assert_eq!(transposes_locked(&added), [true, false]);
+        let preset = super::super::factory_presets::library()[0];
+        let replaced = after(&both, &[Command::FactoryPreset(preset)]);
+        assert!(!transposes_locked(&replaced).contains(&true));
+    }
+
     #[test]
     fn a_roll_is_the_same_for_a_seed_and_one_undo_takes_it_back() {
         for part in [0, 1] {

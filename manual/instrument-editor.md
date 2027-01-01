@@ -179,6 +179,10 @@ selected encoder's value, to keep that value as it is. The padlocks are:
   ADSR its sustain;
 - in MODULATORS, with the PITCH envelope selected: its amount and the time it takes.
 
+A padlock belongs to its part: locking a value on PART 1 leaves PART 2 free. It stays
+locked while the instrument is open, also when you remove the other part or undo. A part
+you paste or add, or that a preset brings, starts unlocked.
+
 A part without a PITCH envelope has a **new envelope** padlock in PITCH instead, while a
 modulator slot is free. Lock it, and Randomize adds none.
 

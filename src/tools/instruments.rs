@@ -51,11 +51,10 @@
 //!
 //! Preset, left of Play on the name row, opens the same picker to replace
 //! the open instrument, in one undo step. Randomize and Mutate, right of
-//! the encoders, roll the unlocked fields, model and shape of the
-//! instrument and selected part.
-//! Each has a padlock on its own drawing of the [`screen`], in its
-//! colour; a click (or L for the selected encoder's field) locks it
-//! against them.
+//! the encoders, roll the selected part's sound
+//! ([`instrument_roll`](super::instrument_roll)). Each value they roll has
+//! a padlock on its own drawing of the [`screen`], in its colour; a click
+//! (or L for the selected encoder's) locks it against them.
 
 mod layout;
 mod screen;
@@ -68,9 +67,9 @@ use super::factory_presets::{self, FactoryPreset};
 use super::factory_words;
 use super::instrument_banks::{self, Selection, View};
 use super::instrument_doc::{
-    self, Command, Document, Field, InstrumentDoc, InstrumentKind, Lock, ModChoice, PartDoc,
-    SyxImport,
+    self, Command, Document, Field, InstrumentDoc, InstrumentKind, ModChoice, PartDoc, SyxImport,
 };
+use super::instrument_roll::Lock;
 use super::piano::{self, Piano};
 use super::pitch;
 use super::samples::ProjectSamples;
@@ -1026,12 +1025,15 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         && state.picker.is_none()
         && rl.is_key_pressed(KeyboardKey::KEY_L)
         && let Some(field) = state.banks.field(&view)
+        && let Some(lock) = state.doc().and_then(|doc| Lock::of(doc, field))
     {
-        state.run(Command::ToggleLock(Lock::Field(field)));
+        state.run(Command::ToggleLock(lock));
     }
     if state.picker.is_none()
         && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(lock) = screen::lock_at(rl.get_mouse_position(), view.sample)
+        && let Some(doc) = state.doc()
+        && let Some(lock) =
+            screen::lock_at(rl.get_mouse_position(), doc.patch().part(doc.at().part))
     {
         state.run(Command::ToggleLock(lock));
     }

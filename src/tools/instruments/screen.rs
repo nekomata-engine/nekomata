@@ -7,7 +7,8 @@
 //! field's padlock on its own drawing.
 
 use super::super::instrument_banks::Element;
-use super::super::instrument_doc::{Document, Field, Lock, PartDoc};
+use super::super::instrument_doc::{Document, Field, PartDoc};
+use super::super::instrument_roll::Lock;
 use super::super::scope;
 use super::super::theme;
 use super::super::waveform::{Marks, Waveform};
@@ -51,8 +52,8 @@ const LOCK_SIZE: f32 = 22.0;
 const LOCK_STEP: f32 = LOCK_SIZE + 4.0;
 
 /// The locks on each drawing, left to right: the model and its controls
-/// on the source; the shape, the envelope times and `volume` (its height) on the
-/// envelope; `freq` and the slide on the pitch curve.
+/// on the source; the level envelope's shape and times on the envelope;
+/// the transpose and the pitch envelope on the pitch curve.
 const LOCK_ROWS: [(Rectangle, &[Lock]); 3] = [
     (
         SOURCE_BOX,
@@ -67,31 +68,28 @@ const LOCK_ROWS: [(Rectangle, &[Lock]); 3] = [
         ENV_BOX,
         &[
             Lock::Shape,
-            Lock::Field(Field::Attack),
-            Lock::Field(Field::Hold),
-            Lock::Field(Field::Decay),
-            Lock::Field(Field::Sustain),
-            Lock::Field(Field::Release),
-            Lock::Field(Field::Volume),
+            Lock::Level(Field::ModAttack),
+            Lock::Level(Field::ModHold),
+            Lock::Level(Field::ModDecay),
+            Lock::Level(Field::ModSustain),
+            Lock::Level(Field::ModRelease),
         ],
     ),
     (
         PITCH_BOX,
         &[
-            Lock::Field(Field::Freq),
-            Lock::Field(Field::Slide),
-            Lock::Field(Field::SlideMs),
+            Lock::PitchTime,
+            Lock::PitchAmount,
+            Lock::Field(Field::Transpose),
         ],
     ),
 ];
 
-/// Every padlock and where it sits: a row in the top right corner of its
-/// drawing. A `sample` part has none on its source: Randomize and Mutate
-/// keep its sample, and it has no model controls.
-pub(super) fn lock_spots(sample: bool) -> Vec<(Lock, Rectangle)> {
+/// Every padlock `part` has ([`Lock::applies_to`]) and where it sits: a
+/// row in the top right corner of its drawing.
+pub(super) fn lock_spots(part: &PartDoc) -> Vec<(Lock, Rectangle)> {
     LOCK_ROWS
         .iter()
-        .filter(|(r, _)| !(sample && *r == SOURCE_BOX))
         .flat_map(|(r, locks)| {
             let x0 = r.x + r.width - locks.len() as f32 * LOCK_STEP;
             locks.iter().enumerate().map(move |(i, lock)| {
@@ -99,23 +97,25 @@ pub(super) fn lock_spots(sample: bool) -> Vec<(Lock, Rectangle)> {
                 (*lock, Rectangle::new(x, r.y + 2.0, LOCK_SIZE, LOCK_SIZE))
             })
         })
+        .filter(|(lock, _)| lock.applies_to(part))
         .collect()
 }
 
-/// The padlock under `point` on a part that plays a `sample` or not, if
-/// any.
-pub(super) fn lock_at(point: Vector2, sample: bool) -> Option<Lock> {
-    lock_spots(sample)
+/// `part`'s padlock under `point`, if any.
+pub(super) fn lock_at(point: Vector2, part: &PartDoc) -> Option<Lock> {
+    lock_spots(part)
         .into_iter()
         .find(|(_, r)| r.check_collision_point_rec(point))
         .map(|(lock, _)| lock)
 }
 
-/// A padlock's colour: its field's, or the text colour for the model and
-/// the shape, which aren't fields.
+/// A padlock's colour: its field's on the drawing, or the text colour for
+/// the model and the shape, which aren't fields.
 fn lock_color(lock: Lock) -> Color {
     match lock {
-        Lock::Field(field) => field.color(),
+        Lock::Field(field) | Lock::Level(field) => field.color(),
+        Lock::PitchAmount => Field::Slide.color(),
+        Lock::PitchTime => Field::SlideMs.color(),
         Lock::Model | Lock::Shape => theme::TEXT,
     }
 }
@@ -159,7 +159,7 @@ pub(super) fn draw(
     let r = Rectangle::new(r.x - 6.0, r.y - 6.0, r.width + 12.0, r.height + 12.0);
     d.draw_rectangle_rounded_lines_ex(r, 0.08, 6, 2.0, theme::TEXT);
 
-    for (lock, r) in lock_spots(part.sample.is_some()) {
+    for (lock, r) in lock_spots(part) {
         // A black backing keeps the padlock readable over the drawing.
         d.draw_rectangle_rec(r, Color::BLACK);
         draw_padlock(d, r, lock_color(lock), doc.is_locked(lock));
@@ -599,18 +599,19 @@ mod tests {
             Lock::Model | Lock::Field(Field::Harmonics | Field::Timbre | Field::Morph) => {
                 SOURCE_BOX
             }
-            Lock::Field(Field::Freq | Field::Slide | Field::SlideMs) => PITCH_BOX,
-            Lock::Shape
-            | Lock::Field(
-                Field::Attack
-                | Field::Hold
-                | Field::Decay
-                | Field::Sustain
-                | Field::Release
-                | Field::Volume,
-            ) => ENV_BOX,
+            Lock::Field(Field::Transpose) | Lock::PitchAmount | Lock::PitchTime => PITCH_BOX,
+            Lock::Shape | Lock::Level(_) => ENV_BOX,
             Lock::Field(other) => panic!("{other:?} has no padlock"),
         }
+    }
+
+    fn part(text: &str) -> PartDoc {
+        crate::tools::instrument_doc::load(text).unwrap().first
+    }
+
+    /// A part that has every padlock.
+    fn model_part() -> PartDoc {
+        part("return { model = synth.VA, slide = 5 }")
     }
 
     fn inside(inner: Rectangle, outer: Rectangle) -> bool {
@@ -621,14 +622,15 @@ mod tests {
     }
 
     fn every_lock() -> Vec<Lock> {
-        let mut locks = vec![Lock::Model, Lock::Shape];
-        locks.extend(Field::ROLLED.map(Lock::Field));
+        let mut locks = vec![Lock::Model, Lock::Shape, Lock::PitchAmount, Lock::PitchTime];
+        locks.extend(Lock::FIELDS.map(Lock::Field));
+        locks.extend(Lock::LEVEL.map(Lock::Level));
         locks
     }
 
     #[test]
     fn every_lock_sits_once_on_its_own_drawing() {
-        let spots = lock_spots(false);
+        let spots = lock_spots(&model_part());
         for lock in every_lock() {
             let mine: Vec<Rectangle> = spots
                 .iter()
@@ -646,7 +648,7 @@ mod tests {
 
     #[test]
     fn padlocks_do_not_overlap() {
-        let spots = lock_spots(false);
+        let spots = lock_spots(&model_part());
         for (i, (a, ra)) in spots.iter().enumerate() {
             for (b, rb) in &spots[i + 1..] {
                 assert!(!ra.check_collision_recs(rb), "{a:?} overlaps {b:?}");
@@ -654,26 +656,37 @@ mod tests {
         }
     }
 
+    fn centre(r: Rectangle) -> Vector2 {
+        Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
     #[test]
     fn a_click_on_a_padlock_finds_its_lock() {
-        for (lock, r) in lock_spots(false) {
-            let centre = Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
-            assert_eq!(lock_at(centre, false), Some(lock));
+        let part = model_part();
+        for (lock, r) in lock_spots(&part) {
+            assert_eq!(lock_at(centre(r), &part), Some(lock));
         }
         let source_bottom_left =
             Vector2::new(SOURCE_BOX.x + 4.0, SOURCE_BOX.y + SOURCE_BOX.height - 4.0);
-        assert_eq!(lock_at(source_bottom_left, false), None);
+        assert_eq!(lock_at(source_bottom_left, &part), None);
     }
 
     #[test]
     fn a_sample_part_has_no_padlock_on_its_source() {
-        let spots = lock_spots(true);
-        assert!(spots.iter().all(|(_, r)| !inside(*r, SOURCE_BOX)));
-        for (lock, r) in lock_spots(false) {
-            let centre = Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+        let sample = part("return { sample = \"kick\", slide = 5 }");
+        for (lock, r) in lock_spots(&model_part()) {
             let on_source = inside(r, SOURCE_BOX);
-            assert_eq!(lock_at(centre, true).is_none(), on_source, "{lock:?}");
+            let found = lock_at(centre(r), &sample);
+            assert_eq!(found.is_none(), on_source, "{lock:?}");
         }
+    }
+
+    #[test]
+    fn a_part_without_a_pitch_envelope_has_no_padlock_for_its_time() {
+        let still = part("return { model = synth.VA }");
+        let locks: Vec<Lock> = lock_spots(&still).into_iter().map(|(l, _)| l).collect();
+        assert!(!locks.contains(&Lock::PitchTime));
+        assert!(locks.contains(&Lock::PitchAmount));
     }
 
     #[test]

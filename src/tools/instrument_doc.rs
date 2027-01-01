@@ -46,9 +46,9 @@
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::factory_presets::FactoryPreset;
+use super::instrument_roll::{self, Lock};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts, clamp_pan};
-use crate::effect::Xorshift32;
 use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
@@ -140,24 +140,6 @@ pub(crate) enum Field {
 }
 
 impl Field {
-    /// The fields Randomize and Mutate roll: the selected part's model
-    /// controls, the instrument's pitch and volume, and the part's flat
-    /// envelope and slide.
-    pub(crate) const ROLLED: [Field; 12] = [
-        Field::Harmonics,
-        Field::Timbre,
-        Field::Morph,
-        Field::Freq,
-        Field::Volume,
-        Field::Attack,
-        Field::Hold,
-        Field::Decay,
-        Field::Sustain,
-        Field::Release,
-        Field::Slide,
-        Field::SlideMs,
-    ];
-
     /// Every field.
     #[cfg(test)]
     pub(crate) const ALL: [Field; 38] = [
@@ -832,7 +814,7 @@ impl InstrumentDoc {
         }
     }
 
-    fn part_mut(&mut self, i: usize) -> &mut PartDoc {
+    pub(super) fn part_mut(&mut self, i: usize) -> &mut PartDoc {
         match (i, &mut self.second) {
             (1, Some(second)) => second,
             _ => &mut self.first,
@@ -1143,7 +1125,7 @@ impl ModChoice {
 
     /// `m` made this kind, keeping its aim, and an envelope's times when
     /// it stays an envelope.
-    fn reshape(self, m: ModSpec) -> ModSpec {
+    pub(super) fn reshape(self, m: ModSpec) -> ModSpec {
         let kind = match (self, m.kind) {
             (ModChoice::Envelope(shape), ModKind::Envelope { shape: from, env }) => {
                 let release_ms = reshaped_release(from, shape, env.release_ms);
@@ -2125,13 +2107,13 @@ pub(crate) enum Command {
     SetPlayMode(PlayMode),
     /// Replaces the whole instrument with a factory preset's, locks or not.
     FactoryPreset(FactoryPreset),
-    /// Sets every unlocked field, the model and the envelope shape, to a
-    /// random value drawn from this seed.
+    /// Rolls the selected part's unlocked values from this seed
+    /// ([`instrument_roll::randomize`]).
     Randomize(u32),
-    /// Nudges every unlocked numeric field a little along its sweep, by
-    /// amounts drawn from this seed. Model and shape stay.
+    /// Nudges the same values a little, by amounts drawn from this seed
+    /// ([`instrument_roll::mutate`]).
     Mutate(u32),
-    /// Locks or unlocks a field against Randomize and Mutate. Not a patch
+    /// Locks or unlocks a value against Randomize and Mutate. Not a patch
     /// edit: nothing to undo.
     ToggleLock(Lock),
     /// Adds a second part, a copy of the first, and selects it. An
@@ -2170,18 +2152,8 @@ pub(crate) enum Command {
     Revert,
 }
 
-/// What a lock keeps Randomize and Mutate off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Lock {
-    /// The selected part's model.
-    Model,
-    /// The envelope shape (Mutate never changes it anyway).
-    Shape,
-    Field(Field),
-}
-
 /// A patch being edited: the [`InstrumentDoc`] plus its undo history, the
-/// state "revert to saved" goes back to, and the locked fields.
+/// state "revert to saved" goes back to, and the locked values.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
     patch: InstrumentDoc,
@@ -2305,6 +2277,9 @@ impl super::editor_file::Kind for InstrumentKind {
         doc.patch()
     }
     fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
+        if matches!(command, Command::Randomize(_) | Command::Mutate(_)) {
+            instrument_roll::check(doc)?;
+        }
         *doc = apply(doc.clone(), command);
         Ok(())
     }
@@ -2559,8 +2534,8 @@ fn change(doc: &mut Document, edit: Command) {
                 )
             });
         }
-        Command::Randomize(seed) => randomize(p, at, &doc.locks, seed),
-        Command::Mutate(seed) => mutate(p, at, &doc.locks, seed),
+        Command::Randomize(seed) => instrument_roll::randomize(p, at, &doc.locks, seed),
+        Command::Mutate(seed) => instrument_roll::mutate(p, at, &doc.locks, seed),
         Command::Begin
         | Command::End
         | Command::Undo
@@ -2620,84 +2595,6 @@ fn reset_value(field: Field) -> f32 {
 /// The modulator `at` points to, if its part has one there.
 fn selected_mod(p: &mut InstrumentDoc, at: At) -> Option<&mut ModSpec> {
     p.part_mut(at.part).mods.as_mut()?.get_mut(at.slot)
-}
-
-/// The part of a field's sweep Randomize draws from, so a roll stays
-/// playable: short envelopes, a mid-range pitch, an audible volume.
-fn random_range(field: Field) -> (f32, f32) {
-    match field {
-        Field::Harmonics | Field::Timbre | Field::Morph | Field::Sustain | Field::Slide => {
-            (0.0, 1.0)
-        }
-        // MIDI 48 to 96 (C3 to C7) on the C1 to C8 sweep.
-        Field::Freq => (24.0 / 84.0, 72.0 / 84.0),
-        Field::Volume => (0.5, 1.0),
-        // 0 to 180 ms.
-        Field::Attack | Field::Hold => (0.0, 0.3),
-        // 20 to 720 ms.
-        Field::Decay | Field::Release | Field::SlideMs => (0.1, 0.6),
-        // Not rolled (see `Field::ROLLED`): the whole sweep.
-        _ => (0.0, 1.0),
-    }
-}
-
-/// How far Mutate moves a field at most, in sweep positions.
-const MUTATE_SWEEP: f32 = 0.06;
-
-/// Randomize: every draw is taken whether or not its field is locked, so
-/// locking one field doesn't change what the others roll.
-fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
-    let mut rng = Xorshift32::new(seed);
-    let before = (p.part(at.part).shape, p.part(at.part).release);
-    // Half the rolls have no slide.
-    let slides = rng.next_f32() < 0.5;
-    for field in Field::ROLLED {
-        let (lo, hi) = random_range(field);
-        let n = lo + rng.next_f32() * (hi - lo);
-        if locks.contains(&Lock::Field(field)) {
-            continue;
-        }
-        let v = match field {
-            Field::Slide if !slides => 0.0,
-            _ => field.scale().value_at(n, true),
-        };
-        p.set_at(at, field, v);
-    }
-    let shapes = ModShape::LUA_CONSTS;
-    let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
-    if !locks.contains(&Lock::Shape) {
-        p.part_mut(at.part).set_shape(shape);
-    }
-    // The rolled release is an ADSR's.
-    let part = p.part_mut(at.part);
-    if part.shape != ModShape::Adsr {
-        part.release = reshaped_release(before.0, part.shape, before.1);
-    }
-    // Drawn last: a small seed's first draws are small.
-    let models = Model::ALL;
-    let model = models[(rng.next_f32() * models.len() as f32) as usize % models.len()];
-    // A sample part keeps playing its sample: the file is the author's.
-    if !locks.contains(&Lock::Model) && p.part(at.part).sample.is_none() {
-        p.part_mut(at.part).model = model;
-    }
-}
-
-/// Mutate: like [`randomize`], draws for locked fields too. A patch
-/// without a slide keeps none, and only an ADSR's release moves.
-fn mutate(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
-    let mut rng = Xorshift32::new(seed);
-    for field in Field::ROLLED {
-        let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
-        if locks.contains(&Lock::Field(field))
-            || (field == Field::Slide && p.part(at.part).slide == 0.0)
-            || (field == Field::Release && p.part(at.part).shape != ModShape::Adsr)
-        {
-            continue;
-        }
-        let scale = field.scale();
-        let n = scale.to_n(p.get_at(at, field)) + nudge;
-        p.set_at(at, field, scale.value_at(n, false));
-    }
 }
 
 #[cfg(test)]
@@ -3797,139 +3694,6 @@ return {
         doc
     }
 
-    #[test]
-    fn randomize_is_deterministic_for_a_seed() {
-        let a = edit(AHD_FILE, &[Command::Randomize(7)]);
-        assert_eq!(a, edit(AHD_FILE, &[Command::Randomize(7)]));
-        assert_ne!(a, edit(AHD_FILE, &[Command::Randomize(8)]));
-        assert_ne!(a, AHD_FILE);
-    }
-
-    #[test]
-    fn randomize_rolls_every_unlocked_field_and_the_model() {
-        let before = load(AHD_FILE).unwrap();
-        let rolls: Vec<InstrumentDoc> = (0..20)
-            .map(|seed| {
-                document(AHD_FILE, &[Command::Randomize(seed)])
-                    .patch()
-                    .clone()
-            })
-            .collect();
-        for field in Field::ROLLED {
-            let moved = rolls.iter().filter(|r| r.get(field) != before.get(field));
-            if field == Field::Release {
-                // Only an ADSR shows a release, so only its rolls.
-                let adsr = rolls.iter().filter(|r| r.first.shape == ModShape::Adsr);
-                assert_eq!(moved.count(), adsr.count());
-                continue;
-            }
-            assert!(moved.count() >= 10, "{field:?} rarely moves");
-        }
-        assert!(
-            rolls
-                .iter()
-                .filter(|r| r.first.model != before.first.model)
-                .count()
-                >= 10
-        );
-    }
-
-    #[test]
-    fn randomize_rolls_the_envelope_shape_unless_it_is_locked() {
-        let shapes = |setup: &[Command]| -> Vec<ModShape> {
-            (0..30)
-                .map(|seed| {
-                    let mut commands = setup.to_vec();
-                    commands.push(Command::Randomize(seed));
-                    document(AHD_FILE, &commands).patch().first.shape
-                })
-                .collect()
-        };
-        let free = shapes(&[]);
-        for shape in [ModShape::Ahd, ModShape::Adsr, ModShape::Drum] {
-            assert!(free.contains(&shape), "{shape:?} never rolls");
-        }
-        let locked = shapes(&[Command::ToggleLock(Lock::Shape)]);
-        assert!(locked.iter().all(|s| *s == ModShape::Ahd));
-    }
-
-    #[test]
-    fn mutate_is_deterministic_for_a_seed() {
-        let a = edit(AHD_FILE, &[Command::Mutate(7)]);
-        assert_eq!(a, edit(AHD_FILE, &[Command::Mutate(7)]));
-        assert_ne!(a, edit(AHD_FILE, &[Command::Mutate(8)]));
-        assert_ne!(a, AHD_FILE);
-    }
-
-    #[test]
-    fn mutate_only_nudges_each_field_along_its_sweep() {
-        let before = load(AHD_FILE).unwrap();
-        for seed in 0..50 {
-            let after = document(AHD_FILE, &[Command::Mutate(seed)]).patch().clone();
-            assert_eq!(after.first.model, before.first.model);
-            assert_eq!(after.first.shape, before.first.shape);
-            for field in Field::ROLLED {
-                let scale = field.scale();
-                let moved = (scale.to_n(after.get(field)) - scale.to_n(before.get(field))).abs();
-                assert!(moved <= 0.1, "{field:?} moved {moved} with seed {seed}");
-            }
-        }
-    }
-
-    #[test]
-    fn randomize_and_mutate_never_change_a_locked_field() {
-        let before = load(AHD_FILE).unwrap();
-        let locked = [Field::Freq, Field::Decay, Field::Slide];
-        let mut setup: Vec<Command> = locked
-            .iter()
-            .map(|&f| Command::ToggleLock(Lock::Field(f)))
-            .collect();
-        setup.push(Command::ToggleLock(Lock::Model));
-        setup.push(Command::ToggleLock(Lock::Shape));
-        for seed in 0..50 {
-            for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
-                let mut commands = setup.clone();
-                commands.extend([roll.clone(), roll.clone(), roll.clone()]);
-                let after = document(AHD_FILE, &commands).patch().clone();
-                assert_eq!(after.first.model, before.first.model, "{roll:?}");
-                assert_eq!(after.first.shape, before.first.shape, "{roll:?}");
-                for field in locked {
-                    assert_eq!(after.get(field), before.get(field), "{field:?} {roll:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_lock_toggles_and_shows_on_the_document() {
-        let lock = Lock::Field(Field::Volume);
-        let doc = document(AHD_FILE, &[Command::ToggleLock(lock)]);
-        assert!(doc.is_locked(lock));
-        assert!(!doc.is_locked(Lock::Model));
-        assert!(!doc.can_undo(), "a lock isn't an instrument edit");
-        let doc = apply(doc, Command::ToggleLock(lock));
-        assert!(!doc.is_locked(lock));
-    }
-
-    #[test]
-    fn locking_a_field_leaves_the_others_rolls_alone() {
-        let free = document(AHD_FILE, &[Command::Randomize(11)])
-            .patch()
-            .clone();
-        let locked = document(
-            AHD_FILE,
-            &[
-                Command::ToggleLock(Lock::Field(Field::Timbre)),
-                Command::Randomize(11),
-            ],
-        )
-        .patch()
-        .clone();
-        for field in Field::ROLLED.into_iter().filter(|f| *f != Field::Timbre) {
-            assert_eq!(locked.get(field), free.get(field), "{field:?}");
-        }
-    }
-
     /// The factory preset `name`.
     fn factory(name: &str) -> FactoryPreset {
         *super::super::factory_presets::library()
@@ -3954,7 +3718,7 @@ return {
         let doc = document(
             AHD_FILE,
             &[
-                Command::ToggleLock(Lock::Field(Field::Freq)),
+                Command::ToggleLock(Lock::Field(Field::Timbre)),
                 Command::FactoryPreset(factory("fx_jump")),
             ],
         );

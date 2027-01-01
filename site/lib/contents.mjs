@@ -1,4 +1,4 @@
-// Reads a manual made of chapters: NEKOMATA_MANUAL.md is its contents page,
+// Reads the manual: NEKOMATA_MANUAL.md is its contents page,
 // and each chapter is a file in manual/. README.md says how the contents page
 // is written.
 

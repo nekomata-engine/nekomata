@@ -266,7 +266,7 @@ export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   const toc = chapter.toc.filter((t) => t.depth === 2);
   return page({
     title: chapter.title,
-    description: chapter.blurb || `${chapter.title}, from the Nekomata manual.`,
+    description: chapter.blurb,
     prefix: "../",
     here: "manual",
     version,
@@ -274,7 +274,7 @@ export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   ${sidebar(groups, chapter.slug)}${moved && forwardScript(moved)}
   <article>
     <h1 id="${chapter.id}">${chapter.title}</h1>
-    ${chapter.blurb && html`<p class="lead">${chapter.blurb}</p>`}
+    <p class="lead">${chapter.blurb}</p>
     ${toc.length > 1 && html`<nav class="toc" aria-label="On this page">${toc.map((t) => html`<a href="#${t.id}">${t.text}</a>`)}</nav>`}
     ${chapter.visual && VISUALS[chapter.visual]({ sounds, prefix: "../" })}
     ${chapter.games.length > 0 && html`<aside class="try"><h2>Examples</h2><ul class="cards small">${chapter.games.map((g) => card(g, "../"))}</ul></aside>`}

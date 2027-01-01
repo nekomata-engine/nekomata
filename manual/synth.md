@@ -272,9 +272,18 @@ Every modulator takes these, both optional:
 An envelope also takes `shape`, `attack`, `hold`, `decay`, `sustain` and
 `release`, with the meaning and defaults they have in [Sound
 options](#sound-options). A `hold` of `synth.FOREVER` (the same as `math.huge`)
-never ends. An instrument file can hold it: the instrument editor writes it when
-it turns a slide into a modulator, so that the pitch stays where the slide took
-it.
+never ends. An instrument file can hold it: a slide becomes a modulator with such
+a `hold`, so that the pitch stays where the slide took it. The instrument editor
+writes it when it opens an older file and you edit it, and so does
+`nekomata migrate` ([Migrating from the short
+form](migrating.md#migrating-from-the-short-form-in-instrument-files)).
+
+An envelope on `LEVEL` can also have a `model_gate` (number): how many ms after the
+part starts its model is released, however long the note is. Without it, the model
+is held until the note ends. Only a model with a sound to sustain notices, such as
+a brass voice of `synth.SIX_OP`, or a part with a low-pass gate. It is how an
+instrument file writes the envelope a [struck model](models.md#struck-models) has
+by default. On another `dest`, or on an LFO, it is an error.
 
 An **LFO** is a modulator with an `lfo` field. It repeats for as long as the
 part sounds, and starts its cycle with the note. It moves its `dest` by up to

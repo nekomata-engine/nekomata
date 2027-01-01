@@ -213,7 +213,7 @@ pub(super) struct State {
     copied: Option<PartDoc>,
     /// The factory preset last picked, which the picker marks: an index
     /// into [`factory_presets::library`].
-    last_preset: Option<usize>,
+    last_factory_preset: Option<usize>,
     /// The factory preset picked for New during [`draw`], created after it.
     new_from: Option<usize>,
     /// Whether Dup was clicked this frame.
@@ -268,7 +268,7 @@ impl State {
             piano: Piano::new(),
             piano_voices: Vec::new(),
             copied: None,
-            last_preset: None,
+            last_factory_preset: None,
             new_from: None,
             dup_clicked: false,
             delete_clicked: false,
@@ -332,7 +332,7 @@ impl State {
 
     /// Preset: opens the factory preset picker to replace the open
     /// instrument. A toast says why when there is none to change.
-    fn press_preset(&mut self) {
+    fn press_factory_preset(&mut self) {
         if let Some(reason) = self.edit_refusal() {
             self.toast = Some(reason);
             return;
@@ -368,7 +368,7 @@ impl State {
                 let project = self.files.kind_mut().project.clone();
                 instrument_doc::load_in(&text, project.as_deref())
                     .ok()
-                    .map(|patch| (0, patch.first))
+                    .map(|instrument| (0, instrument.first))
             }
             (None, None) => None,
         };
@@ -415,7 +415,7 @@ impl State {
     /// Picks factory preset `i` of the library, for what the open picker
     /// is for: [`after_draw`] creates the file or replaces the instrument.
     fn pick_factory_preset(&mut self, i: usize) {
-        self.last_preset = Some(i);
+        self.last_factory_preset = Some(i);
         match self.picker {
             Some(Picker::NewFrom) => self.new_from = Some(i),
             Some(Picker::ReplaceWith) => self.replace_instrument(i),
@@ -1130,8 +1130,8 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     }
     arrow_input(rl, state, &view, shift);
 
-    let knobs = live_knobs(state, &view);
-    for (field, action) in state.encoders.update(rl, &knobs, encoder::SMALL_RADIUS) {
+    let live = live_encoders(state, &view);
+    for (field, action) in state.encoders.update(rl, &live, encoder::SMALL_RADIUS) {
         state.selection.pick(field, &view);
         match action {
             Action::Begin => {
@@ -1231,7 +1231,7 @@ fn end_arrow_turn(state: &mut State) {
 
 /// The encoders that take the mouse: those that aren't greyed out, and none
 /// under an open picker, which covers some of them.
-fn live_knobs(state: &State, view: &View) -> Vec<(Field, Vector2)> {
+fn live_encoders(state: &State, view: &View) -> Vec<(Field, Vector2)> {
     if state.picker.is_some() {
         return Vec::new();
     }
@@ -1318,9 +1318,8 @@ pub(super) fn after_draw(state: &mut State) {
 }
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
-    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let text = |d: &mut RaylibDrawHandle, s: &str, x: f32, y: f32, color: Color| {
-        d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
+        d.draw_text_ex(font, s, Vector2::new(x, y), TEXT_SIZE, 0.0, color);
     };
 
     d.gui_panel(Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H), "");
@@ -1390,7 +1389,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     // A rename takes the row up to Undo: New and Dup open it, so it often
     // holds a long generated name.
     if state.renaming.is_none() {
-        draw_preset(d, state);
+        draw_factory_preset(d, state);
         draw_play(d, state);
     }
     draw_file_buttons(d, state);
@@ -1440,7 +1439,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         draw_readout(d, font, doc, field);
     }
     sections::draw(d, font, state, doc);
-    sections::draw_knobs(d, font, doc, state.selection.field(&view));
+    sections::draw_encoders(d, font, doc, state.selection.field(&view));
     sections::draw_locks(d, font, doc);
 
     // Undo and Revert, top right beside the instrument's name.
@@ -1556,14 +1555,13 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document) {
 /// The name and value of `field`, whose encoder is turned or hovered, in the
 /// middle of the part row's [`readout`].
 fn draw_readout(d: &mut RaylibDrawHandle, font: &Font, doc: &Document, field: Field) {
-    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let s = format!("{}  {}", field.label(), sections::value_text(doc, field));
     let s = cut(&s, (readout().width / LETTER_W) as usize);
     let r = readout();
-    let width = font.measure_text(&s, LARGE, 0.0).x;
+    let width = font.measure_text(&s, TEXT_SIZE, 0.0).x;
     let x = (r.x + (r.width - width) / 2.0).max(r.x).round();
-    let y = r.y + ((r.height - LARGE) / 2.0).round();
-    d.draw_text_ex(font, &s, Vector2::new(x, y), LARGE, 0.0, field.color());
+    let y = r.y + ((r.height - TEXT_SIZE) / 2.0).round();
+    d.draw_text_ex(font, &s, Vector2::new(x, y), TEXT_SIZE, 0.0, field.color());
 }
 
 /// Runs `draw` with the raygui controls disabled unless `on`.
@@ -1748,12 +1746,12 @@ fn draw_assign(d: &mut RaylibDrawHandle, state: &mut State) {
 
 /// Preset, left of Play: drawn whatever is open, so a click says why
 /// there is nothing to replace.
-fn draw_preset(d: &mut RaylibDrawHandle, state: &mut State) {
+fn draw_factory_preset(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {
         d.gui_lock();
     }
-    if d.gui_button(preset_button(), "Preset ...") {
-        state.press_preset();
+    if d.gui_button(factory_preset_button(), "Preset ...") {
+        state.press_factory_preset();
     }
     d.gui_unlock();
 }
@@ -1823,7 +1821,7 @@ fn draw_factory_presets(d: &mut RaylibDrawHandle, state: &mut State) {
     }
     let entries = factory_preset_entries(factory_presets::library());
     let current = state
-        .last_preset
+        .last_factory_preset
         .and_then(|i| factory_preset_current(&entries, i));
     left_aligned_lists(d, |d| draw_picker(d, state, (entries, current)));
 }
@@ -2037,8 +2035,8 @@ mod tests {
             mouse: at,
             ..Default::default()
         };
-        let knobs = live_knobs(state, &view);
-        state.encoders.step(&input, &knobs, encoder::SMALL_RADIUS);
+        let live = live_encoders(state, &view);
+        state.encoders.step(&input, &live, encoder::SMALL_RADIUS);
     }
 
     /// The mouse resting on `field`'s encoder.
@@ -2062,8 +2060,8 @@ mod tests {
     /// The fields of the encoders the mouse turns.
     fn live(state: &State) -> Vec<Field> {
         let view = View::of(state.doc().unwrap());
-        let knobs = live_knobs(state, &view);
-        knobs.into_iter().map(|(field, _)| field).collect()
+        let live = live_encoders(state, &view);
+        live.into_iter().map(|(field, _)| field).collect()
     }
 
     #[test]
@@ -2404,7 +2402,7 @@ mod tests {
     fn preset_replaces_the_open_instrument_and_one_undo_takes_it_back() {
         let (dir, mut state) = project();
         let before = instrument(&dir, "bass");
-        state.press_preset();
+        state.press_factory_preset();
         assert_eq!(state.picker, Some(Picker::ReplaceWith));
         assert_eq!(pick_preset(&mut state, "fx_coin"), None);
         let coin = factory_presets::library()[preset_index("fx_coin")];
@@ -2426,7 +2424,7 @@ mod tests {
         state.arrow_turning = true;
         state.run(Command::Begin);
         state.run(Command::Set(Field::Volume, 0.25));
-        state.press_preset();
+        state.press_factory_preset();
         pick_preset(&mut state, "fx_coin");
         state.run(Command::Undo);
         assert_eq!(instrument(&dir, "bass").volume, 0.25);
@@ -2633,7 +2631,7 @@ mod tests {
     fn preset_with_no_instrument_open_only_says_to_select_one() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = State::new(Some(dir.path()), false);
-        state.press_preset();
+        state.press_factory_preset();
         assert_eq!(state.picker, None);
         assert_eq!(
             state.toast.take().as_deref(),
@@ -2645,7 +2643,7 @@ mod tests {
     fn preset_on_a_read_only_instrument_only_says_why() {
         let (dir, mut state) = project();
         open_read_only(&dir, &mut state);
-        state.press_preset();
+        state.press_factory_preset();
         assert_eq!(state.picker, None);
         let toast = state.toast.take().unwrap();
         assert!(toast.starts_with("read-only: "), "{toast}");
@@ -2692,7 +2690,7 @@ mod tests {
     #[test]
     fn replacing_with_a_sample_preset_brings_its_stand_in() {
         let (dir, mut state) = project();
-        state.press_preset();
+        state.press_factory_preset();
         assert_eq!(
             pick_preset(&mut state, "drums_sampled_crash").as_deref(),
             Some("replace sfx/crash.wav with your own")
@@ -2706,7 +2704,7 @@ mod tests {
         let (dir, mut state) = project();
         std::fs::write(dir.path().join("sfx"), "a file, not a folder").unwrap();
         let bass = file_text(&dir, "bass");
-        for press in [State::press_preset, State::press_new] {
+        for press in [State::press_factory_preset, State::press_new] {
             press(&mut state);
             let toast = pick_preset(&mut state, "drums_sampled_crash").unwrap();
             assert!(toast.starts_with("can't save sfx/crash.wav: "), "{toast}");

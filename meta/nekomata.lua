@@ -1016,9 +1016,7 @@ synth = {}
 ---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT, SIX_OP and RIDE, given no
 ---  envelope plays at full level, releases its note after a second and
----  ends once it falls silent, and so it does with that envelope written in
----  `mods`: an ADSR of attack 0, decay 0, sustain 1, release 1000; give it
----  another ADSR to hold longer); `attack`
+---  ends once it falls silent; give it an ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
@@ -1031,7 +1029,12 @@ synth = {}
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat
 ---  division locked to the song's tempo (120 bpm outside a song). They replace the envelope and slide
----  the flat fields describe, so don't mix the two. ADSR modulators, and
+---  of the short form (`shape`, `attack`, `slide`, ...), so don't mix the
+---  two. An envelope on the level may take `model_gate`, the ms after which
+---  the part's model is released, whatever the note's length: a struck
+---  model or gated part given no envelope plays as with an ADSR of attack
+---  0, decay 0, sustain 1, release 1000 and `model_gate = 1000`. Without
+---  it, `mods` hold the model for the whole note. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
 ---  aimed elsewhere runs its course. A `hold` of `synth.FOREVER` holds forever.
 ---  The voice ends when a LEVEL envelope at amount 1 runs out; with none
@@ -1174,7 +1177,7 @@ function util.midi_to_freq(midi) end
 ---@field pin?       number   a fixed pitch in Hz, played whatever the note
 ---@field delay?     number   ms after the note-on before the part starts
 ---@field pan?       number   `-1..1`, in a `parts` entry: how far the part sits left or right of the instrument's `pan` (default 0). The two and a `synth.set_pan` add up, clamped to `-1..1`
----@field mods?      Nekomata.SynthModulator[]  up to four modulators (envelopes, or LFOs with `lfo` set), replacing the flat envelope and slide
+---@field mods?      Nekomata.SynthModulator[]  up to four modulators (envelopes, or LFOs with `lfo` set), in place of `shape` to `slide`
 
 ---A modulator: an envelope, or an LFO with `lfo` set, that moves one parameter.
 ---@class Nekomata.SynthModulator
@@ -1186,6 +1189,7 @@ function util.midi_to_freq(midi) end
 ---@field decay?   number   an envelope's decay time in ms
 ---@field sustain? number   an ADSR envelope's level `0..1` while the note is held (default 1)
 ---@field release? number   an envelope's release time in ms
+---@field model_gate? number  ms after which a `synth.LEVEL` envelope releases the part's model (default: at the note's end). An error on any other modulator
 ---@field lfo?     integer  an LFO's shape, such as `synth.LFO_SINE`; makes this an LFO
 ---@field rate?    number   an LFO's speed in Hz (default 1)
 ---@field sync?    integer  an LFO's cycle as a note value, such as `synth.SYNC_1_8`, in place of `rate`

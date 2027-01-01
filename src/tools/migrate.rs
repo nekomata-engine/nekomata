@@ -67,7 +67,7 @@
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::InstrumentOpts;
-use crate::modulator::{EnvSpec, ModShape, ModSlots};
+use crate::modulator::{EnvSpec, ModDest, ModShape, ModSlots, ModSpec};
 use crate::pattern::TICKS_PER_STEP;
 use crate::plaits::Model;
 use crate::step_command::StepKind;
@@ -165,7 +165,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         Err(_) => return Err("`parts` must be a list of tables".into()),
     };
     // Each waveform part (one without a model played a sine): its
-    // mapping and the flat envelope and slide it played.
+    // mapping and the envelope and slide it played.
     let mut migrated = Vec::new();
     for (i, part) in parts.iter().enumerate() {
         if part.contains_key("model").map_err(lua_err)? {
@@ -205,7 +205,11 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         migrated.push((
             i,
             mapped,
-            ModSlots::flat(shape, env, slide, slide_ms),
+            ModSlots::short_form(
+                ModSpec::envelope(shape, env, ModDest::Level, 1.0),
+                slide,
+                slide_ms,
+            ),
             slide_ms,
         ));
     }

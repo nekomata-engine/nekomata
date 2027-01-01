@@ -5,7 +5,8 @@ Date: 2026-12-16
 ## Status
 
 Accepted. Supersedes the one-voice **patch** of ADR 0005 and turns ADR
-0014's patch files into instrument files under `instruments/`.
+0014's patch files into instrument files under `instruments/`. Extended by ADR
+0048: instrument files always list their modulators.
 
 ## Context
 

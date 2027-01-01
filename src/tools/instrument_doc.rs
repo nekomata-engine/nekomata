@@ -33,7 +33,8 @@
 //!   envelope's `shape`, `dest`, `amount`, `attack`, `hold` (for ADSR only
 //!   when not zero), `decay`, `sustain` and `release` (ADSR only, but for a
 //!   `release` of another shape's level envelope that isn't the reader's
-//!   default), or an LFO's `lfo`, `rate` or `sync`, `dest` and `amount`.
+//!   default) and, when a level envelope sets it, `model_gate`, or an
+//!   LFO's `lfo`, `rate` or `sync`, `dest` and `amount`.
 //!   The first is the part's **level envelope** (ADR 0048);
 //! - `slide_ms`, when it isn't the time the reader takes without it.
 //!
@@ -52,7 +53,7 @@ use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::factory_presets::FactoryPreset;
 use super::instrument_roll::{self, Lock};
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts, clamp_pan};
+use crate::audio_engine::{Bus, InstrumentOpts, MODEL_GATE_KEY, Part, PartOpts, clamp_pan};
 use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
@@ -1019,10 +1020,22 @@ fn mod_value(m: &ModSpec, field: Field) -> Option<f32> {
     }
 }
 
+/// `m` with the contour `kind`. Another contour than it had drops its
+/// `model_gate`, which the editor has no control for: the envelope someone
+/// shaped holds the model for as long as the note.
+fn with_kind(m: ModSpec, kind: ModKind) -> ModSpec {
+    ModSpec {
+        kind,
+        model_gate_ms: m.model_gate_ms.filter(|_| kind == m.kind),
+        ..m
+    }
+}
+
 /// Sets a modulator field on `m`, if it has that field; an amount is
 /// kept in its destination's range.
 fn set_mod_value(m: &mut ModSpec, field: Field, v: f32) {
-    match (field, &mut m.kind) {
+    let mut kind = m.kind;
+    match (field, &mut kind) {
         (Field::ModAmount, _) => {
             let (lo, hi) = m.dest.amount_range();
             m.amount = v.clamp(lo, hi);
@@ -1041,6 +1054,7 @@ fn set_mod_value(m: &mut ModSpec, field: Field, v: f32) {
         (Field::ModRelease, ModKind::Envelope { env, .. }) => env.release_ms = v,
         _ => {}
     }
+    *m = with_kind(*m, kind);
 }
 
 /// A modulator kind the editor offers: an envelope of a shape, or an LFO.
@@ -1100,7 +1114,7 @@ impl ModChoice {
                 rate: LfoRate::Hz(4.0),
             },
         };
-        ModSpec { kind, ..m }
+        with_kind(m, kind)
     }
 }
 
@@ -1133,18 +1147,27 @@ impl PartDoc {
         self.mods.as_ref()?.iter().nth(slot)
     }
 
-    /// The short form's envelope and slide as the modulators they play as: the
-    /// envelope aimed at the level, and the slide, if it moves, as a ramp
-    /// aimed at the pitch.
-    pub(super) fn flat_mods(&self) -> ModSlots {
-        let env = EnvSpec {
+    /// The short form's envelope times.
+    fn short_form_env(&self) -> EnvSpec {
+        EnvSpec {
             attack_ms: self.attack,
             hold_ms: self.hold,
             decay_ms: self.decay,
             sustain: self.sustain,
             release_ms: self.release,
+        }
+    }
+
+    /// The short form's envelope and slide as the modulators they play as: the
+    /// envelope aimed at the level, and the slide, if it moves, as a ramp
+    /// aimed at the pitch.
+    pub(super) fn short_form_mods(&self) -> ModSlots {
+        let level = if self.plays_default_envelope() {
+            ModSpec::self_shaped()
+        } else {
+            ModSpec::envelope(self.shape, self.short_form_env(), ModDest::Level, 1.0)
         };
-        ModSlots::flat(self.shape, env, self.slide, self.slide_ms)
+        ModSlots::short_form(level, self.slide, self.slide_ms)
     }
 
     /// Gives the part `mods` in place of its short form, whose fields then
@@ -1344,13 +1367,7 @@ impl PartDoc {
                 fields.push(("mods", Value::List(list, Layout::Block)));
             }
             None => {
-                let env = EnvSpec {
-                    attack_ms: self.attack,
-                    hold_ms: self.hold,
-                    decay_ms: self.decay,
-                    sustain: self.sustain,
-                    release_ms: self.release,
-                };
+                let env = self.short_form_env();
                 if !self.plays_default_envelope() {
                     fields.extend(envelope_fields(self.shape, env, ModDest::Level));
                 }
@@ -1444,6 +1461,7 @@ fn mod_entry(m: &ModSpec) -> Value {
             let mut fields = vec![shape];
             fields.extend(aim);
             fields.extend(times);
+            fields.extend(m.model_gate_ms.map(|ms| (MODEL_GATE_KEY, Value::Num(ms))));
             fields
         }
         ModKind::Lfo { shape, rate } => {
@@ -1660,7 +1678,8 @@ fn mod_key(key: &str) -> Option<Kind> {
         "lfo" => Constant(|v| LfoShape::from_lua_value(v).is_some(), "LFO shape"),
         "sync" => Constant(|v| lfo_sync_beats(v).is_some(), "sync division"),
         "dest" => Constant(|v| ModDest::from_lua_value(v).is_some(), "modulator dest"),
-        "amount" | "rate" | "attack" | "hold" | "decay" | "sustain" | "release" => Number,
+        "amount" | "rate" | "attack" | "hold" | "decay" | "sustain" | "release"
+        | MODEL_GATE_KEY => Number,
         _ => return None,
     })
 }
@@ -2137,7 +2156,7 @@ impl Document {
         }
     }
 
-    /// Whether Randomize and Mutate skip `lock`.
+    /// Whether Randomize and Mutate skip the selected part's `lock`.
     pub(crate) fn is_locked(&self, lock: Lock) -> bool {
         self.locks.contains(&lock)
     }
@@ -2442,6 +2461,8 @@ fn change(doc: &mut Document, edit: Command) {
                 let (lo, hi) = dest.amount_range();
                 m.dest = dest;
                 m.amount = m.amount.clamp(lo, hi);
+                // Only a level envelope takes one.
+                m.model_gate_ms = m.model_gate_ms.filter(|_| dest == ModDest::Level);
             }
         }
         Command::SetLfoShape(shape) => {
@@ -2728,11 +2749,35 @@ return {
     #[test]
     fn a_struck_part_keeps_its_model_s_gate_until_its_level_envelope_changes() {
         let brass = "return { model = synth.SIX_OP, dx7 = 'brass' }";
-        let gate_ms = |text: &str| played(text).parts[0].unwrap().gate_ms;
-        assert!(gate_ms(&edit(brass, &[])).is_some());
-        let saved = edit(brass, &[Command::Set(Field::ModRelease, 300.0)]);
-        assert!(saved.contains("release = 300 }"), "{saved}");
-        assert_eq!(gate_ms(&saved), None);
+        // An edit elsewhere and a copy of the part keep it.
+        let copied = document(brass, &[]).patch().first.clone();
+        let kept = edit(
+            brass,
+            &[
+                Command::Set(Field::ModAmount, 0.5),
+                Command::Set(Field::Amp, 0.5),
+                Command::AddMod(ModChoice::Lfo),
+                Command::PastePart(Box::new(copied)),
+            ],
+        );
+        assert_eq!(
+            kept.matches("release = 1000, model_gate = 1000 }").count(),
+            2,
+            "{kept}"
+        );
+        for (shaping, says) in [
+            (Command::Set(Field::ModRelease, 300.0), "release = 300 }"),
+            (
+                Command::SetModKind(ModChoice::Envelope(ModShape::Drum)),
+                "synth.DRUM",
+            ),
+            (Command::Randomize(7), "synth.LEVEL"),
+            (Command::Mutate(7), "synth.LEVEL"),
+        ] {
+            let saved = edit(brass, std::slice::from_ref(&shaping));
+            assert!(saved.contains(says), "{saved}");
+            assert!(!saved.contains("model_gate"), "{shaping:?}: {saved}");
+        }
     }
 
     #[test]
@@ -2817,7 +2862,14 @@ return {
             sustain: 1.0,
             release_ms: 30.0,
         };
-        assert_eq!(b.mods, ModSlots::flat(ModShape::Drum, drum, 0.0, 80.0));
+        assert_eq!(
+            b.mods,
+            ModSlots::short_form(
+                ModSpec::envelope(ModShape::Drum, drum, ModDest::Level, 1.0),
+                0.0,
+                80.0
+            )
+        );
 
         assert_eq!(
             format!("{:?}", doc.to_opts().resolve(1, Bus::Sfx)),
@@ -3247,7 +3299,11 @@ return {
         };
         assert_eq!(
             p.parts[0].unwrap().mods,
-            crate::modulator::ModSlots::flat(ModShape::Adsr, env, -5.0, 60.0)
+            ModSlots::short_form(
+                ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0),
+                -5.0,
+                60.0
+            )
         );
         assert_eq!(p.parts[0].unwrap().slide_ms, 60.0);
     }
@@ -3508,7 +3564,10 @@ return {
             let resolved = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
             if model.shapes_own_decay() {
                 assert_eq!(level, ModSpec::self_shaped(), "{model:?}");
-                assert!(resolved.gate_ms.is_some(), "{model:?} rings out by itself");
+                assert!(
+                    resolved.mods.model_gate_ms().is_some(),
+                    "{model:?} rings out by itself"
+                );
             } else {
                 assert_ne!(level, ModSpec::self_shaped(), "{model:?}");
                 assert!(

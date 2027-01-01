@@ -95,8 +95,7 @@ pub(super) fn pitch_time(part: &PartDoc) -> Option<Field> {
 
 /// The slot of the first pitch envelope, the one that is rolled.
 fn pitch_slot(mods: &ModSlots) -> Option<usize> {
-    mods.iter()
-        .position(|m| m.dest == ModDest::Pitch && matches!(m.kind, ModKind::Envelope { .. }))
+    mods.iter().position(ModSpec::is_pitch_envelope)
 }
 
 /// The part of a field's sweep Randomize draws from, so a roll stays
@@ -363,7 +362,7 @@ mod tests {
     fn pitch_envelopes(part: &PartDoc) -> Vec<ModSpec> {
         mods(part)
             .into_iter()
-            .filter(|m| m.dest == ModDest::Pitch && matches!(m.kind, ModKind::Envelope { .. }))
+            .filter(ModSpec::is_pitch_envelope)
             .collect()
     }
 

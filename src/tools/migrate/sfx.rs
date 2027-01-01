@@ -123,7 +123,7 @@ pub(crate) fn instrument_text(stem: &str) -> String {
          -- sample played once, at the speed it was recorded (C4).\n\
          return {{\n  sample = {},\n  freq = {C4_HZ},\n  mods = {{\n    \
          {{ shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, \
-         sustain = 1, release = 1000 }},\n  }},\n}}\n",
+         sustain = 1, release = 1000, model_gate = 1000 }},\n  }},\n}}\n",
         lua_string(stem)
     )
 }

@@ -62,7 +62,7 @@ fn each_wav_becomes_a_sample_instrument_and_literal_plays_play_it_once() {
          -- sample played once, at the speed it was recorded (C4).\n\
          return {\n  sample = \"jump\",\n  freq = 261.63,\n  mods = {\n    \
          { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, \
-         sustain = 1, release = 1000 },\n  },\n}\n"
+         sustain = 1, release = 1000, model_gate = 1000 },\n  },\n}\n"
     );
     assert_eq!(
         read(&dir, "instruments/boom.lua").unwrap(),

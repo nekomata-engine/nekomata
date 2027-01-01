@@ -389,7 +389,7 @@ impl EnvSpec {
 
     /// The envelope whose times `get` reads by their Lua key (`attack`,
     /// `hold`, `decay`, `sustain`, `release`), each it leaves unset as
-    /// [`Self::default_ahd`] has it. The one place a flat envelope, a
+    /// [`Self::default_ahd`] has it. The one place a short form's envelope, a
     /// `mods` entry and a migrated patch take their defaults.
     pub fn read<E>(mut get: impl FnMut(&'static str) -> Result<Option<f32>, E>) -> Result<Self, E> {
         let d = Self::default_ahd();
@@ -714,7 +714,17 @@ pub struct ModSpec {
     pub dest: ModDest,
     /// How far the contour moves the destination.
     pub amount: f32,
+    /// On a level envelope: how long after the part starts its model's gate
+    /// closes, in ms, if note-off doesn't close it first. `None` leaves it
+    /// to the note.
+    pub model_gate_ms: Option<f32>,
 }
+
+/// How long a self-shaped part with no envelope of its own (a drum, a
+/// string, a DX7 voice, a gated part) holds its model's gate before
+/// releasing it: an instrument plays as a sound effect that ends without
+/// a `synth.stop`. To hold longer, give the part an ADSR.
+const SELF_SHAPED_GATE_MS: f32 = 1000.0;
 
 impl ModSpec {
     /// An envelope aimed at `dest`, moving it by up to `amount`, clamped
@@ -726,13 +736,19 @@ impl ModSpec {
             kind: ModKind::Envelope { shape, env },
             dest,
             amount: amount.clamp(lo, hi),
+            model_gate_ms: None,
         }
     }
 
     /// The level envelope a part takes when something else shapes its
-    /// level and it sets none: [`EnvSpec::self_shaped`] at full amount.
+    /// level and it sets none: [`EnvSpec::self_shaped`] at full amount, its
+    /// model's gate closing after [`SELF_SHAPED_GATE_MS`], so that a
+    /// sustaining model releases and the part ends once silent.
     pub(crate) fn self_shaped() -> Self {
-        Self::envelope(ModShape::Adsr, EnvSpec::self_shaped(), ModDest::Level, 1.0)
+        Self {
+            model_gate_ms: Some(SELF_SHAPED_GATE_MS),
+            ..Self::envelope(ModShape::Adsr, EnvSpec::self_shaped(), ModDest::Level, 1.0)
+        }
     }
 
     /// The level envelope a part with none plays as if it had: open while
@@ -747,6 +763,13 @@ impl ModSpec {
     #[cfg(desktop)]
     pub(crate) fn is_level_envelope(&self) -> bool {
         self.dest == ModDest::Level && matches!(self.kind, ModKind::Envelope { .. })
+    }
+
+    /// Whether it is a **pitch envelope**: an envelope, not an LFO, aimed
+    /// at the pitch, at any amount.
+    #[cfg(desktop)]
+    pub(crate) fn is_pitch_envelope(&self) -> bool {
+        self.dest == ModDest::Pitch && matches!(self.kind, ModKind::Envelope { .. })
     }
 
     /// An LFO aimed at `dest`, swinging it by up to `amount` either way,
@@ -766,13 +789,13 @@ impl ModSpec {
 pub struct ModSlots([Option<ModSpec>; MOD_SLOTS]);
 
 impl ModSlots {
-    /// The slots a flat patch's envelope and slide fill: the envelope aimed
-    /// at the level at full amount, then, if the slide moves (`slide_ms >
-    /// 0`, `slide_semitones != 0`), an AHD ramp of `slide_ms` with an
-    /// infinite hold aimed at the pitch, which holds through note-off.
-    pub fn flat(shape: ModShape, env: EnvSpec, slide_semitones: f32, slide_ms: f32) -> Self {
+    /// The slots a part's **short form** fills: its envelope, `level`,
+    /// then, if the slide moves (`slide_ms > 0`, `slide_semitones != 0`), an
+    /// AHD ramp of `slide_ms` with an infinite hold aimed at the pitch,
+    /// which holds through note-off.
+    pub fn short_form(level: ModSpec, slide_semitones: f32, slide_ms: f32) -> Self {
         let mut slots = Self::default();
-        slots.push(ModSpec::envelope(shape, env, ModDest::Level, 1.0));
+        slots.push(level);
         if slide_ms > 0.0 && slide_semitones != 0.0 {
             slots.push(ModSpec::envelope(
                 ModShape::Ahd,
@@ -798,9 +821,11 @@ impl ModSlots {
             .any(|m| m.dest == dest && m.amount != 0.0)
     }
 
-    /// Whether a slot holds exactly `spec`.
-    pub(crate) fn contains(&self, spec: &ModSpec) -> bool {
-        self.0.contains(&Some(*spec))
+    /// When the part's model's gate closes by itself
+    /// ([`ModSpec::model_gate_ms`]): the earliest time a slot sets.
+    pub(crate) fn model_gate_ms(&self) -> Option<f32> {
+        let set = self.0.iter().flatten().filter_map(|m| m.model_gate_ms);
+        set.reduce(f32::min)
     }
 
     /// The filled slots, in order.

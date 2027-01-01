@@ -330,6 +330,11 @@ be an LFO, and it can't be removed. The other three slots are free. An ADSR that
 sustains, such as a struck model's, gets a decay when you make it AHD or DRUM, so that it
 still sounds.
 
+A struck model, a sample or a part with a low-pass gate starts with a level envelope that
+releases the model after a second ([`model_gate`](synth.md#modulators) in the file), so a
+held brass voice ends by itself. Once you change the envelope's shape or times, the model
+is held for as long as the note.
+
 An older file's slide shows as an envelope on PITCH. Its amount is how far the pitch goes,
 in semitones, its attack is how long that takes, and its hold is `forever`.
 

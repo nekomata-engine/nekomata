@@ -4,7 +4,8 @@
 //!
 //! - The short form becomes its level envelope and, when it slides, a
 //!   pitch envelope. A part that sets no envelope because something else
-//!   shapes its level gets the default one it plays ([`ModSpec::self_shaped`]).
+//!   shapes its level gets the default one it plays ([`ModSpec::self_shaped`]), its
+//!   `model_gate` included.
 //! - A list whose level envelope isn't first has it moved there; the other
 //!   modulators keep their order. An LFO aimed at the level is no level
 //!   envelope.
@@ -19,10 +20,6 @@
 
 use super::instrument_doc::{InstrumentDoc, PartDoc};
 use crate::modulator::{EnvSpec, ModDest, ModKind, ModShape, ModSlots, ModSpec};
-
-/// How long the envelope of a part whose file sets the default one itself
-/// holds, in ms: see [`from_short_form`].
-const INAUDIBLE_HOLD_MS: f32 = 1.0;
 
 impl InstrumentDoc {
     /// Gives every part a `mods` list with its level envelope first (see
@@ -85,15 +82,8 @@ fn level_envelope_first(mods: &ModSlots) -> Result<ModSlots, String> {
 /// The modulators `part`'s short form plays as.
 fn from_short_form(part: &PartDoc) -> ModSlots {
     let mut listed = ModSlots::default();
-    for mut m in part.flat_mods().iter().copied() {
-        // In a list, the default envelope closes its model's gate after a
-        // second, where one the file sets itself follows the note. A hold
-        // at full level keeps them apart, and isn't heard.
-        let set_by_file = m == ModSpec::self_shaped() && !part.plays_default_envelope();
+    for mut m in part.short_form_mods().iter().copied() {
         if let ModKind::Envelope { shape, env } = &mut m.kind {
-            if set_by_file {
-                env.hold_ms = INAUDIBLE_HOLD_MS;
-            }
             // What the contour doesn't use, as the reader fills it in: a
             // file doesn't write it.
             if *shape != ModShape::Adsr {
@@ -153,6 +143,10 @@ mod tests {
     }
 
     const DEFAULT: &str = "{ shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, \
+                           decay = 0, sustain = 1, release = 1000, model_gate = 1000 }";
+    /// [`DEFAULT`] as the editor of before ADR 0048 wrote it, which holds
+    /// its model for as long as the note.
+    const HOLDING: &str = "{ shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, \
                            decay = 0, sustain = 1, release = 1000 }";
     const OPEN: &str = "{ shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, \
                         decay = 0, sustain = 1, release = 5 }";
@@ -213,6 +207,20 @@ mod tests {
     }
 
     #[test]
+    fn only_an_envelope_the_part_has_by_default_gets_a_model_gate() {
+        let by_hand = "model = synth.SIX_OP, shape = synth.ADSR, attack = 0, decay = 0, \
+                       release = 1000";
+        assert_eq!(mods(&format!("return {{ {by_hand} }}")), [HOLDING]);
+        let (doc, changed) = listed(&with_mods("model = synth.SIX_OP", &[HOLDING, VIBRATO]));
+        assert!(!changed, "{}", save(&doc));
+        // One that is set moves with its envelope.
+        assert_eq!(
+            mods(&with_mods("model = synth.SIX_OP", &[VIBRATO, DEFAULT])),
+            [DEFAULT, VIBRATO]
+        );
+    }
+
+    #[test]
     fn a_full_list_without_a_level_envelope_changes_neither_part_and_says_why() {
         let full = [VIBRATO, WAH, TREMOLO, VIBRATO].join(", ");
         let text = format!(
@@ -256,7 +264,7 @@ mod tests {
             "model = synth.STRING, slide = 3, freq = 110, morph = 1",
             "model = synth.VA, low_pass_gate = true, gate_decay = 0.9",
             "model = synth.SIX_OP, dx7 = \"brass\"",
-            // The default envelope set by hand: it follows the note.
+            // The default envelope's times set by hand: it follows the note.
             "model = synth.SIX_OP, dx7 = \"brass\", shape = synth.ADSR, attack = 0, decay = 0, \
              release = 1000",
             "parts = { { model = synth.VA, pan = 0.333 } }",
@@ -269,6 +277,9 @@ mod tests {
             &[VIBRATO, WAH],
             &[TREMOLO],
             &[VIBRATO, PLUCK, WAH],
+            &[HOLDING, VIBRATO],
+            &[VIBRATO, HOLDING],
+            &[VIBRATO, DEFAULT],
             &[WAH, full_level],
             &[
                 TREMOLO,

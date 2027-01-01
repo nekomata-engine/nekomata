@@ -276,7 +276,8 @@ would, and saves it that way once you edit it.
 - The short form becomes an envelope on `LEVEL` and, if the part slides, one on `PITCH`.
 - A part with no envelope, because its [struck model](models.md#struck-models), its low-pass
   gate or its sample shapes the sound, gets the envelope it played by default written out:
-  `ADSR`, with an `attack` and `decay` of `0`, a `sustain` of `1` and a `release` of `1000`.
+  `ADSR`, with an `attack` and `decay` of `0`, a `sustain` of `1`, a `release` of `1000` and a
+  `model_gate` of `1000`, which releases the model after a second, as before.
 - A level envelope further down the list moves to the first place.
 - A list with no level envelope gets one that is open while the note is held, with the 5 ms
   `release` such a part always had. An LFO on `LEVEL` doesn't count as an envelope.

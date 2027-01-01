@@ -13,6 +13,6 @@ return {
   gate_decay = 0.5,
   gate_color = 0,
   mods = {
-    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000 },
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
   },
 }

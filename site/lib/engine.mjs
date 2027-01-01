@@ -93,9 +93,9 @@ function unpackRelease(version, archive, dest) {
 const gitIn = (root) => (...args) => execFileSync("git", ["-C", root, ...args], { maxBuffer: 1 << 28 });
 const git = gitIn(ROOT);
 
-// What the site takes from the source tree. A release with the manual's
-// chapters has `manual/` too.
-const SOURCES = ["NEKOMATA_MANUAL.md", "CHANGELOG.md", "examples", "docs/images", "assets"];
+// What the site takes from the source tree. The manual is in chapters since
+// 4.5.0, so the site can't be built from an older release.
+const SOURCES = ["NEKOMATA_MANUAL.md", "manual", "CHANGELOG.md", "examples", "docs/images", "assets"];
 
 /** Checks the release tag's `SOURCES` out into `dest`. */
 function unpackSource(version, dest) {
@@ -111,15 +111,11 @@ function unpackSource(version, dest) {
   unpackCommit(tag, dest);
 }
 
-/** Checks a commit's `SOURCES`, and its `manual/` if it has one, out into
-    `dest`. */
+/** Checks a commit's `SOURCES` out into `dest`. */
 export function unpackCommit(commit, dest, root = ROOT) {
-  const git = gitIn(root);
-  // `git archive` fails on a path the commit doesn't have.
-  const manual = git("ls-tree", "--name-only", commit, "manual").toString().trim();
   mkdirSync(CACHE, { recursive: true });
   const partial = mkdtempSync(join(CACHE, "source-"));
-  const tar = git("archive", "--format=tar", commit, ...SOURCES, ...(manual ? [manual] : []));
+  const tar = gitIn(root)("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
   moveInto(partial, dest);
 }

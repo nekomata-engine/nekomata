@@ -43,11 +43,11 @@ function readGroups(tokens, problems) {
  * Reads the manual. `contents` is the contents page's text, and `files` a Map
  * of each chapter's name to its text. The rest is the site's own: `extras`
  * maps a chapter to its `games` and `visual` (chapters.mjs), and `addresses`
- * and `moves` are the old addresses (addresses.mjs). Returns what
- * `parseManual` does, with `moved` (moved.mjs), `unknown`, the names in
- * `extras` that no chapter has, and `cheatsheetIntro`, what the cheatsheet's
- * chapter says above its list. That chapter has `isCheatsheet`: it gets a page
- * of its own.
+ * and `moves` are the old addresses (addresses.mjs). Returns the `groups`, all
+ * their `chapters`, the `cheatsheet`'s list and `cheatsheetIntro`, what its
+ * chapter says above it, `moved` (moved.mjs), and `unknown`, the names in
+ * `extras` that no chapter has. The cheatsheet's chapter has `isCheatsheet`: it
+ * gets a page of its own.
  */
 export function parseChapters(contents, files, { extras = {}, addresses = {}, moves = {} } = {}) {
   const marked = new Marked();

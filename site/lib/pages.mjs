@@ -258,11 +258,7 @@ export function manualIndex({ groups, version }) {
   });
 }
 
-const hasCheatsheet = (groups) => groups.some((g) => g.chapters.some((c) => c.isCheatsheet));
-
-// The cheatsheet comes first, unless the manual lists it as a chapter.
 const sidebar = (groups, here) => html`<details class="contents" open><summary>Contents</summary><nav aria-label="Manual">
-  ${!hasCheatsheet(groups) && html`<a href="cheatsheet.html"${here === "cheatsheet" && raw(' aria-current="page"')}>Cheatsheet</a>`}
   ${groups.map((g) => html`<h2>${g.title}</h2>${g.chapters.map((c) => html`<a href="${c.slug}.html"${c.slug === here && raw(' aria-current="page"')}>${c.title}</a>`)}`)}
 </nav></details>`;
 
@@ -300,7 +296,7 @@ export function cheatsheetPage({ cheatsheet, cheatsheetIntro, groups, version })
   ${sidebar(groups, "cheatsheet")}
   <article class="sheet">
     <h1 id="cheatsheet">Cheatsheet</h1>
-    ${cheatsheetIntro && html`<div class="prose">${cheatsheetIntro}</div>`}
+    <div class="prose">${cheatsheetIntro}</div>
     <label class="search">Find a function <input type="search" id="sheet-search" placeholder="shake, spr, camera…" autocomplete="off"></label>
     <p id="sheet-none" hidden>No results.</p>
     ${cheatsheet.map((g) => html`<section><h2>${g.title}</h2><dl>

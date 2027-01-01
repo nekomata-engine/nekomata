@@ -21,7 +21,8 @@ npm run test:games     # starts every game on the site
   has that section, it comes from the release's tag.
 - **The engine, manual and examples** come from the latest published release,
   not from the checkout, so the site describes what people can install.
-  `ENGINE_VERSION=4.0.0 npm run build` picks another release.
+  `ENGINE_VERSION=4.5.0 npm run build` picks another release, 4.5.0 or later:
+  the manual of older ones is one file.
   `just site-check` builds and tests the site with the checkout's engine and
   last commit instead, which shows what the next release would break here.
 - **The changelog page** shows the newest version in `CHANGELOG.md`: its
@@ -29,9 +30,7 @@ npm run test:games     # starts every game on the site
   their entries as added, fixed and changed instead. The older versions are
   only in the file.
 - **Chapters** come from [the manual's contents page](#the-manuals-contents-page).
-  `lib/chapters.mjs` adds the examples to play and the picture of a chapter. A
-  release whose manual is still one file works too: the lists `GROUPS` and
-  `LEFT_OUT` there group its headings.
+  `lib/chapters.mjs` adds the examples to play and the picture of a chapter.
 - **Examples**: `lib/examples.mjs` gives each a title and a line of text. One
   that isn't listed lands under "More", and the build says so.
 - **Pictures of games** are in `shots/`, taken by `npm run shots` after a

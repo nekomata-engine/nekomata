@@ -12,4 +12,7 @@ return {
   low_pass_gate = true,
   gate_decay = 0.45,
   gate_color = 0.8,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+  },
 }

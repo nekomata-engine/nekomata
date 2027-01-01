@@ -299,6 +299,11 @@ you hear its own decay:
   `synth.SIX_OP` notices, with a voice that sustains: it goes into its release,
   so `synth.sfx({ model = synth.SIX_OP, dx7 = "brass" })` ends by itself. To
   hold it longer, give it an `ADSR`.
+- An instrument file writes this envelope out, as an `ADSR` on `synth.LEVEL` with
+  an `attack` and `decay` of `0`, a `sustain` of `1`, a `release` of `1000` and a
+  [`model_gate`](synth.md#modulators) of `1000`. That last one releases the model
+  after a second. Without it, a part with `mods` holds its model for as long as
+  the note.
 - A part that is never loud enough to hear (with `amp = 0`, for example) ends
   after that second too.
 

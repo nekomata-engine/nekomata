@@ -232,7 +232,7 @@ opts.detune? -- cents from the note (default 0)
 opts.pin? -- a fixed pitch in Hz, played whatever the note
 opts.delay? -- ms after the note-on before the part starts
 opts.pan? -- -1..1, in a parts entry: how far the part sits left or right of the instrument's pan (default 0)
-opts.mods? -- up to four modulators (envelopes, or LFOs with lfo set), replacing the flat envelope and slide
+opts.mods? -- up to four modulators (envelopes, or LFOs with lfo set), in place of shape to slide
 opts.mods[n] -- A modulator: an envelope, or an LFO with lfo set, that moves one parameter
 opts.mods[n].dest? -- the parameter it moves, such as synth.PITCH (default synth.LEVEL)
 opts.mods[n].amount? -- how far it moves it; semitones for synth.PITCH (default 1)
@@ -242,6 +242,7 @@ opts.mods[n].hold? -- an envelope's hold time in ms; synth.FOREVER never ends
 opts.mods[n].decay? -- an envelope's decay time in ms
 opts.mods[n].sustain? -- an ADSR envelope's level 0..1 while the note is held (default 1)
 opts.mods[n].release? -- an envelope's release time in ms
+opts.mods[n].model_gate? -- ms after which a synth.LEVEL envelope releases the part's model (default: at the note's end)
 opts.mods[n].lfo? -- an LFO's shape, such as synth.LFO_SINE; makes this an LFO
 opts.mods[n].rate? -- an LFO's speed in Hz (default 1)
 opts.mods[n].sync? -- an LFO's cycle as a note value, such as synth.SYNC_1_8, in place of rate

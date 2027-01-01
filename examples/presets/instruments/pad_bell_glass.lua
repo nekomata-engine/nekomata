@@ -13,4 +13,7 @@ return {
   transpose = 12,
   amp = 1.55,
   aux = 0,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+  },
 }

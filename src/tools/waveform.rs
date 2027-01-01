@@ -1,4 +1,4 @@
-//! A sample's waveform as the instrument screen draws it: for each column
+//! A sample's waveform as the instrument editor draws it: for each column
 //! of the drawing, the lowest and highest value the frames under it
 //! reach, per channel, and where the part's sample controls fall on it
 //! ([`Marks`]). No drawing, so it is tested here.

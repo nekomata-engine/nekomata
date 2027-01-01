@@ -115,12 +115,15 @@ fn module_name_problem(stem: &str) -> Option<String> {
 const OTHER_USE: &str =
     "sfx is left as it is: migrate rewrites only `sfx.play(...)` and `sfx.play_ex(...)` calls";
 
-/// The instrument file migrate writes for `sfx/<stem>.wav`.
+/// The instrument file migrate writes for `sfx/<stem>.wav`: its level
+/// envelope is the one a sample plays by default (ADR 0048).
 pub(crate) fn instrument_text(stem: &str) -> String {
     format!(
         "-- Instrument file written by nekomata migrate from sfx/{stem}.wav: the\n\
          -- sample played once, at the speed it was recorded (C4).\n\
-         return {{\n  sample = {},\n  freq = {C4_HZ},\n}}\n",
+         return {{\n  sample = {},\n  freq = {C4_HZ},\n  mods = {{\n    \
+         {{ shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, \
+         sustain = 1, release = 1000, model_gate = 1000 }},\n  }},\n}}\n",
         lua_string(stem)
     )
 }

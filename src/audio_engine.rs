@@ -100,12 +100,6 @@ const SILENCE_LEVEL: f32 = 1e-4;
 const SILENCE_MS: f32 = 100.0;
 const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
-/// How long a self-shaped part with no envelope of its own (a drum, a
-/// string, a DX7 voice, a gated part) holds its model's gate before
-/// releasing it: an instrument plays as a sound effect that ends without
-/// a `synth.stop`. To hold longer, give the part an ADSR.
-pub const SELF_SHAPED_GATE_MS: f32 = 1000.0;
-
 /// The loudest a part's `amp` makes it: `amp` runs `0..=1` to turn a
 /// part down and up to this (+18 dB) to make up a quiet model's level, as
 /// `nekomata migrate` does for the waveforms models replaced.
@@ -203,7 +197,7 @@ pub struct PartOpts {
     pub gate_decay: Option<f32>,
     pub gate_colour: Option<f32>,
     /// Modulator slots set as a list (the `mods` key). They replace the
-    /// envelope and slide the flat fields describe, so the reader refuses
+    /// envelope and slide the short form describes, so the reader refuses
     /// both at once.
     pub mods: Option<ModSlots>,
     /// Semitones from the note.
@@ -467,7 +461,12 @@ impl PartOpts {
             env.decay_ms
         });
         let mods = self.mods.unwrap_or_else(|| {
-            ModSlots::flat(shape, env, self.slide_semitones.unwrap_or(0.0), slide_ms)
+            let level = if self.self_shaped() {
+                ModSpec::self_shaped()
+            } else {
+                ModSpec::envelope(shape, env, ModDest::Level, 1.0)
+            };
+            ModSlots::short_form(level, self.slide_semitones.unwrap_or(0.0), slide_ms)
         });
         Part {
             mods,
@@ -492,7 +491,6 @@ impl PartOpts {
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
             delay_ms: finite_or_zero(self.delay_ms).max(0.0),
             pan: resolve_pan(self.pan),
-            gate_ms: self.self_shaped().then_some(SELF_SHAPED_GATE_MS),
         }
     }
 
@@ -555,7 +553,7 @@ impl PartOpts {
         !sets_envelope && (self.gated() || self.shapes_own_decay())
     }
 
-    /// The flat fields' envelope: its shape (AHD unless set) and times,
+    /// The short form's envelope: its shape (AHD unless set) and times,
     /// each defaulting as [`EnvSpec::default_ahd`] has it. A model that
     /// shapes its own decay, or a gated part, given none of them, takes
     /// [`EnvSpec::self_shaped`] instead.
@@ -574,8 +572,8 @@ impl PartOpts {
     }
 }
 
-/// The flat keys describing the envelope and slide a `mods` list replaces.
-const FLAT_ENVELOPE_KEYS: [&str; 7] = [
+/// The short form's keys: the envelope and slide a `mods` list replaces.
+const SHORT_FORM_KEYS: [&str; 7] = [
     "shape", "attack", "hold", "decay", "sustain", "release", "slide",
 ];
 
@@ -583,6 +581,10 @@ const FLAT_ENVELOPE_KEYS: [&str; 7] = [
 /// LFO.
 const MOD_ENVELOPE_KEYS: [&str; 6] = ["shape", "attack", "hold", "decay", "sustain", "release"];
 const MOD_LFO_KEYS: [&str; 2] = ["rate", "sync"];
+
+/// The key of a level envelope that closes its part's model gate
+/// ([`ModSpec::model_gate_ms`]).
+pub(crate) const MODEL_GATE_KEY: &str = "model_gate";
 
 /// Reads an options table's `mods` list: up to [`MOD_SLOTS`] tables, each
 /// an envelope `{ shape, dest, amount, attack, hold, decay, sustain,
@@ -602,7 +604,7 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
             ));
         }
     };
-    for key in FLAT_ENVELOPE_KEYS {
+    for key in SHORT_FORM_KEYS {
         if !opts.get::<mlua::Value>(key)?.is_nil() {
             return err(format!(
                 "`{key}` sets the envelope `mods` replaces: put it in a modulator"
@@ -637,6 +639,11 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
                     "modulator {n}: unknown lfo {v}: use synth.LFO_SINE, synth.LFO_SQUARE, ..."
                 ));
             };
+            if !m.get::<mlua::Value>(MODEL_GATE_KEY)?.is_nil() {
+                return err(format!(
+                    "modulator {n}: `{MODEL_GATE_KEY}` goes on an envelope, not an LFO"
+                ));
+            }
             for key in MOD_ENVELOPE_KEYS {
                 if !m.get::<mlua::Value>(key)?.is_nil() {
                     return err(format!(
@@ -679,7 +686,18 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
             },
         };
         let env = EnvSpec::read(|key| m.get::<Option<f32>>(key))?;
-        slots.push(ModSpec::envelope(shape, env, dest, amount));
+        let model_gate_ms = match m.get::<Option<f32>>(MODEL_GATE_KEY)? {
+            Some(_) if dest != ModDest::Level => {
+                return err(format!(
+                    "modulator {n}: `{MODEL_GATE_KEY}` goes on an envelope aimed at synth.LEVEL"
+                ));
+            }
+            ms => ms.map(|ms| ms.max(0.0)),
+        };
+        slots.push(ModSpec {
+            model_gate_ms,
+            ..ModSpec::envelope(shape, env, dest, amount)
+        });
     }
     Ok(Some(slots))
 }
@@ -788,7 +806,7 @@ pub struct Part {
     /// The modulator slots: the level envelope, the pitch slide and any
     /// other contour the part aims at its parameters.
     pub mods: ModSlots,
-    /// The part's slide window in ms (the flat `slide_ms`, defaulting to
+    /// The part's slide window in ms (its own `slide_ms`, defaulting to
     /// the decay).
     #[cfg_attr(
         not(any(desktop, test)),
@@ -817,11 +835,6 @@ pub struct Part {
     /// How far the part sits from the instrument's pan, `-1.0..=1.0`
     /// (ADR 0032).
     pub pan: f32,
-    /// How long the model's gate stays open once the part starts, in ms,
-    /// unless note-off closes it first; `None` follows the note. A
-    /// self-shaped part with no envelope takes [`SELF_SHAPED_GATE_MS`], so
-    /// a sustaining model releases and the part ends once silent.
-    pub gate_ms: Option<f32>,
 }
 
 /// One of a playing voice's sound controls a song can move (ADR 0024):
@@ -1198,7 +1211,8 @@ struct PartVoice {
     sounded: bool,
     /// Consecutive samples the part has been below [`SILENCE_LEVEL`].
     silent_samples: u32,
-    /// Samples left before the part's own gate closes ([`Part::gate_ms`]);
+    /// Samples left before the part's own gate closes
+    /// ([`ModSpec::model_gate_ms`]);
     /// `None` follows the note.
     gate_left: Option<u32>,
     /// The base of each of a part's sound controls, in
@@ -1396,7 +1410,8 @@ impl PartVoice {
             sounded: false,
             silent_samples: 0,
             gate_left: p
-                .gate_ms
+                .mods
+                .model_gate_ms()
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
             sound: SoundControl::PART.map(|control| SoundRamp::at(control.home(p))),
             pan: clamp_pan(p.pan),
@@ -3243,7 +3258,7 @@ mod tests {
 
     /// Slots holding just a level envelope at full amount.
     fn level(shape: ModShape, env: EnvSpec) -> ModSlots {
-        ModSlots::flat(shape, env, 0.0, 0.0)
+        ModSlots::short_form(ModSpec::envelope(shape, env, ModDest::Level, 1.0), 0.0, 0.0)
     }
 
     /// A one-part note-on of `part`, at `freq_hz` and `volume`.
@@ -3278,7 +3293,6 @@ mod tests {
             pin_hz: None,
             delay_ms: 0.0,
             pan: 0.0,
-            gate_ms: None,
         }
     }
 
@@ -4101,7 +4115,7 @@ mod tests {
             attack_ms: 9.0,
             ..EnvSpec::default_ahd()
         };
-        assert_eq!(b.mods, level(ModShape::Ahd, env), "flat fields, own part");
+        assert_eq!(b.mods, level(ModShape::Ahd, env), "short form, own part");
     }
 
     #[test]
@@ -4140,7 +4154,7 @@ mod tests {
     }
 
     #[test]
-    fn an_lfo_entry_that_cannot_be_played_is_an_error_naming_the_problem() {
+    fn a_mods_entry_with_a_key_it_cannot_take_is_an_error_naming_the_problem() {
         for (table, says) in [
             (
                 "return { mods = { { lfo = 9 } } }",
@@ -4161,6 +4175,14 @@ mod tests {
             (
                 "return { mods = { { rate = 3 } } }",
                 "modulator 1: `rate` times an LFO: set `lfo` to an LFO shape",
+            ),
+            (
+                "return { mods = { {}, { lfo = synth.LFO_SINE, model_gate = 1000 } } }",
+                "modulator 2: `model_gate` goes on an envelope, not an LFO",
+            ),
+            (
+                "return { mods = { { dest = synth.PITCH, model_gate = 1000 } } }",
+                "modulator 1: `model_gate` goes on an envelope aimed at synth.LEVEL",
             ),
         ] {
             let err = read(table).unwrap_err();
@@ -4466,7 +4488,11 @@ mod tests {
         };
         assert_eq!(
             first(&mut p).mods,
-            ModSlots::flat(ModShape::Adsr, env, 12.0, 150.0)
+            ModSlots::short_form(
+                ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0),
+                12.0,
+                150.0
+            )
         );
     }
 
@@ -4484,7 +4510,14 @@ mod tests {
             decay_ms: 250.0,
             ..EnvSpec::default_ahd()
         };
-        assert_eq!(p.mods, ModSlots::flat(ModShape::Ahd, env, 5.0, 250.0));
+        assert_eq!(
+            p.mods,
+            ModSlots::short_form(
+                ModSpec::envelope(ModShape::Ahd, env, ModDest::Level, 1.0),
+                5.0,
+                250.0
+            )
+        );
         assert_eq!(p.slide_ms, 250.0); // should default to decay
     }
 
@@ -4985,15 +5018,8 @@ mod tests {
             220.0,
             1.0,
             Part {
-                mods: ModSlots::flat(
-                    ModShape::Adsr,
-                    EnvSpec {
-                        attack_ms: 0.0,
-                        hold_ms: 0.0,
-                        decay_ms: 0.0,
-                        sustain: 1.0,
-                        release_ms: 5.0,
-                    },
+                mods: ModSlots::short_form(
+                    ModSpec::envelope(ModShape::Adsr, held(0.0), ModDest::Level, 1.0),
                     24.0, // +2 octaves -> ~4x frequency
                     100.0,
                 ),
@@ -5123,9 +5149,13 @@ mod tests {
         }
     }
 
-    /// `p` with a flat patch's slide of `semitones` over `ms` added.
+    /// `p` with the short form's slide of `semitones` over `ms` added.
     fn slid(mut p: Instrument, semitones: f32, ms: f32) -> Instrument {
-        first(&mut p).mods = ModSlots::flat(ModShape::Adsr, held(0.0), semitones, ms);
+        first(&mut p).mods = ModSlots::short_form(
+            ModSpec::envelope(ModShape::Adsr, held(0.0), ModDest::Level, 1.0),
+            semitones,
+            ms,
+        );
         p
     }
 
@@ -5597,16 +5627,16 @@ mod tests {
         is_copy::<Event>();
         // The ring holds RING_CAP (256) of them, so a note-on growing large
         // grows the engine with it. Each part carries four modulator slots
-        // (about 128 bytes), its placement, its pan and its tone (about
-        // 30), about 230 bytes a part: 512 bytes an event, a ring of
-        // 128 KB and its two cursors.
+        // (about 160 bytes), its placement, its pan and its tone (about
+        // 30), about 260 bytes a part: 560 bytes an event, a ring of
+        // 140 KB and its two cursors.
         assert!(
-            size_of::<Event>() <= 512,
+            size_of::<Event>() <= 560,
             "Event is {} bytes",
             size_of::<Event>()
         );
         assert!(
-            size_of::<EventRing>() <= 129 * 1024,
+            size_of::<EventRing>() <= 141 * 1024,
             "the event ring is {} KB",
             size_of::<EventRing>() / 1024
         );
@@ -6584,6 +6614,69 @@ mod tests {
         );
     }
 
+    /// A level envelope open from the note's start, with `more` keys, and
+    /// an LFO beside it, as a `mods` list.
+    fn open_envelope_and_vibrato(more: &str) -> String {
+        format!(
+            "mods = {{ {{ shape = 1, dest = 0, amount = 1, attack = 0, decay = 0, \
+             sustain = 1, release = 1000{more} }}, \
+             {{ lfo = 1, rate = 5, dest = 1, amount = 0.3 }} }}"
+        )
+    }
+
+    /// Parts whose level something other than an envelope shapes, each
+    /// with a sound a held gate keeps going.
+    fn sustaining_self_shaped_parts() -> [String; 2] {
+        [
+            format!("model = {}, freq = 220, dx7 = 'brass'", Model::SixOp as i32),
+            format!(
+                "model = {}, freq = 220, low_pass_gate = true, gate_decay = 1",
+                Model::Va as i32
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_mods_list_holds_the_model_s_gate_for_the_whole_note() {
+        for source in sustaining_self_shaped_parts() {
+            let e = fresh();
+            let mods = open_envelope_and_vibrato("");
+            e.post(Event::NoteOn(lua_patch(1, &format!("{source}, {mods}"))));
+            render_ms(&e, 1500);
+            let held = peak(&render_ms(&e, 100));
+            assert!(held > 0.02, "{source}: {held} after 1.5 s");
+        }
+    }
+
+    /// Instrument files list every part's modulators (ADR 0048), so the
+    /// default envelope must be one they can write.
+    #[test]
+    fn a_level_envelope_with_a_model_gate_closes_it_then_whatever_the_note_s_length() {
+        let render = |fields: &str| {
+            let e = fresh();
+            e.post(Event::NoteOn(lua_patch(1, fields)));
+            render_ms(&e, 2500)
+        };
+        for source in sustaining_self_shaped_parts() {
+            let written = format!(
+                "{source}, mods = {{ {{ shape = 1, attack = 0, decay = 0, release = 1000, \
+                 model_gate = 1000 }} }}"
+            );
+            assert!(
+                render(&written) == render(&source),
+                "{source}: as its default"
+            );
+        }
+        let brass = &sustaining_self_shaped_parts()[0];
+        let gated = |ms: u32| {
+            let mods = open_envelope_and_vibrato(&format!(", model_gate = {ms}"));
+            peak(&render(&format!("{brass}, {mods}"))[frames(2000)..])
+        };
+        let (short, long) = (gated(300), gated(2400));
+        assert!(short < 0.01, "released after 300 ms: {short}");
+        assert!(long > 0.05, "held until 2400 ms: {long}");
+    }
+
     #[test]
     fn a_self_shaped_part_that_never_sounds_still_ends() {
         let m = |model: Model| model as i32;
@@ -6935,7 +7028,7 @@ mod tests {
         assert!(err.contains("nekomata dx7"), "{err}");
     }
 
-    /// How a flat instrument sounded before modulator slots: one amplitude
+    /// How a short form instrument sounded before modulator slots: one amplitude
     /// envelope, ticked with the gate, and a pitch slide that ramps over
     /// `slide_ms` and then holds, note-off or not. Renders `n` samples
     /// through the soft-clip, dropping the gate at sample `off`.

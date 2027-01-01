@@ -20,7 +20,7 @@ pub(super) fn attach_mixer(audio: &'static RaylibAudio) {
     engine().set_music_volume(1.0);
     // SAFETY: `audio` is 'static, so it outlives the attachment.
     unsafe { crate::audio_engine::attach(audio) };
-    // After the mixer, so the patch screen's trace sees its voices.
+    // After the mixer, so the INSTRUMENT strip's trace sees its voices.
     super::scope::attach(audio);
 }
 

@@ -4,13 +4,12 @@ The Instr tab of the [tools window](tools.md) makes and edits instruments by ear
 Each **instrument file** under `<project>/instruments/` holds one instrument: the
 same fields as [`synth.sfx`](synth.md) takes.
 
-![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's encoders](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
+![The Instruments tab with the band example's bass open: its one VA part, its level envelope, and the part's sections](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
 
 1. Run `nekomata tools path/to/my_game`. It opens on the Instr tab.
-2. Press **New**, type a name such as `coin` and press **Enter**. This makes
+2. Press **New ...** and pick a [preset](#presets) to start from, such as `fx_coin`.
+3. Type a name such as `coin` and press **Enter**. This makes
    `instruments/coin.lua`.
-3. Press **Presets** and pick a sound to start from, such as `fx_coin`. It replaces
-   the open instrument.
 4. Hold **Space** to hear it. Drag an **encoder**, one of the round dials, up or
    down, and press **Space** again.
 5. Play it in your game: `synth.sfx(require("instruments.coin"))`.
@@ -27,13 +26,14 @@ instruments by the same `require`: see [Song editor](song-editor.md).
 | **Q** to **U**               | Piano, the next octave, with the sharps on **2**, **3**, **5**, **6**, **7** |
 | `[` / `]`                    | Moves the piano an octave down / up                    |
 | **PgUp** / **PgDn**          | Opens the file before / after                          |
-| **Tab**                      | Shows the next bank of encoders                        |
-| **F1** to **F4**             | Selects an encoder                                     |
+| **Tab** / **Shift+Tab**      | Goes to the next [section](#sections) / the one before, INSTRUMENT included |
+| **F1** to **F6**             | Selects an encoder there, from the left                |
 | **Up** / **Down**            | Turns the selected encoder                             |
 | **Left** / **Right**         | Turns the selected encoder in fine steps               |
 | **Shift** + arrows           | Turns the selected encoder and snaps                   |
-| **L**                        | Locks or unlocks the selected encoder's field for Randomize and Mutate |
+| **L**                        | Locks or unlocks the selected encoder's value for Randomize and Mutate |
 | **Ctrl+Z**                   | Undoes one change                                      |
+| **Ctrl+C** / **Ctrl+V**      | Copies the selected part / pastes the copied one       |
 | **Ctrl+D**                   | Duplicates the instrument                              |
 | **Ctrl+R**                   | Renames the instrument file                            |
 | **Enter** / **Escape**       | Accepts / cancels a name, or an encoder's exact value  |
@@ -44,26 +44,40 @@ While the list of samples is open, four keys do something else: see
 
 ## Playing the instrument
 
-- **Play**, left of **Dup**, or **Space** plays the instrument at its `freq`, as `synth.sfx` plays
-  it in the game, with every part. An ADSR instrument sustains while you hold
-  either.
+- **Play**, beside the instrument's name, or **Space** plays the instrument at its
+  `freq`, as `synth.sfx` plays it in the game, with every part. An ADSR instrument
+  sustains while you hold either.
 - The piano plays it at the keys' notes instead, and leaves `freq` unchanged. An
   ADSR note sustains while its key is held. Opening another tab lets go of every
   held note.
-- Both play through the reverb and the delay, at the instrument's SEND levels and
-  with the settings of the space open in the [Sends tab](tools.md#sends). The tails
-  ring on after the note.
+- Both play through the reverb and the delay, at the instrument's reverb and delay
+  levels and with the settings of the space open in the [Sends tab](tools.md#sends).
+  The tails ring on after the note.
 
 Turning an encoder plays nothing. Only Randomize and Mutate play their result.
+
+## The INSTRUMENT strip
+
+The strip under the instrument's name holds what belongs to the whole instrument, so
+it applies to both parts. It shows whichever part you work on:
+
+- **freq**, **volume** and [**pan**](reverb-delay-pan.md#pan);
+- the sends: how much of the instrument feeds the
+  [**reverb**](reverb-delay-pan.md#reverb) and the
+  [**delay**](reverb-delay-pan.md#delay), `reverb` and `delay_send` in the file;
+- the live output: what the tools window plays now.
+
+Its [encoders](tools.md#encoders) work like those of the part's [sections](#sections).
 
 ## Instrument files
 
 The tab lists the `*.lua` files under `instruments/` and opens the first. Click
-another to open it.
+another to open it. The buttons under the list work on whole files:
 
-- **New** copies the picked [preset](#presets) under the next free name, such as
-  `fx_coin_1`, opens the copy and starts renaming it. **Enter** takes the name you
-  type, and **Escape** keeps `fx_coin_1`.
+- **New ...** lists the [presets](#presets). Picking one copies it under the next
+  free name, such as `fx_coin_1`, opens the copy and starts renaming it. **Enter**
+  takes the name you type, and **Escape** keeps `fx_coin_1`. The instrument that was
+  open doesn't change. **Escape** in the list creates nothing.
 - **Dup**, or **Ctrl+D**, copies the open instrument, as you hear it, to
   `<name>_copy`, opens the copy and starts renaming it. The next copies are
   `<name>_copy_2`, `_3` and so on, and a copy of `kick_copy` is `kick_copy_2`. Use
@@ -71,29 +85,46 @@ another to open it.
   keeps playing the instrument it links. The copy has an empty undo history. Dup
   can't be undone: delete the copy instead. A read-only instrument can't be
   duplicated.
+- **Delete** deletes the file after a second click. While a song file links the
+  instrument, it refuses and names the songs: point them at another instrument
+  first.
+- **Bounce**, **Bounce all** and **WET** write instruments to WAV files: see
+  [Bouncing instruments](#bouncing-instruments).
+
+On the open instrument, with the buttons beside its name:
+
 - **Ctrl+R** renames the file. The instrument stays open, and **Ctrl+Z** still
   undoes what you did before. Every song file that links the instrument gets the
   new name. `require("instruments.<old>")` calls in your game code don't, and a
   toast reminds you to change them.
-- **Delete** deletes the file after a second click. While a song file links the
-  instrument, it refuses and names the songs: point them at another instrument
-  first.
+- **Preset ...** replaces the open instrument with a [preset](#presets).
 - **Undo**, or **Ctrl+Z**, takes back one change. **Revert to saved** puts back the
   instrument as it was when you opened it.
-- **Bounce** and **Bounce all** write instruments to WAV files: see
-  [Bouncing instruments](#bouncing-instruments).
 
 The editor opens and saves every field `synth.sfx` plays. It writes them in a fixed
-order, and leaves out those that don't apply. An edit to a read-only instrument
-says why it is refused in a toast. Patch files, from before instruments, are
+order, and leaves out those that don't apply. It always writes a part's envelopes and
+slide as [modulators](#modulators). An older file that has them as plain fields, such as
+`decay = 80`, opens with the modulators that sound the same. The file itself changes only
+once you edit it: [`nekomata migrate`](migrating.md#migrating-from-the-short-form-in-instrument-files)
+rewrites them all in one go.
+
+A file the editor can't change opens read-only, with the reason. One reason is a part
+whose four modulators leave no slot for its level envelope. An edit to a read-only
+instrument says why it is refused in a toast. Patch files, from before instruments, are
 refused: see [Migrating from patches](migrating.md#migrating-from-patches).
 
 ## Presets
 
-**Presets**, left of the encoders, lists the **factory presets**: instrument files
-that ship with Nekomata, by category (drums, bass, lead, keys, pad/strings, pluck,
-orchestral, FX, voice). The picked one is marked. Picking one replaces the open
-instrument with it, including locked fields. To hear them all, run
+The **factory presets** are instrument files that ship with Nekomata, by category
+(drums, bass, lead, keys, pad/strings, pluck, orchestral, FX, voice). Two buttons
+list them, with the one you picked last marked:
+
+- **New ...**, under the file list, creates a new instrument from the one you pick.
+- **Preset ...**, beside the instrument's name, replaces the open instrument with it,
+  including locked values. One **Ctrl+Z** puts the instrument back. With no instrument
+  open, or a read-only one, it only says why it can't.
+
+To hear them all, run
 [`examples/presets`](https://github.com/nekomata-engine/nekomata/tree/main/examples/presets),
 whose `instruments/` folder holds them.
 
@@ -111,7 +142,7 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
   `fx_engine` and `fx_fire`. Keep the voice `synth.sfx` returns and pass it to
   `synth.stop`.
 - The `drums_sampled_` presets, a crash and a closed and an open hi-hat, are for
-  your own recordings. Picking one, or **New** from it, also adds a **stand-in** to
+  your own recordings. Picking one from either list also adds a **stand-in** to
   `sfx/`: a sound made with Nekomata's synth, so the preset plays at once. A file
   already there is never overwritten, so your own `crash.wav` plays right away.
   - To use your recording, save it over the stand-in: `sfx/crash.wav`, or
@@ -124,25 +155,63 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
 
 ## Randomize and Mutate
 
-**Randomize**, right of the encoders, rolls new values for the instrument's freq and
-volume, and for the selected part's model, controls, flat envelope, slide and shape.
-**Mutate** changes those fields a little, and keeps the model and the shape. Both
-leave the SEND levels and a part's sample alone, and play the result.
+Two buttons at the right end of the part buttons' row change the selected part and play
+the result:
 
-Each field has a padlock on the screen. Click it, or press **L** for the selected
-encoder's field, to keep that field as it is.
+- **Randomize** rolls a new sound: the part's model, its harmonics, timbre and morph,
+  its transpose (up to an octave either way), and the shape and times of its
+  [level envelope](#modulators). Half of the time it also bends the pitch with an envelope aimed at PITCH, for coins, jumps and lasers. It uses the
+  part's own PITCH envelope, or adds one if a modulator slot is free. The other half,
+  it sets the amount of the one the part has to 0.
+- **Mutate** changes the same values a little. It keeps the model and the envelope's
+  shape, and adds no PITCH envelope.
+
+Everything in the INSTRUMENT strip stays as it was, and so do the other part, the
+part's other modulators and a sample part's sample. One **Ctrl+Z** takes a roll
+back.
+
+Each value they change has a padlock beside it. Click it, or press **L** for the
+selected encoder's value, to keep that value as it is. The padlocks are:
+
+- in SOURCE: the model, harmonics, timbre and morph (none on a sample part);
+- in PITCH: the transpose;
+- in MODULATORS, with the level envelope selected: its shape and its times, and for an
+  ADSR its sustain;
+- in MODULATORS, with the PITCH envelope selected: its amount and the time it takes.
+
+A padlock belongs to its part: locking a value on PART 1 leaves PART 2 free. It stays
+locked while the instrument is open, also when you remove the other part or undo. A part
+you paste or add, or that a preset brings, starts unlocked.
+
+A part without a PITCH envelope has a **new envelope** padlock in PITCH instead, while a
+modulator slot is free. Lock it, and Randomize adds none.
 
 ## Parts and models
 
-An instrument has one or two **parts**. The editor shows one at a time, and the row
-under the file name picks it:
+An instrument has one or two **parts**. The editor shows one at a time, in the
+frame under the INSTRUMENT strip. The row on top of the frame picks it:
 
 - **PART 1** / **PART 2** select the part to show.
-- **+** adds a second part, a copy of the first. **-** removes the selected part. An
+- **+**, in place of **PART 2** while there is one part, adds a second: a plain `VA`
+  part. To start from the first part instead, copy and paste it.
+- **Copy**, or **Ctrl+C**, copies the selected part: its source, pitch, filter, gate,
+  output and modulators.
+- **Paste**, or **Ctrl+V**, replaces the selected part with the copy. In an instrument
+  with one part, it adds the copy as part 2 and selects it. One **Ctrl+Z** takes it
+  back.
+- **Remove** removes the selected part. An
   instrument keeps at least one. The other part's pan is then added to the
   instrument's, so it stays where it was.
-- The **model button** opens a list of the 23 [models](models.md), with **SAMPLE
-  ...** last.
+
+The **model button**, beside SOURCE, opens a list of the 23 [models](models.md), with
+**SAMPLE ...** last.
+
+The copy stays while you open other instruments, so you can build one from parts of
+others. Editing the pasted part doesn't change the copy. The copy isn't on the system
+clipboard, and it leaves the instrument's own freq, volume, pan and sends behind. A
+read-only instrument takes no paste, and says why. **Ctrl+C** still copies its first
+part, if the editor can read its settings. A part with no slot for a level envelope can't
+be pasted.
 
 Picking a model gives the part that model's **model init**: settings that show the
 model at its best from the first note. The table in [Models](models.md) lists them.
@@ -150,12 +219,13 @@ A model init sets:
 
 - harmonics, timbre and morph, and the aux mix (to the main output);
 - the low-pass gate (to off);
-- the modulators: an `ADSR` on the level for a held model, none for a struck one so
-  its own decay plays, and an LFO or envelope that shows what the model does;
+- the modulators: a level envelope, and an LFO or envelope that shows what the model
+  does. The level envelope is an `ADSR` for a held model. For a struck one it stays open,
+  so you hear the model's own decay;
 - for `SIX_OP`, the `"e_piano"` voice.
 
-It removes the part's words, also for a `SPEECH` part, which then sings vowels, and
-its flat slide. The part keeps its transpose, detune, pin, delay, filter, amp and
+It removes the part's words, also for a `SPEECH` part, which then sings vowels. The part
+keeps its transpose, detune, pin, delay, filter, amp and
 pan, and the other part doesn't change. One **Ctrl+Z** puts the part back as it was.
 Only the editor applies a model init. A file that names a model and leaves the other
 fields out plays the plain defaults of `synth.sfx`.
@@ -170,7 +240,8 @@ voice dump, or the part doesn't play `SIX_OP`.
 
 ### Words
 
-A `SPEECH` part lists its words beside its **WORDS** button, which opens a list:
+A `SPEECH` part shows its words beside the model button: the first, and how many more
+there are when they don't all fit. Click them for a list:
 
 - one of the part's words: picking it removes it;
 - one of the project's word files (`words/*.lua`): picking it adds it, linked as
@@ -178,7 +249,8 @@ A `SPEECH` part lists its words beside its **WORDS** button, which opens a list:
 - one of the [factory words](speech-and-dx7.md#factory-words): picking it copies it
   into the project's `words/` first.
 
-With no words left, the part speaks its vowels.
+With no words, the part speaks its vowels, and the button reads **WORDS: vowels**. With
+some, harmonics picks the word, and its encoder shows the word's name.
 
 ## Sample parts
 
@@ -199,8 +271,8 @@ before.
 
 **Assign** writes `sample = "<name>"` to the file:
 
-- From a model, the part starts with no envelope, modulators or gate, so the first
-  note plays the file as recorded. Its transpose, detune, pin, delay, filter, amp
+- From a model, the part starts with an open level envelope, no other modulators and no
+  gate, so the first note plays the file as recorded. Its transpose, detune, pin, delay, filter, amp
   and pan stay.
 - From another sample, only the file changes.
 - Picking a model from the list makes it a model part again. One **Ctrl+Z** undoes
@@ -211,54 +283,67 @@ beside it picks the [play mode](samples.md): FORWARD, REVERSE, FORWARD LOOP, REV
 LOOP, PING PONG or REVERSE PING PONG. A sample part has no harmonics, timbre, morph
 or aux.
 
-The screen draws the file's waveform, with a stereo file in two lanes, left over
+SOURCE draws the file's waveform, with a stereo file in two lanes, left over
 right. Lines on it mark the slice points, and in each slice the start (green), the
 loop start (yellow) and the end of the length (orange). They move as you turn their
-encoders. Adding, saving or removing a file in `sfx/` updates the list and the
-waveform, and Play and the piano play the file as it is now.
+encoders. If the file can't be drawn, the reason shows in its place. Adding, saving or
+removing a file in `sfx/` updates the list and the waveform, and Play and the piano play
+the file as it is now.
 
-## Encoders and banks
+## Sections
 
-The screen shows the selected part: its model's name and controls, or its sample's
-waveform. It also shows the envelope, or the selected modulator's envelope or LFO,
-the pitch curve, the placement and the live output.
+The selected part shows all its settings at once, in named sections. The choice that
+turns a section on, or picks its type, sits beside its name:
 
-Four [encoders](tools.md#encoders) under it turn the fields of one **bank**. Hover
-over an encoder to see its field and its value on the screen's top line. Holding an
-arrow key is one undo step. The rows under the encoders pick the bank, and which
-banks there are depends on the part:
+| Section           | Beside its name                                | Its encoders                             |
+| ----------------- | ---------------------------------------------- | ---------------------------------------- |
+| **SOURCE**        | The model, and a DX7 voice or words            | Harmonics, timbre, morph, [aux](models.md) and `degrade` |
+| **SOURCE**, of a [sample part](#sample-parts) | The sample and its play mode | `start`, `loop_start`, `length`, `slices` (off at 1) and `degrade` |
+| **PITCH**         | **PIN**, for a fixed pitch whatever the note   | Transpose, detune and the pinned pitch   |
+| **FILTER**        | The filter's type, or OFF                      | Cutoff and resonance                     |
+| **LOW-PASS GATE** | ON or OFF                                      | Its decay and colour                     |
+| **OUTPUT**        |                                                | Amp, the part's own [`pan`](reverb-delay-pan.md#pan) when there are two parts, and the start delay (`delay` in the file) |
+| **MODULATORS**    | The four slots, and buttons to add and remove  | The selected [modulator](#modulators)'s  |
 
-| Bank       | Turns                                                                  |
-| ---------- | ---------------------------------------------------------------------- |
-| **INST**   | The instrument's freq, volume and [`pan`](reverb-delay-pan.md#pan)      |
-| **SEND**   | The instrument's [`reverb`](reverb-delay-pan.md#reverb) and [`delay_send`](reverb-delay-pan.md#delay) levels, shared by both parts |
-| **OSC**    | A model's harmonics, timbre and morph                                  |
-| **SAMPLE** | In place of OSC on a sample part: `start`, `loop_start`, `length` and `slices` (off at 1) |
-| **PLACE**  | Transpose, detune, delay and, for a pinned part, its pitch             |
-| **TONE**   | The filter's cutoff and resonance when it has one, amp, the part's own [`pan`](reverb-delay-pan.md#pan) when there are two parts, aux (not on a sample part) and `degrade` |
-| **TONE 2** | What doesn't fit on TONE with a filter on: `degrade`, and aux beside a part's pan |
-| **GATE**   | With the gate on: its decay and colour                                 |
-| **ENV**    | A flat envelope's attack, hold, decay and volume, or an ADSR's attack, decay, sustain and release |
-| **ENV 2**  | An ADSR's hold and volume                                              |
-| **PITCH**  | The slide and its time, with freq and volume again                      |
-| **MOD**    | The selected modulator's amount, then an envelope's times or an LFO's rate in Hz |
-| **MOD 2**  | An ADSR modulator's hold and release                                   |
+Every [encoder](tools.md#encoders) has its name and value under it. The one you turn or
+hover over also shows them in large text, above the sections. A box with a number
+such as **2/5** beside it holds one of several choices: click it for the next one.
 
-The file holds a sample part's controls and play mode, the SEND levels and a part's
-`pan` and `degrade` only when they aren't at their default.
+The encoders of a filter, gate or pin that is off stay in place, greyed out, and do
+nothing until you turn it on.
 
-The buttons under the banks set what the part has:
+To turn an encoder from the keyboard, press **Tab** or **Shift+Tab** until a ring shows in
+its section, pick it with **F1** to **F6**, and use the arrows. Holding an arrow key is one
+undo step.
 
-- **FLAT** or **MODS** picks what moves the part's level and pitch. Switching to MODS
-  starts with the modulators that sound like the flat envelope and slide.
-- With FLAT, the envelope's shape: **AHD**, **ADSR** or **DRUM**.
-- With MODS, the modulator slots **1** to **4**, **+ENV** and **+LFO** to add one,
-  **-** to remove the selected one, and its kind: AHD, ADSR, DRUM or LFO.
-- The last row has the filter type (OFF or a filter), **GATE** for the low-pass gate
-  and **PIN** for a fixed pitch. Then come the selected modulator's destination, and
-  an LFO's shape and rate (**HZ** or a beat division).
-- A sample part's destinations are START, LOOP_START and LENGTH in place of
-  HARMONICS, TIMBRE, MORPH and AUX. A new envelope on it aims at START.
+The file holds a sample part's controls and play mode, the reverb and delay levels
+and a part's `pan` and `degrade` only when they aren't at their default.
+
+## Modulators
+
+A part has up to four **modulators**: envelopes and LFOs that move its level, pitch or
+another setting. Each slot in MODULATORS is named after what its modulator moves, such as
+**2 PITCH**. Click one to select it. Under the slots are its kind (AHD, ADSR, DRUM or LFO),
+what it moves, its encoders and its drawing. An LFO also has its shape and its sync: **HZ**
+to set its rate with an encoder, or a beat division. **+ENV** and **+LFO** add a modulator,
+and **Remove** removes the selected one.
+
+Slot **1** always holds the part's **level envelope**, which shapes its volume. Change its
+shape (AHD, ADSR or DRUM), amount and times as you like. It always moves LEVEL, it can't
+be an LFO, and it can't be removed. The other three slots are free. An ADSR that only
+sustains, such as a struck model's, gets a decay when you make it AHD or DRUM, so that it
+still sounds.
+
+A struck model, a sample or a part with a low-pass gate starts with a level envelope that
+releases the model after a second ([`model_gate`](synth.md#modulators) in the file), so a
+held brass voice ends by itself. Once you change the envelope's shape or times, the model
+is held for as long as the note.
+
+An older file's slide shows as an envelope on PITCH. Its amount is how far the pitch goes,
+in semitones, its attack is how long that takes, and its hold is `forever`.
+
+A sample part's destinations are START, LOOP_START and LENGTH in place of HARMONICS,
+TIMBRE, MORPH and AUX. A new envelope on it aims at START.
 
 ## Bouncing instruments
 

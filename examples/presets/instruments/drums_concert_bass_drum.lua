@@ -12,6 +12,9 @@ return {
       pin = 72,
       amp = 1,
       aux = 0,
+      mods = {
+        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+      },
     },
     {
       model = synth.MODAL,
@@ -22,6 +25,9 @@ return {
       delay = 4,
       amp = 0.62,
       aux = 0,
+      mods = {
+        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 1000, model_gate = 1000 },
+      },
     },
   },
 }

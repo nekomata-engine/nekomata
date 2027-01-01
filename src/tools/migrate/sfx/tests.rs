@@ -47,7 +47,7 @@ end
 
 #[test]
 fn each_wav_becomes_a_sample_instrument_and_literal_plays_play_it_once() {
-    let boom = "return { freq = 55 }\n";
+    let boom = "return { freq = 55, mods = { { decay = 90 } } }\n";
     let dir = project(&[
         ("main.lua", MAIN.into()),
         ("sfx/jump.wav", ramp()),
@@ -60,7 +60,9 @@ fn each_wav_becomes_a_sample_instrument_and_literal_plays_play_it_once() {
         read(&dir, "instruments/jump.lua").unwrap(),
         "-- Instrument file written by nekomata migrate from sfx/jump.wav: the\n\
          -- sample played once, at the speed it was recorded (C4).\n\
-         return {\n  sample = \"jump\",\n  freq = 261.63,\n}\n"
+         return {\n  sample = \"jump\",\n  freq = 261.63,\n  mods = {\n    \
+         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, \
+         sustain = 1, release = 1000, model_gate = 1000 },\n  },\n}\n"
     );
     assert_eq!(
         read(&dir, "instruments/boom.lua").unwrap(),
@@ -214,7 +216,8 @@ fn played(dir: &tempfile::TempDir) -> Vec<InstrumentOpts> {
     package
         .set("path", format!("{}/?.lua", dir.path().display()))
         .unwrap();
-    lua.load("played = {}\nsynth = { sfx = function(t) played[#played + 1] = t end }")
+    crate::api::setup_api_lua55(&lua);
+    lua.load("played = {}\nfunction synth.sfx(t) played[#played + 1] = t end")
         .exec()
         .unwrap();
     lua.load(read(dir, "main.lua").unwrap()).exec().unwrap();

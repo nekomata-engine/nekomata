@@ -13,6 +13,11 @@
 //! of the tools window ([`Encoders::grip`]): to hold the mouse, and to
 //! hide and lock the cursor. [`Encoders::step`] does it all on one frame's
 //! [`Input`], so it is tested without a window.
+//!
+//! The **small encoder** ([`draw_small`]) has its name and value under it.
+//! An editor greys one out by drawing it with no value, and leaves it out
+//! of the encoders it passes to [`Encoders::update`], so that nothing turns
+//! it.
 
 pub(crate) mod geometry;
 
@@ -151,29 +156,30 @@ impl<K: Copy + PartialEq> Encoders<K> {
         self.dragging.is_some_and(|d| d.moved)
     }
 
-    /// Reads the mouse against `knobs` (key and centre, all `radius`
-    /// wide) and reports what happened, in order.
+    /// Reads the mouse against `encoders` (key and centre, all `radius`
+    /// wide) and reports what happened, in order. A drag ends when its
+    /// encoder isn't among them any more.
     pub(crate) fn update(
         &mut self,
         rl: &RaylibHandle,
-        knobs: &[(K, Vector2)],
+        encoders: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
-        self.step(&Input::read(rl), knobs, radius)
+        self.step(&Input::read(rl), encoders, radius)
     }
 
     /// [`Encoders::update`] on one frame's `input`.
     pub(crate) fn step(
         &mut self,
         input: &Input,
-        knobs: &[(K, Vector2)],
+        encoders: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
         let mut out = Vec::new();
         let Input {
             mouse, fine, snap, ..
         } = *input;
-        let hovered = knobs
+        let hovered = encoders
             .iter()
             .find(|(_, c)| geometry::hit((c.x, c.y), radius, (mouse.x, mouse.y)))
             .map(|(k, _)| *k);
@@ -184,6 +190,12 @@ impl<K: Copy + PartialEq> Encoders<K> {
         };
 
         if let Some(drag) = &mut self.dragging {
+            // Gone from under the mouse, or greyed out: nothing turns it.
+            if !encoders.iter().any(|(key, _)| *key == drag.key) {
+                out.push((drag.key, Action::End));
+                self.dragging = None;
+                return out;
+            }
             let dy_up = drag.last_y - mouse.y;
             drag.last_y = mouse.y;
             if dy_up != 0.0 {
@@ -265,7 +277,7 @@ pub(crate) fn draw(
         d.draw_ring(
             center,
             outer + 2.0,
-            outer + 4.0,
+            outer + RING,
             0.0,
             360.0,
             48,
@@ -283,6 +295,75 @@ pub(crate) fn draw(
         center.y + (inner - 6.0) * a.sin(),
     );
     d.draw_line_ex(center, tip, 3.0, color);
+}
+
+/// A small encoder's radius.
+pub(crate) const SMALL_RADIUS: f32 = 22.0;
+/// The size of the name and value under it: half the tools window's usual
+/// text, the font's own size.
+const LABEL_SIZE: f32 = crate::font::MONOGRAM_SIZE as f32;
+/// How far the selection ring reaches past an encoder's radius.
+const RING: f32 = 4.0;
+/// How many letters of a name or a value fit under a small encoder.
+pub(crate) const SMALL_LETTERS: usize = 11;
+/// The narrowest a small encoder's place can be: room for
+/// [`SMALL_LETTERS`], each half the font's size wide.
+pub(crate) const SMALL_WIDTH: f32 = SMALL_LETTERS as f32 * LABEL_SIZE / 2.0;
+
+/// What a small encoder shows.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Small<'a> {
+    pub(crate) name: &'a str,
+    /// Its sweep position and its value in words; `None` greys it out.
+    pub(crate) value: Option<(f32, &'a str)>,
+    pub(crate) color: Color,
+    pub(crate) selected: bool,
+}
+
+/// What a small encoder at `center` draws: its dial with the selection
+/// ring, and under it its name and value, a line each.
+pub(crate) fn small_bounds(center: Vector2) -> [Rectangle; 2] {
+    let up = SMALL_RADIUS + RING;
+    [
+        Rectangle::new(center.x - up, center.y - up, 2.0 * up, 2.0 * up),
+        Rectangle::new(
+            center.x - SMALL_WIDTH / 2.0,
+            center.y + up,
+            SMALL_WIDTH,
+            2.0 * LABEL_SIZE,
+        ),
+    ]
+}
+
+/// Draws a small encoder at `center`, its name in its colour and its value
+/// under it. Greyed out, it has no colour and a dash for its value.
+pub(crate) fn draw_small(d: &mut impl RaylibDraw, font: &Font, center: Vector2, small: &Small) {
+    let (n, value) = small.value.unwrap_or((0.0, "-"));
+    let enabled = small.value.is_some();
+    draw(
+        d,
+        center,
+        SMALL_RADIUS,
+        n,
+        small.color,
+        enabled,
+        small.selected,
+    );
+    let (name_color, value_color) = if enabled {
+        (small.color, theme::TEXT_DIM)
+    } else {
+        (theme::TEXT_MUTED, theme::TEXT_MUTED)
+    };
+    let [_, Rectangle { y, .. }] = small_bounds(center);
+    for (text, y, color) in [
+        (small.name, y, name_color),
+        (value, y + LABEL_SIZE, value_color),
+    ] {
+        let width = font.measure_text(text, LABEL_SIZE, 0.0).x;
+        // Whole pixels: the font's own size is only sharp on them.
+        let at = Vector2::new((center.x - width / 2.0).round(), y.round());
+        d.draw_text_ex(font, text, at, LABEL_SIZE, 0.0, color);
+    }
 }
 
 /// The text box a double-click opens over an encoder.
@@ -511,6 +592,19 @@ mod tests {
         };
         assert!(step(&mut e, right).is_empty());
         assert_eq!(e.dragging(), Some('a'));
+    }
+
+    #[test]
+    fn a_drag_ends_once_its_encoder_no_longer_hears_the_mouse() {
+        let mut e = Encoders::new();
+        step(&mut e, press(100.0, 100.0));
+        step(&mut e, held(100.0, 90.0));
+        // Greyed out while the button is held: only B is left.
+        let turned = e.step(&held(100.0, 80.0), &[B], RADIUS);
+        assert_eq!(turned, [('a', Action::End)]);
+        assert_eq!(e.grip(), Grip::default());
+        // Live again, it waits for a new press.
+        assert!(step(&mut e, held(100.0, 70.0)).is_empty());
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! `nekomata migrate`: brings a project's files up to date. It moves a
 //! project from patch files to instrument files (ADR 0021), then from the
 //! step slide to `PSL` (ADR 0025), then from patterns to songs (ADR 0028),
-//! then from a song's `loop` to row markers (ADR 0036). Each `patches/<name>.lua` becomes
+//! then from a song's `loop` to row markers (ADR 0036), then from the short
+//! form of an envelope and a slide to listed modulators (ADR 0048). Each `patches/<name>.lua` becomes
 //! `instruments/<name>.lua`, every `require("patches.<name>")` in the
 //! project's Lua files links `instruments.<name>` instead, and pattern
 //! files name their tracks' sounds `instruments` instead of `patches`.
@@ -38,7 +39,7 @@
 //! changes; a flat instrument's `slide_ms` is its part's bend window, and
 //! stays.
 //!
-//! Last, songs replace patterns (ADR 0028): each pattern file gets a
+//! Then songs replace patterns (ADR 0028): each pattern file gets a
 //! one-row song file that plays it sample for sample ([`song_text`]). The
 //! pattern files stay (migrate deletes nothing of the project's), and the
 //! Lua files still calling `pattern.*`, which fails now, are listed for
@@ -57,11 +58,16 @@
 //! no row marker, which used to loop and now stops, is named; and one that
 //! doesn't read or compile is named with why. These are warnings, given
 //! every run.
+//!
+//! Last, every part of every instrument file lists its modulators, its
+//! level envelope first ([`level_envelope`](super::level_envelope)). A file
+//! with no free slot for one stays as it is and is named, and so is one
+//! that isn't plain instrument data.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::InstrumentOpts;
-use crate::modulator::{EnvSpec, ModShape, ModSlots};
+use crate::modulator::{EnvSpec, ModDest, ModShape, ModSlots, ModSpec};
 use crate::pattern::TICKS_PER_STEP;
 use crate::plaits::Model;
 use crate::step_command::StepKind;
@@ -159,7 +165,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         Err(_) => return Err("`parts` must be a list of tables".into()),
     };
     // Each waveform part (one without a model played a sine): its
-    // mapping and the flat envelope and slide it played.
+    // mapping and the envelope and slide it played.
     let mut migrated = Vec::new();
     for (i, part) in parts.iter().enumerate() {
         if part.contains_key("model").map_err(lua_err)? {
@@ -199,7 +205,11 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         migrated.push((
             i,
             mapped,
-            ModSlots::flat(shape, env, slide, slide_ms),
+            ModSlots::short_form(
+                ModSpec::envelope(shape, env, ModDest::Level, 1.0),
+                slide,
+                slide_ms,
+            ),
             slide_ms,
         ));
     }
@@ -563,6 +573,15 @@ pub(crate) struct Report {
     pub hop_songs: Vec<(PathBuf, Vec<String>)>,
     /// The move from file sound effects to sample instruments (ADR 0033).
     pub sfx: sfx::SfxReport,
+    /// Instrument files whose parts got a `mods` list with the level
+    /// envelope first (ADR 0048), relative to the project.
+    pub listed: Vec<PathBuf>,
+    /// Instrument files with no free slot for a level envelope, left as
+    /// they are, and why.
+    pub list_problems: Vec<(PathBuf, String)>,
+    /// Instrument files that don't read as plain instrument data, left as
+    /// they are, and why. A warning, given every run.
+    pub unread_instruments: Vec<(PathBuf, String)>,
     /// Song files whose retired `loop` field went (ADR 0036): `true`
     /// became a loop back on the last row. Relative to the project.
     pub looped_songs: Vec<PathBuf>,
@@ -656,7 +675,45 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
     collect_lua_files(dir, &mut lua_files);
     lua_files.sort();
     report.sfx = sfx::migrate(dir, &lua_files)?;
+    list_modulators(dir, &mut report)?;
     Ok(report)
+}
+
+/// The short form's retirement from instrument files (ADR 0048): each file
+/// under `dir`'s `instruments/` gets a `mods` list in every part, its
+/// level envelope first ([`InstrumentDoc::list_modulators`]), and is then
+/// written as the instrument editor writes it. Runs after the step slides'
+/// move, which reads the times the short form holds.
+fn list_modulators(dir: &Path, report: &mut Report) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_lua_files(&dir.join("instruments"), &mut files);
+    files.sort();
+    for path in files {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut doc = match instrument_doc::load_in(&text, Some(dir)) {
+            Ok(doc) => doc,
+            Err(why) => {
+                // A `slide_ms` to delete by hand is named already.
+                if !report.slide_problems.iter().any(|(p, _)| *p == rel) {
+                    report.unread_instruments.push((rel, why));
+                }
+                continue;
+            }
+        };
+        match doc.list_modulators() {
+            Ok(false) => {}
+            Ok(true) => {
+                std::fs::write(&path, instrument_doc::save(&doc))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                report.listed.push(rel);
+            }
+            Err(why) => report.list_problems.push((rel, why)),
+        }
+    }
+    Ok(())
 }
 
 /// The `loop` field's retirement (ADR 0036): each song file under `dir`'s
@@ -1347,6 +1404,9 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for path in &report.looped_songs {
         println!("loop -> loop_back: {}", path.display());
     }
+    for path in &report.listed {
+        println!("listed modulators: {}", path.display());
+    }
     for (name, reason) in &report.skipped {
         eprintln!("skipped patches/{name}.lua: {reason}");
     }
@@ -1355,6 +1415,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         .iter()
         .chain(&report.song_problems)
         .chain(&report.loop_problems)
+        .chain(&report.list_problems)
     {
         eprintln!("{}: {reason}", path.display());
     }
@@ -1450,6 +1511,9 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for (path, why) in &report.unchecked_songs {
         eprintln!("{}: rows not checked: {why}", path.display());
     }
+    for (path, why) in &report.unread_instruments {
+        eprintln!("{}: left as it is: {why}", path.display());
+    }
     // Warnings, not changes.
     let changed = Report {
         pattern_callers: Vec::new(),
@@ -1457,6 +1521,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         uneven_rows: Vec::new(),
         stopping_songs: Vec::new(),
         unchecked_songs: Vec::new(),
+        unread_instruments: Vec::new(),
         sfx: sfx::SfxReport {
             left: Vec::new(),
             wavs_left: Vec::new(),
@@ -1478,7 +1543,8 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     let problems = report.skipped.len()
         + report.slide_problems.len()
         + report.song_problems.len()
-        + report.loop_problems.len();
+        + report.loop_problems.len()
+        + report.list_problems.len();
     if problems == 0 {
         Ok(())
     } else {
@@ -1883,6 +1949,9 @@ mod tests {
         std::fs::read_to_string(dir.path().join(path)).ok()
     }
 
+    /// An instrument file whose modulators are listed already.
+    const LISTED: &str = "-- Mine.\nreturn { model = synth.VA, mods = { { decay = 90 } } }\n";
+
     #[test]
     fn migrating_a_project_moves_its_patch_files_and_relinks_its_lua_files_once() {
         let pattern = "return {\n  tracks = { bass = { \"A2\" } },\n  opts = {\n    \
@@ -1892,7 +1961,7 @@ mod tests {
         let bass = old_patch(BAND[0].1);
         let dir = project(&[
             ("patches/bass.lua", &bass),
-            ("patches/coin.lua", "return { model = synth.VA }\n"),
+            ("patches/coin.lua", LISTED),
             ("patches/odd.lua", "return { wave = 1 + 1 }\n"),
             ("patterns/verse.lua", pattern),
             ("main.lua", main),
@@ -1918,7 +1987,7 @@ mod tests {
         );
         assert_eq!(
             read(&dir, "instruments/coin.lua").as_deref(),
-            Some("return { model = synth.VA }\n"),
+            Some(LISTED),
             "an instrument file moves unchanged"
         );
         assert!(read(&dir, "patches/odd.lua").is_some(), "left in place");
@@ -1974,6 +2043,7 @@ return {
     {
       model = synth.VA_VCF,
       harmonics = 0.15,
+      mods = { { decay = 90 } },
     },
   },
 }
@@ -2000,7 +2070,8 @@ return {
         );
         // `lead`'s own 60 ms is 2.69 ticks; `bass` is flat, so its part's
         // bend window, 90 ms, is 4.03.
-        let lead = "return { volume = 0.5, slide_ms = 60, parts = { { model = synth.VA } } }\n";
+        let lead =
+            "return { volume = 0.5, slide_ms = 60, parts = { { mods = { { decay = 9 } } } } }\n";
         let bass = "return { model = synth.VA, slide = 3, slide_ms = 90 }\n";
         let dir = project(&[
             ("patterns/song.lua", &pattern),
@@ -2033,16 +2104,16 @@ return {
         );
         assert_eq!(
             read(&dir, "instruments/lead.lua").unwrap(),
-            "return { volume = 0.5, parts = { { model = synth.VA } } }\n"
+            "return { volume = 0.5, parts = { { mods = { { decay = 9 } } } } }\n"
         );
         assert_eq!(
             read(&dir, "instruments/acid.lua").unwrap(),
             ACID.replace("  slide_ms = 60,\n", "")
         );
-        assert_eq!(
-            read(&dir, "instruments/bass.lua").unwrap(),
-            bass,
-            "a flat instrument's slide_ms is its part's bend window"
+        let bass = read(&dir, "instruments/bass.lua").unwrap();
+        assert!(
+            bass.contains("dest = synth.PITCH, amount = 3, attack = 90"),
+            "a flat instrument's slide_ms is its part's bend window: {bass}"
         );
         assert!(pattern_file::load(&read(&dir, "patterns/song.lua").unwrap()).is_ok());
         assert!(instrument_doc::load(&read(&dir, "instruments/acid.lua").unwrap()).is_ok());
@@ -2471,14 +2542,11 @@ return {
         let bass = old_patch(BAND[0].1);
         let dir = project(&[
             ("patches/bass.lua", &bass),
-            ("instruments/bass.lua", "return { model = synth.FM2 }\n"),
+            ("instruments/bass.lua", LISTED),
         ]);
         let report = migrate_project(dir.path()).unwrap();
         assert_eq!(report.skipped[0].0, "bass");
-        assert_eq!(
-            read(&dir, "instruments/bass.lua").as_deref(),
-            Some("return { model = synth.FM2 }\n")
-        );
+        assert_eq!(read(&dir, "instruments/bass.lua").as_deref(), Some(LISTED));
     }
 
     /// A two-row song file as the song editor writes it, with `loop`
@@ -2644,5 +2712,94 @@ return {{
             read(&dir, "songs/no_loop.lua"),
             Some(looping_song("", true))
         );
+    }
+
+    #[test]
+    fn migrating_lists_each_instrument_files_modulators_once() {
+        let vibrato = "{ lfo = synth.LFO_SINE, dest = synth.PITCH, amount = 0.3 }";
+        let full = format!(
+            "return {{ model = synth.VA, mods = {{ {} }} }}\n",
+            [vibrato; 4].join(", ")
+        );
+        let code = "local t = {}\nt.model = synth.VA\nreturn t\n";
+        let dir = project(&[
+            (
+                "instruments/blip.lua",
+                "return { model = synth.VA, decay = 90 }\n",
+            ),
+            (
+                "instruments/drums/duo.lua",
+                "return { parts = { { model = synth.SNARE }, { model = synth.VA, slide = 5 } } }\n",
+            ),
+            ("instruments/full.lua", &full),
+            ("instruments/listed.lua", LISTED),
+            ("instruments/code.lua", code),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(
+            report.listed,
+            [
+                PathBuf::from("instruments/blip.lua"),
+                PathBuf::from("instruments/drums/duo.lua")
+            ]
+        );
+        let blip = read(&dir, "instruments/blip.lua").unwrap();
+        assert!(blip.contains("dest = synth.LEVEL"), "{blip}");
+        assert!(!blip.contains("\n  decay"), "{blip}");
+        let duo = read(&dir, "instruments/drums/duo.lua").unwrap();
+        assert_eq!(duo.matches("mods = {").count(), 2, "{duo}");
+        // No room for a level envelope: left alone, and named.
+        assert_eq!(read(&dir, "instruments/full.lua").unwrap(), full);
+        let [(path, why)] = &report.list_problems[..] else {
+            panic!("one file left: {:?}", report.list_problems);
+        };
+        assert_eq!(path, Path::new("instruments/full.lua"));
+        assert!(why.contains("level envelope"), "{why}");
+        assert_eq!(read(&dir, "instruments/listed.lua").unwrap(), LISTED);
+        // Not plain data: left alone, with the reason.
+        assert_eq!(read(&dir, "instruments/code.lua").unwrap(), code);
+        assert_eq!(report.unread_instruments.len(), 1, "{report:?}");
+        assert_eq!(
+            report.unread_instruments[0].0,
+            Path::new("instruments/code.lua")
+        );
+
+        let again = migrate_project(dir.path()).unwrap();
+        assert_eq!(again.listed, Vec::<PathBuf>::new());
+        assert_eq!(read(&dir, "instruments/blip.lua").unwrap(), blip);
+        assert_eq!(read(&dir, "instruments/drums/duo.lua").unwrap(), duo);
+        assert_eq!(again.list_problems, report.list_problems);
+    }
+
+    #[test]
+    fn a_pattern_s_slides_are_timed_before_their_instrument_loses_its_short_form() {
+        // A flat instrument's own decay times its step slide: 500 ms is 24
+        // ticks at 120 bpm and 4 steps a beat.
+        let dir = project(&[
+            (
+                "instruments/lead.lua",
+                "return { model = synth.VA, decay = 500 }\n",
+            ),
+            (
+                "patterns/tune.lua",
+                "return { tracks = { lead = { \"C4\", { note = \"E4\", slide = true } } }, \
+                 opts = { bpm = 120, steps_per_beat = 4, instruments = { lead = \
+                 require(\"instruments.lead\") } } }\n",
+            ),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        let tune = read(&dir, "patterns/tune.lua").unwrap();
+        assert!(tune.contains("PSL18"), "{tune}");
+        assert_eq!(report.listed, [PathBuf::from("instruments/lead.lua")]);
+    }
+
+    #[test]
+    fn a_sample_instrument_migrate_writes_already_lists_its_modulators() {
+        let mut doc = instrument_doc::load(&sfx::instrument_text("jump")).unwrap();
+        assert_eq!(doc.list_modulators(), Ok(false));
+        let mut plain =
+            instrument_doc::load("return { sample = \"jump\", freq = 261.63 }").unwrap();
+        plain.list_modulators().unwrap();
+        assert_eq!(doc, plain, "the sample as recorded");
     }
 }

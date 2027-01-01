@@ -945,7 +945,7 @@ mod escape_tests {
         let _engine = crate::audio_engine::lock_engine_for_test();
         let dir = tempfile::tempdir().unwrap();
         let mut state = state(Some(dir.path()));
-        state.instruments.create_instrument();
+        state.instruments.create_instrument(0);
         // Typing in a tab that isn't open takes nothing.
         switch_tab(&mut state, Tool::Sends);
         assert!(!state.tab_takes_escape());

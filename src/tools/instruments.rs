@@ -27,7 +27,7 @@
 //! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
 //! becomes document [`Command`]s; each finished change is saved to the
 //! file. Edits are silent, except that Randomize and Mutate play what
-//! they rolled. Play, left of Dup, plays the instrument at its `freq`,
+//! they rolled. Play, on the name row, plays the instrument at its `freq`,
 //! as `synth.sfx` does; Space is its shortcut, except in the samples
 //! picker. PageUp / PageDown pick the
 //! file. A `.syx` file dropped on the window imports its DX7 voice into a
@@ -36,21 +36,23 @@
 //! instrument data opens read-only with its reason, and an edit says so.
 //! Ctrl+R renames the open file, keeping its undo history, and rewrites
 //! the song files that link it ([`instrument_rename`](super::instrument_rename)).
-//! Dup, left of Delete, or Ctrl+D copies the open instrument into a new
+//! The file buttons sit under the file list. New opens the factory preset
+//! picker ([`factory_presets`]), the factory presets under their category
+//! labels: picking one copies its file into the project under a numbered
+//! name (`fx_coin_1`), opens it and starts renaming it, leaving the open
+//! instrument alone. Dup, or Ctrl+D, copies the open instrument into a new
 //! file (`kick_copy`, then `kick_copy_2`), opens it and starts renaming
 //! it; the two files share nothing after that.
-//! Delete, left of Undo, deletes it after a second click, unless a
-//! song file links it: then it says which, and nothing is deleted.
+//! Delete deletes it after a second click, unless a song file links it:
+//! then it says which, and nothing is deleted. Bounce, Bounce all and WET
+//! write instruments to WAV files ([`bounce`]).
 //! The two-octave [`piano`] plays the instrument at any note without
 //! changing its `freq`; an ADSR note sustains while its key is held.
 //!
-//! Starting points ([`factory_presets`]): the factory preset button left
-//! of the encoders opens the factory preset picker, the factory presets
-//! under their category labels. Picking one sets the open instrument to
-//! it, and New copies its file into the project at once under a numbered
-//! name (`fx_coin_1`), opens it and starts renaming it. Randomize and
-//! Mutate, right of the encoders, roll the unlocked fields, model and
-//! shape of the instrument and selected part.
+//! Preset, left of Play on the name row, opens the same picker to replace
+//! the open instrument, in one undo step. Randomize and Mutate, right of
+//! the encoders, roll the unlocked fields, model and shape of the
+//! instrument and selected part.
 //! Each has a padlock on its own drawing of the [`screen`], in its
 //! colour; a click (or L for the selected encoder's field) locks it
 //! against them.
@@ -109,8 +111,18 @@ enum Picker {
     /// The selected speech part's words: remove one, or add one of the
     /// project's word files or a factory word.
     Words,
-    /// The factory presets, by category: New's starting point.
-    FactoryPresets,
+    /// The factory presets, by category: New creates a file from the
+    /// picked one.
+    NewFrom,
+    /// The same list: Preset replaces the open instrument with the picked
+    /// one.
+    ReplaceWith,
+}
+
+impl Picker {
+    fn lists_factory_presets(self) -> bool {
+        matches!(self, Picker::NewFrom | Picker::ReplaceWith)
+    }
 }
 
 /// What picking a picker's entry does.
@@ -134,7 +146,7 @@ enum Pick {
     Heading,
 }
 
-/// What the bounce row's buttons bounce.
+/// What the bounce buttons bounce.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum BounceWhat {
     /// The open instrument (Bounce).
@@ -197,11 +209,11 @@ pub(super) struct State {
     /// Sustained (ADSR) voices the piano keys started, by key, released
     /// when the key comes up.
     piano_voices: Vec<(KeyboardKey, u32)>,
-    /// The factory preset picker's choice, an index into
-    /// [`factory_presets::library`].
-    factory_preset: usize,
-    /// Whether New was clicked this frame.
-    new_clicked: bool,
+    /// The factory preset last picked, which the picker marks: an index
+    /// into [`factory_presets::library`].
+    last_preset: Option<usize>,
+    /// The factory preset picked for New during [`draw`], created after it.
+    new_from: Option<usize>,
     /// Whether Dup was clicked this frame.
     dup_clicked: bool,
     /// Whether Delete was clicked this frame.
@@ -253,8 +265,8 @@ impl State {
             renaming: None,
             piano: Piano::new(),
             piano_voices: Vec::new(),
-            factory_preset: 0,
-            new_clicked: false,
+            last_preset: None,
+            new_from: None,
             dup_clicked: false,
             delete_clicked: false,
             delete: ConfirmDelete::default(),
@@ -287,11 +299,6 @@ impl State {
         clock ^ self.rolls.wrapping_mul(0x9e37_79b9)
     }
 
-    fn picked_factory_preset(&self) -> FactoryPreset {
-        let library = factory_presets::library();
-        library[self.factory_preset.min(library.len() - 1)]
-    }
-
     /// Copies the stand-in samples `preset` plays into the project, for
     /// its sample parts to play at once. Returns the toast's words on it,
     /// empty when there was nothing to copy.
@@ -307,14 +314,57 @@ impl State {
         Ok(format!("replace {} with your own", written.join(", ")))
     }
 
-    /// Picks factory preset `i` of the library for New, and sets the open
-    /// instrument, if any, to it. The toast says which files to replace.
-    fn pick_factory_preset(&mut self, i: usize) {
-        self.factory_preset = i;
-        if self.doc().is_none() {
+    /// New: opens the factory preset picker to create a file, whatever is
+    /// open. A toast says why outside a project.
+    fn press_new(&mut self) {
+        self.delete.disarm();
+        if let Err(reason) = self.files.save_dir() {
+            self.toast = Some(reason);
             return;
         }
-        let preset = self.picked_factory_preset();
+        // A turn still open would keep the new file from opening.
+        end_arrow_turn(self);
+        self.open_picker(Picker::NewFrom);
+    }
+
+    /// Preset: opens the factory preset picker to replace the open
+    /// instrument. A toast says why when there is none to change.
+    fn press_preset(&mut self) {
+        if let Some(reason) = self.edit_refusal() {
+            self.toast = Some(reason);
+            return;
+        }
+        // A turn still open would take the preset into its own undo step.
+        end_arrow_turn(self);
+        self.open_picker(Picker::ReplaceWith);
+    }
+
+    /// Why the open instrument takes no edit, if it doesn't.
+    fn edit_refusal(&self) -> Option<String> {
+        if self.doc().is_some() {
+            return None;
+        }
+        Some(match self.files.read_only() {
+            Some(read_only) => read_only.refusal(),
+            None => "select an instrument first".into(),
+        })
+    }
+
+    /// Picks factory preset `i` of the library, for what the open picker
+    /// is for: [`after_draw`] creates the file or replaces the instrument.
+    fn pick_factory_preset(&mut self, i: usize) {
+        self.last_preset = Some(i);
+        match self.picker {
+            Some(Picker::NewFrom) => self.new_from = Some(i),
+            Some(Picker::ReplaceWith) => self.replace_instrument(i),
+            _ => {}
+        }
+    }
+
+    /// Sets the open instrument to factory preset `i`. The toast says
+    /// which stand-in samples to replace.
+    fn replace_instrument(&mut self, i: usize) {
+        let preset = factory_presets::library()[i];
         match self.copy_stand_ins(&preset) {
             Ok(note) => {
                 self.pending.push(Command::FactoryPreset(preset));
@@ -348,12 +398,11 @@ impl State {
         }
     }
 
-    /// New: copies the picked factory preset into the project under the
-    /// next free `<factory preset>_<n>` name, with the stand-in samples it
-    /// plays, opens it and starts renaming it.
-    pub(super) fn create_instrument(&mut self) -> String {
-        self.delete.disarm();
-        let preset = self.picked_factory_preset();
+    /// Copies factory preset `i` into the project under the next free
+    /// `<factory preset>_<n>` name, with the stand-in samples it plays,
+    /// opens it and starts renaming it. Returns the toast.
+    pub(super) fn create_instrument(&mut self, i: usize) -> String {
+        let preset = factory_presets::library()[i];
         self.files.kind_mut().factory_preset = preset;
         // The samples first: the instrument never exists without them.
         let created = self
@@ -669,14 +718,16 @@ impl State {
     /// Advances the folder's rescan clock by `dt` and opens the picked
     /// file, or re-reads it when it changed outside the editor. A new
     /// document: no gesture, text box or picker carries over. With no file
-    /// open, there is no part to pick a sample for.
+    /// open, there is nothing to pick a sample or a replacement for.
     fn sync(&mut self, dt: f32) {
         let event = self.files.poll(dt);
         if matches!(event, Event::Opened | Event::Closed) {
             // An armed delete was for the file that was open.
             self.delete.disarm();
         }
-        if event == Event::Closed && self.picker == Some(Picker::Samples) {
+        if event == Event::Closed
+            && matches!(self.picker, Some(Picker::Samples | Picker::ReplaceWith))
+        {
             self.close_picker();
         }
         if matches!(event, Event::Opened | Event::Reread) {
@@ -717,10 +768,7 @@ impl State {
             |n| n.to_string_lossy().into(),
         );
         let Some(doc) = self.doc() else {
-            return match self.files.read_only() {
-                Some(read_only) => read_only.refusal(),
-                None => "select an instrument first".into(),
-            };
+            return self.edit_refusal().unwrap_or_default();
         };
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -1171,8 +1219,8 @@ pub(super) fn after_draw(state: &mut State) {
             }
         }
     }
-    if std::mem::take(&mut state.new_clicked) {
-        state.toast = Some(state.create_instrument());
+    if let Some(i) = state.new_from.take() {
+        state.toast = Some(state.create_instrument(i));
     }
     if std::mem::take(&mut state.dup_clicked) {
         state.press_dup();
@@ -1229,16 +1277,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     match state.files.open_name() {
         None => text(d, "select an instrument", x, y, theme::TEXT_MUTED),
         Some(name) => {
-            // The rename takes the row up to Undo: New and Dup open it,
-            // so it often holds a long generated name.
             match &state.renaming {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
-                None => {
-                    text(d, name, x, y, theme::TEXT);
-                    draw_play(d, state);
-                    draw_dup(d, state);
-                    draw_delete(d, state);
-                }
+                None => text(d, name, x, y, theme::TEXT),
             }
             match state.files.opened() {
                 None => {}
@@ -1250,7 +1291,10 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                         y + 40.0,
                         theme::DANGER,
                     );
-                    text(d, &read_only.reason, x, y + 66.0, theme::DANGER);
+                    // New's list opens where the reason is.
+                    if state.picker.is_none() {
+                        text(d, &read_only.reason, x, y + 66.0, theme::DANGER);
+                    }
                 }
                 Some(Ok(doc)) => {
                     let doc = doc.clone();
@@ -1260,8 +1304,14 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
     }
 
-    draw_new_instrument(d, state);
-    draw_bounce(d, state);
+    // A rename takes the row up to Undo: New and Dup open it, so it often
+    // holds a long generated name.
+    if state.renaming.is_none() {
+        draw_preset(d, state);
+        draw_play(d, state);
+    }
+    draw_file_buttons(d, state);
+    draw_factory_presets(d, state);
 
     let hint = if state.renaming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -1269,6 +1319,10 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         "type a value   enter: set   esc: cancel"
     } else if state.picker == Some(Picker::Samples) {
         "up/down or click: hear a sample   space: play again   enter: assign   esc: cancel"
+    } else if state.picker == Some(Picker::NewFrom) {
+        "click a preset: create a new instrument from it   esc: cancel"
+    } else if state.picker == Some(Picker::ReplaceWith) {
+        "click a preset: replace the open instrument with it   esc: cancel"
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
@@ -1389,8 +1443,8 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     }
 
     // The factory preset picker opens with or without an open instrument:
-    // draw_new_instrument draws it.
-    if let Some(picker) = state.picker.filter(|p| *p != Picker::FactoryPresets) {
+    // draw_factory_presets draws it.
+    if let Some(picker) = state.picker.filter(|p| !p.lists_factory_presets()) {
         let stems = state
             .samples
             .as_ref()
@@ -1754,7 +1808,9 @@ fn picker_entries(
             let current = highlight.and_then(|h| stems.iter().position(|stem| stem == h));
             (entries, current)
         }
-        Picker::FactoryPresets => (factory_preset_entries(factory_presets::library()), None),
+        Picker::NewFrom | Picker::ReplaceWith => {
+            (factory_preset_entries(factory_presets::library()), None)
+        }
         Picker::Dx7 => {
             let mut entries: Vec<(String, Pick)> = dx7::SHIPPED
                 .iter()
@@ -1861,9 +1917,21 @@ fn draw_assign(d: &mut RaylibDrawHandle, state: &mut State) {
     });
 }
 
-/// Play, left of Dup: drawn for its look only, as [`play_input`]
-/// reads its press. Disabled when the instrument can't play. Play, Dup
-/// and Delete are hidden during a rename and locked under a picker.
+/// Preset, left of Play: drawn whatever is open, so a click says why
+/// there is nothing to replace.
+fn draw_preset(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.picker.is_some() {
+        d.gui_lock();
+    }
+    if d.gui_button(preset_button(), "Preset ...") {
+        state.press_preset();
+    }
+    d.gui_unlock();
+}
+
+/// Play, left of Undo: drawn for its look only, as [`play_input`]
+/// reads its press. Disabled when the instrument can't play. Preset and
+/// Play are hidden during a rename and locked under a picker.
 fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
     if state.picker.is_some() {
         d.gui_lock();
@@ -1874,43 +1942,35 @@ fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
     d.gui_unlock();
 }
 
-/// Dup, left of Delete: drawn whenever a file is open, a read-only one
-/// too, so a click on that one says why it can't be copied.
-fn draw_dup(d: &mut RaylibDrawHandle, state: &mut State) {
-    if state.picker.is_some() {
-        d.gui_lock();
-    }
-    if d.gui_button(dup_button(), "Dup") {
-        state.dup_clicked = true;
-    }
-    d.gui_unlock();
-}
-
-/// Delete, left of Undo: drawn for a read-only file too, which can be
-/// deleted. It reads "Delete?" while it waits for the second click.
-fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
-    if state.picker.is_some() {
-        d.gui_lock();
-    }
-    let label = if state.delete.is_armed() {
-        "Delete?"
-    } else {
-        "Delete"
-    };
-    if d.gui_button(delete_button(), label) {
-        state.delete_clicked = true;
-    }
-    d.gui_unlock();
-}
-
-/// The bounce row under the file list: Bounce (the open instrument),
-/// Bounce all and WET.
-fn draw_bounce(d: &mut RaylibDrawHandle, state: &mut State) {
+/// The file buttons under the file list: New, Dup and Delete, then Bounce
+/// (the open instrument), Bounce all and WET. New works with nothing open.
+/// Dup and Delete need an open file, which can be read-only: it can be
+/// deleted, and a click on Dup says why it can't be copied. Delete reads
+/// "Delete?" while it waits for the second click. All are locked under a
+/// picker and during a rename.
+fn draw_file_buttons(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() || state.renaming.is_some() {
         d.gui_lock();
     }
+    let open = state.files.open_name().is_some();
     let has_project = state.files.dir().is_some();
-    enabled(d, has_project && state.files.open_name().is_some(), |d| {
+    if d.gui_button(new_button(), "New ...") {
+        state.press_new();
+    }
+    enabled(d, open, |d| {
+        if d.gui_button(dup_button(), "Dup") {
+            state.dup_clicked = true;
+        }
+        let label = if state.delete.is_armed() {
+            "Delete?"
+        } else {
+            "Delete"
+        };
+        if d.gui_button(delete_button(), label) {
+            state.delete_clicked = true;
+        }
+    });
+    enabled(d, has_project && open, |d| {
         if d.gui_button(bounce_button(), "Bounce") {
             state.bounce = Some(BounceWhat::Open);
         }
@@ -1924,35 +1984,27 @@ fn draw_bounce(d: &mut RaylibDrawHandle, state: &mut State) {
     d.gui_unlock();
 }
 
-/// Presets, which opens the factory preset picker (the picked one marked),
-/// and New, left of the encoders. Drawn with or without an open
-/// instrument: New works on an empty `instruments/` folder. Picking a
-/// factory preset sets the open instrument to it. The picker's text sits
-/// left, so its presets indent under their category labels.
-fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
-    if state.picker.is_some() {
-        d.gui_lock();
+/// The factory preset picker when New or Preset opened it, the last picked
+/// one marked. Drawn with or without an open instrument: New works on an
+/// empty `instruments/` folder. Its text sits left, so the presets indent
+/// under their category labels.
+fn draw_factory_presets(d: &mut RaylibDrawHandle, state: &mut State) {
+    if !state.picker.is_some_and(Picker::lists_factory_presets) {
+        return;
     }
-    if d.gui_button(factory_preset_button(), "Presets") {
-        state.open_picker(Picker::FactoryPresets);
-    }
-    if d.gui_button(new_button(), "New") {
-        state.new_clicked = true;
-    }
-    d.gui_unlock();
-    if state.picker == Some(Picker::FactoryPresets) {
-        let entries = factory_preset_entries(factory_presets::library());
-        let current = factory_preset_current(&entries, state.factory_preset);
-        let align = GuiControlProperty::TEXT_ALIGNMENT;
-        let centered = d.gui_get_style(GuiControl::LISTVIEW, align);
-        d.gui_set_style(
-            GuiControl::LISTVIEW,
-            align,
-            GuiTextAlignment::TEXT_ALIGN_LEFT as i32,
-        );
-        draw_picker(d, state, (entries, current));
-        d.gui_set_style(GuiControl::LISTVIEW, align, centered);
-    }
+    let entries = factory_preset_entries(factory_presets::library());
+    let current = state
+        .last_preset
+        .and_then(|i| factory_preset_current(&entries, i));
+    let align = GuiControlProperty::TEXT_ALIGNMENT;
+    let centered = d.gui_get_style(GuiControl::LISTVIEW, align);
+    d.gui_set_style(
+        GuiControl::LISTVIEW,
+        align,
+        GuiTextAlignment::TEXT_ALIGN_LEFT as i32,
+    );
+    draw_picker(d, state, (entries, current));
+    d.gui_set_style(GuiControl::LISTVIEW, align, centered);
 }
 
 #[cfg(test)]
@@ -2366,16 +2418,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn new_opens_the_new_instrument_and_starts_renaming_it() {
-        let (dir, mut state) = project();
-        let toast = state.create_instrument();
-        let name = toast.strip_prefix("new instrument ").unwrap().to_string();
-        assert!(exists(&dir, &name));
-        assert_eq!(state.files.open_name(), Some(name.as_str()));
-        assert_eq!(state.renaming.as_deref(), Some(name.as_str()));
-    }
-
     fn preset_index(name: &str) -> usize {
         factory_presets::library()
             .iter()
@@ -2383,49 +2425,229 @@ mod tests {
             .unwrap()
     }
 
+    /// Clicks preset `name` in the open picker, as [`draw_picker`] does,
+    /// and returns the toast.
+    fn pick_preset(state: &mut State, name: &str) -> Option<String> {
+        state.pick_factory_preset(preset_index(name));
+        state.close_picker();
+        after_draw(state);
+        state.toast.take()
+    }
+
+    fn file_text(dir: &tempfile::TempDir, name: &str) -> String {
+        std::fs::read_to_string(dir.path().join(format!("instruments/{name}.lua"))).unwrap()
+    }
+
+    fn instrument_count(dir: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(dir.path().join("instruments"))
+            .unwrap()
+            .count()
+    }
+
+    /// Opens `odd`, a file that isn't plain instrument data.
+    fn open_read_only(dir: &tempfile::TempDir, state: &mut State) {
+        std::fs::write(
+            dir.path().join("instruments/odd.lua"),
+            "local x = 1\nreturn { freq = x }",
+        )
+        .unwrap();
+        state.select("odd");
+    }
+
+    #[test]
+    fn new_creates_the_picked_preset_opens_it_and_starts_renaming_it() {
+        let (dir, mut state) = project();
+        let bass = file_text(&dir, "bass");
+        state.press_new();
+        assert_eq!(state.picker, Some(Picker::NewFrom));
+        assert_eq!(
+            pick_preset(&mut state, "fx_coin").as_deref(),
+            Some("new instrument fx_coin_1")
+        );
+        let coin = factory_presets::library()[preset_index("fx_coin")];
+        assert_eq!(file_text(&dir, "fx_coin_1"), coin.text);
+        assert_eq!(state.files.open_name(), Some("fx_coin_1"));
+        assert_eq!(state.renaming.as_deref(), Some("fx_coin_1"));
+        assert_eq!(state.picker, None);
+        assert_eq!(file_text(&dir, "bass"), bass, "the open one is untouched");
+
+        state.escape_rename();
+        state.press_new();
+        pick_preset(&mut state, "fx_coin");
+        assert_eq!(state.files.open_name(), Some("fx_coin_2"));
+    }
+
+    #[test]
+    fn closing_the_new_list_without_picking_creates_nothing() {
+        let (dir, mut state) = project();
+        state.press_new();
+        state.close_picker();
+        after_draw(&mut state);
+        assert_eq!(instrument_count(&dir), 2);
+        assert_eq!(state.files.open_name(), Some("bass"));
+        assert_eq!(state.renaming, None);
+    }
+
+    #[test]
+    fn new_works_with_no_instrument_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(Some(dir.path()), false);
+        state.sync(0.0);
+        assert_eq!(state.files.open_name(), None);
+        state.press_new();
+        pick_preset(&mut state, "fx_coin");
+        assert_eq!(state.files.open_name(), Some("fx_coin_1"));
+    }
+
+    #[test]
+    fn new_works_with_a_read_only_instrument_open() {
+        let (dir, mut state) = project();
+        open_read_only(&dir, &mut state);
+        let odd = file_text(&dir, "odd");
+        state.press_new();
+        pick_preset(&mut state, "fx_coin");
+        assert_eq!(state.files.open_name(), Some("fx_coin_1"));
+        assert_eq!(file_text(&dir, "odd"), odd);
+    }
+
+    #[test]
+    fn new_outside_a_project_says_so_and_opens_no_list() {
+        let mut state = State::new(None, false);
+        state.press_new();
+        assert_eq!(state.picker, None);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("no project: nowhere to save an instrument")
+        );
+    }
+
+    #[test]
+    fn new_in_the_middle_of_an_arrow_turn_saves_the_turn_and_opens_the_new_file() {
+        let (dir, mut state) = project();
+        state.arrow_turning = true;
+        state.run(Command::Begin);
+        state.run(Command::Set(Field::Volume, 0.25));
+        state.press_new();
+        pick_preset(&mut state, "fx_coin");
+        assert_eq!(instrument(&dir, "bass").volume, 0.25);
+        assert_eq!(state.files.open_name(), Some("fx_coin_1"));
+    }
+
+    #[test]
+    fn preset_replaces_the_open_instrument_and_one_undo_takes_it_back() {
+        let (dir, mut state) = project();
+        let before = instrument(&dir, "bass");
+        state.press_preset();
+        assert_eq!(state.picker, Some(Picker::ReplaceWith));
+        assert_eq!(pick_preset(&mut state, "fx_coin"), None);
+        let coin = factory_presets::library()[preset_index("fx_coin")];
+        assert_eq!(
+            instrument(&dir, "bass"),
+            instrument_doc::load(coin.text).unwrap()
+        );
+        assert_eq!(state.files.open_name(), Some("bass"));
+        assert_eq!(instrument_count(&dir), 2, "no file is created");
+        assert_eq!(state.renaming, None);
+
+        state.run(Command::Undo);
+        assert_eq!(instrument(&dir, "bass"), before);
+    }
+
+    #[test]
+    fn preset_in_the_middle_of_an_arrow_turn_is_its_own_undo_step() {
+        let (dir, mut state) = project();
+        state.arrow_turning = true;
+        state.run(Command::Begin);
+        state.run(Command::Set(Field::Volume, 0.25));
+        state.press_preset();
+        pick_preset(&mut state, "fx_coin");
+        state.run(Command::Undo);
+        assert_eq!(instrument(&dir, "bass").volume, 0.25);
+    }
+
+    #[test]
+    fn preset_with_no_instrument_open_only_says_to_select_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(Some(dir.path()), false);
+        state.press_preset();
+        assert_eq!(state.picker, None);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("select an instrument first")
+        );
+    }
+
+    #[test]
+    fn preset_on_a_read_only_instrument_only_says_why() {
+        let (dir, mut state) = project();
+        open_read_only(&dir, &mut state);
+        state.press_preset();
+        assert_eq!(state.picker, None);
+        let toast = state.toast.take().unwrap();
+        assert!(toast.starts_with("read-only: "), "{toast}");
+    }
+
+    #[test]
+    fn the_preset_list_closes_when_the_open_instrument_goes_away() {
+        let (dir, mut state) = project();
+        for (picker, left) in [
+            (Picker::ReplaceWith, None),
+            (Picker::NewFrom, Some(Picker::NewFrom)),
+        ] {
+            std::fs::write(dir.path().join("instruments/bass.lua"), "return {}").unwrap();
+            state.select("bass");
+            state.open_picker(picker);
+            for name in ["bass", "lead"] {
+                let _ = std::fs::remove_file(dir.path().join(format!("instruments/{name}.lua")));
+            }
+            state.files.rescan();
+            state.sync(0.0);
+            assert_eq!(state.files.open_name(), None);
+            assert_eq!(state.picker, left);
+        }
+    }
+
     #[test]
     fn new_from_a_sample_preset_brings_its_stand_in_and_says_to_replace_it() {
         let (dir, mut state) = project();
-        state.factory_preset = preset_index("drums_sampled_hat");
+        state.press_new();
         assert_eq!(
-            state.create_instrument(),
-            "new instrument drums_sampled_hat_1: replace sfx/hat.wav with your own"
+            pick_preset(&mut state, "drums_sampled_hat").as_deref(),
+            Some("new instrument drums_sampled_hat_1: replace sfx/hat.wav with your own")
         );
         assert!(dir.path().join("sfx/hat.wav").exists());
         assert_eq!(state.sample_stems(), ["hat"], "read before the next poll");
+        state.press_new();
         assert_eq!(
-            state.create_instrument(),
-            "new instrument drums_sampled_hat_2",
+            pick_preset(&mut state, "drums_sampled_hat").as_deref(),
+            Some("new instrument drums_sampled_hat_2"),
             "the file is there: it may be the author's by now"
         );
     }
 
     #[test]
-    fn picking_a_sample_preset_over_the_open_instrument_brings_its_stand_in() {
+    fn replacing_with_a_sample_preset_brings_its_stand_in() {
         let (dir, mut state) = project();
-        state.select("bass");
-        state.pick_factory_preset(preset_index("drums_sampled_crash"));
-        assert!(dir.path().join("sfx/crash.wav").exists());
+        state.press_preset();
         assert_eq!(
-            state.toast.as_deref(),
+            pick_preset(&mut state, "drums_sampled_crash").as_deref(),
             Some("replace sfx/crash.wav with your own")
         );
-        assert!(matches!(
-            state.pending[..],
-            [Command::FactoryPreset(p)] if p.name == "drums_sampled_crash"
-        ));
+        assert!(dir.path().join("sfx/crash.wav").exists());
+        assert_eq!(part_sample(&state), Some("crash"));
     }
 
     #[test]
     fn a_stand_in_that_cant_be_saved_leaves_the_instruments_alone() {
         let (dir, mut state) = project();
         std::fs::write(dir.path().join("sfx"), "a file, not a folder").unwrap();
-        state.select("bass");
-        let i = preset_index("drums_sampled_crash");
-        state.pick_factory_preset(i);
-        assert!(state.pending.is_empty());
-        let toast = state.create_instrument();
-        assert!(toast.starts_with("can't save sfx/crash.wav: "), "{toast}");
+        let bass = file_text(&dir, "bass");
+        for press in [State::press_preset, State::press_new] {
+            press(&mut state);
+            let toast = pick_preset(&mut state, "drums_sampled_crash").unwrap();
+            assert!(toast.starts_with("can't save sfx/crash.wav: "), "{toast}");
+        }
+        assert_eq!(file_text(&dir, "bass"), bass);
         assert!(!exists(&dir, "drums_sampled_crash_1"));
     }
 
@@ -2472,10 +2694,13 @@ mod tests {
         state.press_delete();
         assert!(exists(&dir, "bass_copy"), "the armed click was for bass");
 
-        state.create_instrument();
-        let new = state.files.open_name().unwrap().to_string();
+        state.press_new();
+        pick_preset(&mut state, "fx_coin");
         state.press_delete();
-        assert!(exists(&dir, &new), "the armed click was for bass_copy");
+        assert!(
+            exists(&dir, "fx_coin_1"),
+            "the armed click was for bass_copy"
+        );
 
         // A refused Dup disarms too.
         std::fs::write(dir.path().join("instruments/odd.lua"), "return {").unwrap();

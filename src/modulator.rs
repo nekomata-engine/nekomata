@@ -143,6 +143,18 @@ impl Envelope {
         }
     }
 
+    /// [`Self::new`] from `env`'s times and sustain.
+    fn from_spec(shape: ModShape, env: EnvSpec) -> Self {
+        Self::new(
+            shape,
+            env.attack_ms,
+            env.hold_ms,
+            env.decay_ms,
+            env.sustain,
+            env.release_ms,
+        )
+    }
+
     /// A ramp-and-hold contour: rises linearly `0 -> 1` over `attack_ms`, then
     /// holds at `1.0` indefinitely. An ADSR with no decay and full sustain, so
     /// it never self-terminates; callers tick it with `gate = true` so it never
@@ -410,6 +422,16 @@ impl EnvSpec {
             decay_ms: 0.0,
             sustain: 1.0,
             release_ms: 1000.0,
+        }
+    }
+
+    /// What a part with no full-amount level envelope plays (an ADSR):
+    /// full level while the note is held, then a fade over
+    /// [`UNSHAPED_RELEASE_MS`].
+    fn unshaped() -> Self {
+        Self {
+            release_ms: UNSHAPED_RELEASE_MS,
+            ..Self::self_shaped()
         }
     }
 }
@@ -707,6 +729,26 @@ impl ModSpec {
         }
     }
 
+    /// The level envelope a part takes when something else shapes its
+    /// level and it sets none: [`EnvSpec::self_shaped`] at full amount.
+    pub(crate) fn self_shaped() -> Self {
+        Self::envelope(ModShape::Adsr, EnvSpec::self_shaped(), ModDest::Level, 1.0)
+    }
+
+    /// The level envelope a part with none plays as if it had: open while
+    /// the note is held, then the fade of [`UNSHAPED_RELEASE_MS`].
+    #[cfg(desktop)]
+    pub(crate) fn unshaped() -> Self {
+        Self::envelope(ModShape::Adsr, EnvSpec::unshaped(), ModDest::Level, 1.0)
+    }
+
+    /// Whether it is a **level envelope**: an envelope, not an LFO, aimed
+    /// at the level, at any amount.
+    #[cfg(desktop)]
+    pub(crate) fn is_level_envelope(&self) -> bool {
+        self.dest == ModDest::Level && matches!(self.kind, ModKind::Envelope { .. })
+    }
+
     /// An LFO aimed at `dest`, swinging it by up to `amount` either way,
     /// clamped to the destination's range (a NaN reads as `0`). Aimed at
     /// the level, it dips the level from full by up to `amount`.
@@ -754,6 +796,11 @@ impl ModSlots {
             .iter()
             .flatten()
             .any(|m| m.dest == dest && m.amount != 0.0)
+    }
+
+    /// Whether a slot holds exactly `spec`.
+    pub(crate) fn contains(&self, spec: &ModSpec) -> bool {
+        self.0.contains(&Some(*spec))
     }
 
     /// The filled slots, in order.
@@ -983,14 +1030,7 @@ impl Modulators {
         for (r, m) in running.iter_mut().zip(slots.0.iter()) {
             *r = m.map(|m| match m.kind {
                 ModKind::Envelope { shape, env } => Modulator {
-                    contour: Contour::Envelope(Envelope::new(
-                        shape,
-                        env.attack_ms,
-                        env.hold_ms,
-                        env.decay_ms,
-                        env.sustain,
-                        env.release_ms,
-                    )),
+                    contour: Contour::Envelope(Envelope::from_spec(shape, env)),
                     follows_gate: shape == ModShape::Adsr || m.dest == ModDest::Level,
                     dest: m.dest,
                     amount: m.amount,
@@ -1006,8 +1046,7 @@ impl Modulators {
         let ends_itself = running.iter().flatten().any(Modulator::ends_part);
         let mut run = Running {
             slots: running,
-            fade: (!ends_itself)
-                .then(|| Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.0, 1.0, UNSHAPED_RELEASE_MS)),
+            fade: (!ends_itself).then(|| Envelope::from_spec(ModShape::Adsr, EnvSpec::unshaped())),
         };
         // The values at the note-on: the first block ramps from them.
         let to = run.skip(true, 0);

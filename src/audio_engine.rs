@@ -101,9 +101,10 @@ const SILENCE_MS: f32 = 100.0;
 const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
 /// How long a self-shaped part with no envelope of its own (a drum, a
-/// string, a DX7 voice, a gated part) holds its model's gate before
+/// string, a DX7 voice, a gated part), or with that default envelope
+/// written out in its `mods`, holds its model's gate before
 /// releasing it: an instrument plays as a sound effect that ends without
-/// a `synth.stop`. To hold longer, give the part an ADSR.
+/// a `synth.stop`. To hold longer, give the part another ADSR.
 pub const SELF_SHAPED_GATE_MS: f32 = 1000.0;
 
 /// The loudest a part's `amp` makes it: `amp` runs `0..=1` to turn a
@@ -492,7 +493,8 @@ impl PartOpts {
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
             delay_ms: finite_or_zero(self.delay_ms).max(0.0),
             pan: resolve_pan(self.pan),
-            gate_ms: self.self_shaped().then_some(SELF_SHAPED_GATE_MS),
+            gate_ms: (self.self_shaped() || self.lists_self_shaped_envelope())
+                .then_some(SELF_SHAPED_GATE_MS),
         }
     }
 
@@ -553,6 +555,17 @@ impl PartOpts {
             .any(Option::is_some)
             || self.shape.is_some();
         !sets_envelope && (self.gated() || self.shapes_own_decay())
+    }
+
+    /// Whether the part's `mods` write out the envelope a self-shaped part
+    /// takes by default ([`ModSpec::self_shaped`]), as an instrument file
+    /// does (ADR 0048): it plays as the default, its model's gate closing
+    /// after [`SELF_SHAPED_GATE_MS`].
+    fn lists_self_shaped_envelope(&self) -> bool {
+        (self.gated() || self.shapes_own_decay())
+            && self
+                .mods
+                .is_some_and(|mods| mods.contains(&ModSpec::self_shaped()))
     }
 
     /// The flat fields' envelope: its shape (AHD unless set) and times,
@@ -819,7 +832,8 @@ pub struct Part {
     pub pan: f32,
     /// How long the model's gate stays open once the part starts, in ms,
     /// unless note-off closes it first; `None` follows the note. A
-    /// self-shaped part with no envelope takes [`SELF_SHAPED_GATE_MS`], so
+    /// self-shaped part with no envelope but the default one (left out or
+    /// written in its `mods`) takes [`SELF_SHAPED_GATE_MS`], so
     /// a sustaining model releases and the part ends once silent.
     pub gate_ms: Option<f32>,
 }
@@ -6582,6 +6596,35 @@ mod tests {
             e.active_owners().is_empty(),
             "released after the default hold, then ended once silent"
         );
+    }
+
+    /// Instrument files list every part's modulators (ADR 0048), so the
+    /// default envelope written out must play as the default does.
+    #[test]
+    fn the_default_envelope_written_as_a_modulator_releases_after_a_second_too() {
+        let envelope = |release: u32| {
+            format!(
+                "mods = {{ {{ shape = 1, dest = 0, amount = 1, attack = 0, decay = 0, \
+                 sustain = 1, release = {release} }} }}"
+            )
+        };
+        let render = |fields: &str| {
+            let e = fresh();
+            e.post(Event::NoteOn(lua_patch(1, fields)));
+            render_ms(&e, 2500)
+        };
+        let brass = format!("model = {}, freq = 220, dx7 = 'brass'", Model::SixOp as i32);
+        let gated = format!(
+            "model = {}, freq = 220, low_pass_gate = true",
+            Model::Va as i32
+        );
+        for source in [&brass, &gated] {
+            let written = format!("{source}, {}", envelope(1000));
+            assert!(render(&written) == render(source), "{source}");
+        }
+        // Any other envelope holds the model for as long as the note.
+        let held = render(&format!("{brass}, {}", envelope(900)));
+        assert!(peak(&held[held.len() - 4800..]) > 0.05, "still held");
     }
 
     #[test]

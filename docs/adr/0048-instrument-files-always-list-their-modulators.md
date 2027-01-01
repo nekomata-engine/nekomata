@@ -27,6 +27,12 @@ can't be changed and it can't be removed. A part whose level something else
 shapes, such as a struck model, gets one that opens at once and stays open while
 the note is held, so it sounds as before.
 
+**The default envelope means the same written out.** A struck model, a gated
+part or a sample with no envelope closes its model's gate after a second, which
+is what ends a sustaining `SIX_OP` sound effect. The engine does the same when a
+part's `mods` hold exactly that default envelope, so a converted file ends too.
+Any other envelope holds the gate for as long as the note.
+
 **Older instrument files are migrated.** `nekomata migrate` rewrites them, and
 the editor makes the same conversion when it opens one, saving it only once
 there is an edit.

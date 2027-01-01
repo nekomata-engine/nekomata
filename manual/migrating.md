@@ -24,6 +24,7 @@ the one your project was made with:
 | --- | --- |
 | 3.0.0 | all of them |
 | 4.0.0 | from [the in-phrase HOP](#migrating-from-the-in-phrase-hop) on |
+| 4.5.0 | [the short form in instrument files](#migrating-from-the-short-form-in-instrument-files) |
 
 They are only about files that migrate knows. Each major version's "Breaking changes" in
 the [changelog](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md) list
@@ -255,3 +256,49 @@ that `synth.sfx` plays it at its recorded speed. Then, in every `.lua` file:
   `sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed or has no instrument
   file, and any other use of the table (`sfx["play"]`, `local s = sfx`). Keep the id that
   `synth.sfx` returns, and pass it to `synth.stop(id)` or `synth.is_playing(id)`.
+
+## Migrating from the short form in instrument files
+
+*Changed in 4.5.0.*
+
+An instrument file could set a part's envelope and slide in the short form, as plain fields
+(`shape`, `attack`, `decay`, `slide` and so on), or list [modulators](synth.md#modulators) in
+`mods`. Now every part of an instrument file has a `mods` list, and its first modulator is the
+part's **level envelope**: the envelope on `synth.LEVEL` that opens and closes its sound.
+
+The engine still reads the short form, so a game you don't migrate plays as it did, and
+`synth.sfx({ freq = 440, decay = 80 })` in your game's code is still right.
+
+**What migrate does.** In each file in `instruments/`, for each part:
+
+- The short form becomes an envelope on `LEVEL` and, if the part slides, one on `PITCH`.
+- A part with no envelope, because its [struck model](models.md#struck-models), its low-pass
+  gate or its sample shapes the sound, gets the envelope it played by default written out:
+  `ADSR`, with an `attack` and `decay` of `0`, a `sustain` of `1` and a `release` of `1000`.
+- A level envelope further down the list moves to the first place.
+- A list with no level envelope gets one that is open while the note is held, with the 5 ms
+  `release` such a part always had. An LFO on `LEVEL` doesn't count as an envelope.
+
+Nothing sounds different. The file is then written as the instrument editor writes it, so
+comments in it are lost. A file whose parts all start with a level envelope stays as it is.
+
+**What you do.**
+
+- A part with four modulators and no level envelope has no room for one. Migrate leaves that
+  file alone and names it. Remove a modulator, or aim an envelope at `synth.LEVEL`, and run
+  migrate again.
+- Migrate also names the files in `instruments/` that it can't read as plain data, and leaves
+  them alone. They play as before.
+- Look for code that changes an instrument it loads from a file. A table with both `mods` and a
+  short-form field is an error, so `decay = 50` laid over a migrated instrument fails. Change
+  the modulator instead:
+
+  ```lua
+  local Blip = require("instruments.blip")
+
+  -- Before
+  Blip.decay = 50
+
+  -- After
+  Blip.mods[1].decay = 50
+  ```

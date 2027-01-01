@@ -13,9 +13,9 @@ return {
       amp = 2,
       aux = 1,
       mods = {
-        { lfo = synth.LFO_RAMP_DOWN, rate = 115, dest = synth.LEVEL, amount = 1 },
-        { lfo = synth.LFO_RAMP_DOWN, rate = 115, dest = synth.LEVEL, amount = 1 },
         { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 0, hold = 25, decay = 1 },
+        { lfo = synth.LFO_RAMP_DOWN, rate = 115, dest = synth.LEVEL, amount = 1 },
+        { lfo = synth.LFO_RAMP_DOWN, rate = 115, dest = synth.LEVEL, amount = 1 },
       },
     },
     {

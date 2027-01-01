@@ -13,6 +13,7 @@ return {
   gate_decay = 0.4,
   gate_color = 0.6,
   mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 5 },
     { shape = synth.AHD, dest = synth.TIMBRE, amount = -0.3, attack = 0, hold = 0, decay = 150 },
   },
 }

@@ -11,6 +11,7 @@ return {
   amp = 1,
   aux = 1,
   mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 0, decay = 0, sustain = 1, release = 5 },
     { shape = synth.DRUM, dest = synth.PITCH, amount = 14, attack = 0, hold = 0, decay = 45 },
   },
 }

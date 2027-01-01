@@ -26,7 +26,16 @@ You need:
 - nekomata v4.1.0 or later, the first with the `nekomata lsp` command. To use one
   that isn't on your `PATH`, [set its path](#settings).
 
-With [lazy.nvim](https://github.com/folke/lazy.nvim):
+On Linux and macOS, a script sets it all up. It finds your config, shows you the one
+file it adds there, connects LuaSnip or blink.cmp to the snippets, and tests the
+result:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/nekomata-engine/nekomata/main/scripts/setup_neovim.sh)"
+```
+
+Delete that file to undo it. Or do it by hand, with
+[lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 { "nekomata-engine/nekomata.nvim", lazy = false }
@@ -38,9 +47,8 @@ With Neovim 0.12's own plug-in manager:
 vim.pack.add({ "https://github.com/nekomata-engine/nekomata.nvim" })
 ```
 
-From a local copy of the engine's repository, run `scripts/setup_neovim.sh` there:
-it finds your config, sets the plug-in and the engine's path up, and connects
-LuaSnip or blink.cmp to the snippets. Or do it by hand, with lazy.nvim:
+To use the plug-in and the debug engine of a local copy of the engine's repository,
+run `scripts/setup_neovim.sh` there. Or do it by hand, with lazy.nvim:
 
 ```lua
 { dir = "/full/path/to/nekomata/editors/neovim", lazy = false }

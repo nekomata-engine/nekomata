@@ -1008,6 +1008,31 @@ mod tests {
         handle.join().expect("feeder thread exits cleanly");
     }
 
+    /// raylib can leave a format's decoder out of its build, and then a
+    /// file with an extension we accept never loads (#705). This decodes a
+    /// whole file, which needs no audio device.
+    #[test]
+    fn raylib_decodes_every_music_extension() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/music");
+        for ext in crate::vfs::MUSIC_EXTS {
+            let bytes = fs::read(fixtures.join(format!("beep.{ext}"))).unwrap();
+            let tag = std::ffi::CString::new(format!(".{ext}")).unwrap();
+            // SAFETY: `tag` and `bytes` outlive the call, which copies what
+            // it decodes, and the wave is unloaded once.
+            let frames = unsafe {
+                let wave = sola_raylib::ffi::LoadWaveFromMemory(
+                    tag.as_ptr(),
+                    bytes.as_ptr(),
+                    bytes.len() as i32,
+                );
+                sola_raylib::ffi::UnloadWave(wave);
+                wave.frameCount
+            };
+            assert!(frames > 0, "raylib can't decode .{ext}");
+        }
+    }
+
     /// A `w`-pixel-wide PNG of `pixels` (RGBA).
     fn png(w: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
         let mut out = Vec::new();

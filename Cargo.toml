@@ -88,8 +88,10 @@ http = "1"
 sha2 = "0.11"
 # `audio_48khz` opens the audio device at 48 kHz on every target instead
 # of the hardware's own rate: the synth renders in raylib's audio callback
-# at `synth::SAMPLE_RATE`, so the two must agree. Needs the fork below.
-sola-raylib = { version = "6.4.1", features = ["noscreenshot", "audio_48khz"] }
+# at `synth::SAMPLE_RATE`, so the two must agree. `audio_flac` builds
+# raylib's FLAC decoder, which it leaves out by default, for `.flac` music.
+# Both need the fork below.
+sola-raylib = { version = "6.4.1", features = ["noscreenshot", "audio_48khz", "audio_flac"] }
 # Runtime PNG chunk parser. The engine reads the embedded zTXt glyph
 # metadata from `font.png` at startup, so `png` has to compile on every
 # target (including wasm). The bake-side encode path is only used by
@@ -239,7 +241,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# nekomata-engine's sola-raylib fork carries four changes upstream lacks:
+# nekomata-engine's sola-raylib fork carries five changes upstream lacks:
 # - Its raylib submodule clamps the touch point count in the web touch
 #   callback (EmscriptenTouchCallback). Without it, lifting a finger while
 #   more than 8 are down on the web reads past the end of raylib's touch
@@ -250,7 +252,9 @@ panic = "abort"
 # - Its raylib submodule fills the rest of a music refill with silence when the
 #   decoder runs out and the music doesn't loop. Without it, a file that states
 #   more audio than it holds replays its own start when it ends (#702).
-# Drop this once a sola-raylib release ships all four.
+# - The `audio_flac` feature, with a raylib submodule that opens FLAC music of
+#   any bit depth as the 16-bit stream it decodes to (#705).
+# Drop this once a sola-raylib release ships all five.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

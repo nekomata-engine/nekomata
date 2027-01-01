@@ -429,8 +429,8 @@ impl Field {
         }
     }
 
-    /// The field's colour, used by its encoder and by its part of the patch
-    /// screen. Fixed, so a field reads the same in every editor.
+    /// The field's colour, used by its encoder and its part of the
+    /// drawings. Fixed, so a field reads the same in every editor.
     pub(crate) fn color(self) -> Color {
         let rgb = |r, g, b| Color { r, g, b, a: 0xff };
         match self {
@@ -1083,11 +1083,12 @@ impl ModChoice {
     pub(super) fn reshape(self, m: ModSpec) -> ModSpec {
         let kind = match (self, m.kind) {
             (ModChoice::Envelope(shape), ModKind::Envelope { shape: from, env }) => {
-                let release_ms = reshaped_release(from, shape, env.release_ms);
-                ModKind::Envelope {
-                    shape,
-                    env: EnvSpec { release_ms, ..env },
-                }
+                let env = EnvSpec {
+                    decay_ms: reshaped_decay(from, shape, env),
+                    release_ms: reshaped_release(from, shape, env.release_ms),
+                    ..env
+                };
+                ModKind::Envelope { shape, env }
             }
             (ModChoice::Envelope(shape), ModKind::Lfo { .. }) => ModKind::Envelope {
                 shape,
@@ -1387,6 +1388,21 @@ fn reshaped_release(from: ModShape, to: ModShape, release_ms: f32) -> f32 {
         EnvSpec::default_ahd().release_ms
     } else {
         release_ms
+    }
+}
+
+/// The decay `env`, of shape `from`, has as it becomes `to`. An ADSR that
+/// only sustains and releases, such as an open level envelope, would end at
+/// once as another shape: its release becomes the decay, or the default when
+/// that is longer.
+fn reshaped_decay(from: ModShape, to: ModShape, env: EnvSpec) -> f32 {
+    /// Less than this of hold and decay is a click.
+    const HEARD_MS: f32 = 20.0;
+    let only_sustains = env.sustain > 0.0 && env.hold_ms + env.decay_ms < HEARD_MS;
+    if from == ModShape::Adsr && to != ModShape::Adsr && only_sustains {
+        env.release_ms.max(EnvSpec::default_ahd().decay_ms)
+    } else {
+        env.decay_ms
     }
 }
 
@@ -3596,6 +3612,41 @@ return {
                  decay = 120, sustain = 0.4, release = 30"
             )
         );
+    }
+
+    #[test]
+    fn an_open_level_envelope_made_ahd_or_drum_still_sounds() {
+        // A struck model, a sample, and one that only fades out.
+        let fades = "return { model = synth.VA, mods = { \
+                     { lfo = synth.LFO_SINE, dest = synth.PITCH, amount = 0.1 } } }";
+        for (text, decay) in [
+            ("return { model = synth.BASS_DRUM }", 1000.0),
+            ("return { sample = \"kick\" }", 1000.0),
+            (fades, 120.0),
+        ] {
+            for shape in [ModShape::Ahd, ModShape::Drum] {
+                let reshape = Command::SetModKind(ModChoice::Envelope(shape));
+                let doc = document(text, &[reshape]);
+                let times = doc.patch().get_at(doc.at(), Field::ModDecay);
+                assert_eq!(times, decay, "{text} {shape:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reshaped_envelope_that_already_sounds_keeps_its_times() {
+        for times in ["attack = 4, hold = 500, decay = 0", "decay = 30, hold = 0"] {
+            let text = format!(
+                "return {{ model = synth.VA, mods = {{ {{ shape = synth.ADSR, {times} }} }} }}"
+            );
+            let before = document(&text, &[]);
+            let drum = Command::SetModKind(ModChoice::Envelope(ModShape::Drum));
+            let after = document(&text, &[drum]);
+            for field in [Field::ModAttack, Field::ModHold, Field::ModDecay] {
+                let time = |doc: &Document| doc.patch().get_at(doc.at(), field);
+                assert_eq!(time(&after), time(&before), "{times}: {field:?}");
+            }
+        }
     }
 
     #[test]

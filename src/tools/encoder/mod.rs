@@ -15,7 +15,7 @@
 //! [`Input`], so it is tested without a window.
 //!
 //! The **small encoder** ([`draw_small`]) has its name and value under it,
-//! inside `small_bounds`. An editor greys one out by drawing it with no
+//! in the place `small_bounds` gives. An editor greys one out by drawing it with no
 //! value, and leaves it out of the encoders it passes to
 //! [`Encoders::update`], so that nothing turns it.
 
@@ -156,16 +156,6 @@ impl<K: Copy + PartialEq> Encoders<K> {
         self.dragging.is_some_and(|d| d.moved)
     }
 
-    /// [`Encoders::update`] for encoders of more than one size: key, centre
-    /// and radius.
-    pub(crate) fn update_sized(
-        &mut self,
-        rl: &RaylibHandle,
-        knobs: &[(K, Vector2, f32)],
-    ) -> Vec<(K, Action)> {
-        self.step_sized(&Input::read(rl), knobs)
-    }
-
     /// Reads the mouse against `knobs` (key and centre, all `radius`
     /// wide) and reports what happened, in order.
     pub(crate) fn update(
@@ -184,24 +174,14 @@ impl<K: Copy + PartialEq> Encoders<K> {
         knobs: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
-        let knobs: Vec<_> = knobs.iter().map(|&(k, c)| (k, c, radius)).collect();
-        self.step_sized(input, &knobs)
-    }
-
-    /// [`Encoders::update_sized`] on one frame's `input`.
-    pub(crate) fn step_sized(
-        &mut self,
-        input: &Input,
-        knobs: &[(K, Vector2, f32)],
-    ) -> Vec<(K, Action)> {
         let mut out = Vec::new();
         let Input {
             mouse, fine, snap, ..
         } = *input;
         let hovered = knobs
             .iter()
-            .find(|(_, c, radius)| geometry::hit((c.x, c.y), *radius, (mouse.x, mouse.y)))
-            .map(|(k, _, _)| *k);
+            .find(|(_, c)| geometry::hit((c.x, c.y), radius, (mouse.x, mouse.y)))
+            .map(|(k, _)| *k);
         self.hovered = if self.dragging.is_some() {
             None
         } else {
@@ -332,17 +312,20 @@ pub(crate) struct Small<'a> {
     pub(crate) selected: bool,
 }
 
-/// Everything a small encoder at `center` draws: its selection ring, and
-/// its name and value under it.
+/// What a small encoder at `center` draws: its dial with the selection
+/// ring, and under it its name and value.
 #[cfg(test)]
-pub(crate) fn small_bounds(center: Vector2) -> Rectangle {
+pub(crate) fn small_bounds(center: Vector2) -> [Rectangle; 2] {
     let up = SMALL_RADIUS + RING;
-    Rectangle::new(
-        center.x - SMALL_WIDTH / 2.0,
-        center.y - up,
-        SMALL_WIDTH,
-        2.0 * up + 2.0 * LABEL_SIZE,
-    )
+    [
+        Rectangle::new(center.x - up, center.y - up, 2.0 * up, 2.0 * up),
+        Rectangle::new(
+            center.x - SMALL_WIDTH / 2.0,
+            center.y + up,
+            SMALL_WIDTH,
+            2.0 * LABEL_SIZE,
+        ),
+    ]
 }
 
 /// Draws a small encoder at `center`, its name in its colour and its value
@@ -586,21 +569,6 @@ mod tests {
         assert_eq!(e.hovered(), Some('b'));
         step(&mut e, at(150.0, 100.0));
         assert_eq!(e.hovered(), None);
-    }
-
-    #[test]
-    fn encoders_of_two_sizes_each_take_the_mouse_to_their_own_edge() {
-        let mut e = Encoders::new();
-        let knobs = [(A.0, A.1, 22.0), (B.0, B.1, 34.0)];
-        for (x, hovered) in [
-            (121.0, Some('a')),
-            (123.0, None),
-            (167.0, Some('b')),
-            (165.0, None),
-        ] {
-            e.step_sized(&at(x, 100.0), &knobs);
-            assert_eq!(e.hovered(), hovered, "{x}");
-        }
     }
 
     #[test]

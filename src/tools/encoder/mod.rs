@@ -14,10 +14,10 @@
 //! hide and lock the cursor. [`Encoders::step`] does it all on one frame's
 //! [`Input`], so it is tested without a window.
 //!
-//! The **small encoder** ([`draw_small`]) has its name and value under it,
-//! in the place `small_bounds` gives. An editor greys one out by drawing it with no
-//! value, and leaves it out of the encoders it passes to
-//! [`Encoders::update`], so that nothing turns it.
+//! The **small encoder** ([`draw_small`]) has its name and value under it.
+//! An editor greys one out by drawing it with no value, and leaves it out
+//! of the encoders it passes to [`Encoders::update`], so that nothing turns
+//! it.
 
 pub(crate) mod geometry;
 
@@ -156,29 +156,30 @@ impl<K: Copy + PartialEq> Encoders<K> {
         self.dragging.is_some_and(|d| d.moved)
     }
 
-    /// Reads the mouse against `knobs` (key and centre, all `radius`
-    /// wide) and reports what happened, in order.
+    /// Reads the mouse against `encoders` (key and centre, all `radius`
+    /// wide) and reports what happened, in order. A drag ends when its
+    /// encoder isn't among them any more.
     pub(crate) fn update(
         &mut self,
         rl: &RaylibHandle,
-        knobs: &[(K, Vector2)],
+        encoders: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
-        self.step(&Input::read(rl), knobs, radius)
+        self.step(&Input::read(rl), encoders, radius)
     }
 
     /// [`Encoders::update`] on one frame's `input`.
     pub(crate) fn step(
         &mut self,
         input: &Input,
-        knobs: &[(K, Vector2)],
+        encoders: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
         let mut out = Vec::new();
         let Input {
             mouse, fine, snap, ..
         } = *input;
-        let hovered = knobs
+        let hovered = encoders
             .iter()
             .find(|(_, c)| geometry::hit((c.x, c.y), radius, (mouse.x, mouse.y)))
             .map(|(k, _)| *k);
@@ -189,6 +190,12 @@ impl<K: Copy + PartialEq> Encoders<K> {
         };
 
         if let Some(drag) = &mut self.dragging {
+            // Gone from under the mouse, or greyed out: nothing turns it.
+            if !encoders.iter().any(|(key, _)| *key == drag.key) {
+                out.push((drag.key, Action::End));
+                self.dragging = None;
+                return out;
+            }
             let dy_up = drag.last_y - mouse.y;
             drag.last_y = mouse.y;
             if dy_up != 0.0 {
@@ -585,6 +592,19 @@ mod tests {
         };
         assert!(step(&mut e, right).is_empty());
         assert_eq!(e.dragging(), Some('a'));
+    }
+
+    #[test]
+    fn a_drag_ends_once_its_encoder_no_longer_hears_the_mouse() {
+        let mut e = Encoders::new();
+        step(&mut e, press(100.0, 100.0));
+        step(&mut e, held(100.0, 90.0));
+        // Greyed out while the button is held: only B is left.
+        let turned = e.step(&held(100.0, 80.0), &[B], RADIUS);
+        assert_eq!(turned, [('a', Action::End)]);
+        assert_eq!(e.grip(), Grip::default());
+        // Live again, it waits for a new press.
+        assert!(step(&mut e, held(100.0, 70.0)).is_empty());
     }
 
     #[test]

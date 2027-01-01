@@ -204,13 +204,33 @@ finish() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────
-# STAGES: sets up the Nekomata plug-in in your Neovim, from this checkout of
-# the engine. Usage: scripts/setup_neovim.sh
+# STAGES: sets up the Nekomata plug-in in your Neovim.
+# - In a checkout of the engine, scripts/setup_neovim.sh uses the checkout's
+#   plug-in and its debug engine.
+# - On its own (downloaded, or run with `bash -c "$(curl ...)"`), it installs the
+#   published plug-in, for the `nekomata` on your PATH.
 # It writes one file in your Neovim config. Deleting that file undoes it.
 # ──────────────────────────────────────────────────────────────────────────
 
 ok()  { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$1"; }
 die() { warn "$1"; printf '\n'; exit 1; }
+
+PUBLISHED=nekomata-engine/nekomata.nvim
+INSTALL_URL=https://github.com/nekomata-engine/nekomata#install
+
+# find_checkout prints the checkout this script is in, or nothing when it's on
+# its own. Run from a pipe or `bash -c`, it has no file to look beside.
+find_checkout() {
+  local self="${BASH_SOURCE[0]:-}" dir
+  [[ -f "$self" ]] || return 0
+  dir=$(cd "$(dirname "$self")/.." && pwd)
+  if [[ -f "$dir/Cargo.toml" && -f "$dir/editors/neovim/plugin/nekomata.lua" ]]; then
+    printf '%s' "$dir"
+  fi
+}
+
+# has_lsp ENGINE succeeds when ENGINE runs and has the `lsp` command.
+has_lsp() { "$1" lsp --help >/dev/null 2>&1; }
 
 # lua_string TEXT writes TEXT as a Lua string.
 lua_string() {
@@ -240,9 +260,11 @@ put("version", ("%d.%d.%d"):format(v.major, v.minor, v.patch))
 put("supported", vim.fn.has("nvim-0.11") == 1)
 put("swatches", vim.fn.has("nvim-0.12") == 1)
 put("config", vim.fn.stdpath("config"))
+put("data", vim.fn.stdpath("data"))
 put("commands", vim.fn.exists(":NekomataDev") == 2)
 local has_lazy, lazy = pcall(require, "lazy.core.config")
 put("lazy", has_lazy)
+put("lazy_root", has_lazy and lazy.options.root or "")
 -- Plug-ins that wait for a window or a key load now.
 if has_lazy then
   for _, name in ipairs({ "LuaSnip", "mini.snippets", "mini.nvim", "blink.cmp" }) do
@@ -281,6 +303,10 @@ end
 put("done", true)
 LUA
 
+  cat > "$WORK/install.lua" <<'LUA'
+require("lazy").install({ wait = true, show = false, plugins = { "nekomata.nvim" } })
+LUA
+
   cat > "$WORK/try.lua" <<'LUA'
 local out = assert(io.open(vim.env.FOUND, "a"))
 local function put(key, value) out:write(key, "=", tostring(value), "\n"); out:flush() end
@@ -302,6 +328,31 @@ put("done", true)
 LUA
 }
 
+# place_plugin KIND sets PLUGIN, the folder a published plug-in goes in. A
+# checkout's stays where it is.
+place_plugin() {
+  [[ -z "$CHECKOUT" ]] || return 0
+  if [[ "$1" == lazy ]]; then
+    PLUGIN="$LAZY_ROOT/nekomata.nvim"
+  else
+    PLUGIN="$DATA/nekomata.nvim"
+  fi
+}
+
+# fetch_plugin KIND downloads the published plug-in to PLUGIN. lazy.nvim does it
+# itself, from the file in your config. Without it, git does, or updates a copy
+# from an earlier run.
+fetch_plugin() {
+  [[ -z "$CHECKOUT" ]] || return 0
+  if [[ "$1" == lazy ]]; then
+    in_nvim 120 "$WORK/install.lua"
+  elif [[ -d "$PLUGIN/.git" ]]; then
+    git -C "$PLUGIN" pull --quiet --ff-only || warn "Couldn't update $PLUGIN, so it stays as it is."
+  else
+    git clone --quiet --depth 1 "https://github.com/$PUBLISHED.git" "$PLUGIN"
+  fi
+}
+
 # plugin_file KIND SNIPPETS prints the config file. KIND is lazy (a spec for
 # lazy.nvim) or plain (Neovim runs it itself). SNIPPETS is the snippet plug-in
 # to connect, or empty.
@@ -309,7 +360,9 @@ plugin_file() {
   local kind="$1" snippets="$2"
   printf -- '-- Written by setup_neovim.sh. Delete this file to remove the Nekomata plug-in.\n'
   printf 'local plugin = %s\n' "$(lua_string "$PLUGIN")"
-  printf 'local engine = %s\n\n' "$(lua_string "$ENGINE")"
+  # Without a path, the plug-in uses the engine on the PATH.
+  if [[ -n "$ENGINE_PATH" ]]; then printf 'local engine = %s\n' "$(lua_string "$ENGINE_PATH")"; fi
+  printf '\n'
   if [[ "$snippets" == LuaSnip ]]; then
     cat <<'LUA'
 local function add_snippets()
@@ -333,17 +386,17 @@ LUA
     fi
   fi
   if [[ "$kind" == lazy ]]; then
-    cat <<'LUA'
-return {
-  {
-    dir = plugin,
-    name = "nekomata.nvim",
-    lazy = false,
+    printf 'return {\n  {\n'
+    if [[ -n "$CHECKOUT" ]]; then printf '    dir = plugin,\n'; else printf '    "%s",\n' "$PUBLISHED"; fi
+    printf '    name = "nekomata.nvim",\n    lazy = false,\n'
+    if [[ -n "$ENGINE_PATH" ]]; then
+      cat <<'LUA'
     init = function()
       vim.g.nekomata = { path = engine }
     end,
-  },
 LUA
+    fi
+    printf '  },\n'
     if [[ "$snippets" == blink.cmp ]]; then
       cat <<'LUA'
   {
@@ -362,8 +415,8 @@ LUA
     fi
     printf '}\n'
   else
+    if [[ -n "$ENGINE_PATH" ]]; then printf 'vim.g.nekomata = { path = engine }\n'; fi
     cat <<'LUA'
-vim.g.nekomata = { path = engine }
 vim.opt.rtp:prepend(plugin)
 vim.cmd.source(vim.fn.fnameescape(plugin .. "/plugin/nekomata.lua"))
 LUA
@@ -383,36 +436,56 @@ run_wizard() {
 
 TOTAL_STAGES=5
 ENV_FILE=/dev/null # nothing here is saved for a later run
-local CHECKOUT PLUGIN ENGINE TARGET
+# ENGINE_PATH is the engine's path for the config file, empty for the PATH's.
+local CHECKOUT PLUGIN="" ENGINE ENGINE_PATH="" TARGET DATA LAZY_ROOT
+CHECKOUT=$(find_checkout)
 WORK=$(mktemp -d); FOUND="$WORK/found"
 trap 'rm -rf "$WORK"' EXIT
 
 _clear
 printf '\n%s%s  Nekomata in Neovim%s\n' "$BOLD" "$BLUE" "$RESET"
 printf '%s  %s stages%s\n\n' "$DIM" "$TOTAL_STAGES" "$RESET"
-note "Finds your Neovim config and adds one file to it, for the plug-in in this checkout."
+if [[ -n "$CHECKOUT" ]]; then
+  note "Finds your Neovim config and adds one file to it, for the plug-in in this checkout."
+else
+  note "Finds your Neovim config and adds one file to it, which installs $PUBLISHED."
+fi
 note "It shows you the file first. Stop any time with Ctrl-C and run it again."
 pause "Press Enter to start"
 
 # ── 1 ─────────────────────────────────────────────────────────────────────
 stage "The engine"
-CHECKOUT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PLUGIN="$CHECKOUT/editors/neovim"
-ok "Plug-in: $PLUGIN"
-ENGINE="${CARGO_TARGET_DIR:-$CHECKOUT/target}/debug/nekomata"
-if ! "$ENGINE" lsp --help >/dev/null 2>&1; then
-  say "The engine isn't built yet, or is too old for the plug-in."
-  if confirm "Build it now with 'cargo build'? It can take a few minutes."; then
-    (cd "$CHECKOUT" && cargo build) || die "The build failed. Nothing was changed."
+if [[ -n "$CHECKOUT" ]]; then
+  PLUGIN="$CHECKOUT/editors/neovim"
+  ok "Plug-in: $PLUGIN"
+  ENGINE="${CARGO_TARGET_DIR:-$CHECKOUT/target}/debug/nekomata"
+  if ! has_lsp "$ENGINE"; then
+    say "The engine isn't built yet, or is too old for the plug-in."
+    if confirm "Build it now with 'cargo build'? It can take a few minutes."; then
+      (cd "$CHECKOUT" && cargo build) || die "The build failed. Nothing was changed."
+    fi
+  fi
+  ENGINE_PATH="$ENGINE"
+else
+  ok "Plug-in: $PUBLISHED"
+  ENGINE=nekomata
+  if ! has_lsp "$ENGINE"; then
+    say "The plug-in needs nekomata v4.1.0 or later. To install it, see:"
+    say "    $INSTALL_URL"
+    note "Or give the path of one that isn't on your PATH."
   fi
 fi
-while ! "$ENGINE" lsp --help >/dev/null 2>&1; do
+while ! has_lsp "$ENGINE"; do
   warn "No engine with 'nekomata lsp' at $ENGINE"
   ask ENGINE "Full path of the engine to use:" || die "No engine given."
   ENGINE="${ENGINE/#\~/$HOME}"
+  ENGINE_PATH="$ENGINE"
 done
 # Neovim runs it from other folders.
-if [[ "$ENGINE" == */* ]]; then ENGINE="$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE")"; fi
+if [[ "$ENGINE_PATH" == */* ]]; then
+  ENGINE_PATH="$(cd "$(dirname "$ENGINE_PATH")" && pwd)/$(basename "$ENGINE_PATH")"
+  ENGINE="$ENGINE_PATH"
+fi
 ok "Engine: $ENGINE"
 pause
 
@@ -431,6 +504,7 @@ ok "Neovim $(found version)"
 [[ "$(found swatches)" == true ]] || note "Color swatches need 0.12. Everything else works."
 local config lazy engine before
 config=$(found config); lazy=$(found lazy); engine=$(found engine); before=$(found commands)
+DATA=$(found data); LAZY_ROOT=$(found lazy_root)
 ok "Config: $config"
 if [[ "$lazy" == true ]]; then ok "Plug-in manager: lazy.nvim"; else note "No lazy.nvim: Neovim will load the plug-in itself."; fi
 if [[ "$engine" == none ]]; then
@@ -445,6 +519,7 @@ stage "Add the plug-in"
 local kind=plain
 if [[ "$lazy" == true && -d "$config/lua/plugins" ]]; then kind=lazy; fi
 if [[ "$kind" == lazy ]]; then TARGET="$config/lua/plugins/nekomata.lua"; else TARGET="$config/plugin/nekomata.lua"; fi
+place_plugin "$kind"
 local other
 for other in "$config/lua/plugins/nekomata.lua" "$config/plugin/nekomata.lua"; do
   if [[ -e "$other" ]]; then
@@ -475,11 +550,14 @@ for other in "$config/lua/plugins/nekomata.lua" "$config/plugin/nekomata.lua"; d
   fi
 done
 write_plugin "$kind" ""
+fetch_plugin "$kind" || { rm "$TARGET"; die "Couldn't download the plug-in, so the file is removed again."; }
 in_nvim 60 "$WORK/probe.lua"
 if [[ "$(found commands)" != true && "$kind" == lazy ]]; then
   note "lazy.nvim doesn't read lua/plugins in your config, so Neovim loads it itself."
   rm "$TARGET"; kind=plain; TARGET="$config/plugin/nekomata.lua"
+  place_plugin "$kind"
   write_plugin "$kind" ""
+  fetch_plugin "$kind" || { rm "$TARGET"; die "Couldn't download the plug-in, so the file is removed again."; }
   in_nvim 60 "$WORK/probe.lua"
 fi
 if [[ "$(found commands)" != true ]]; then
@@ -544,6 +622,13 @@ pause "Press Enter to finish"
 
 finish
 note "The plug-in is set up in $TARGET. Delete that file to undo it."
+if [[ -z "$CHECKOUT" ]]; then
+  if [[ "$kind" == lazy ]]; then
+    note "lazy.nvim updates it with your other plug-ins."
+  else
+    note "To update the plug-in, run this again."
+  fi
+fi
 printf '\n'
 }
 

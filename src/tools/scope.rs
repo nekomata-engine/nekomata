@@ -1,6 +1,7 @@
-//! The live output trace on the patch screen: a mixed processor attached
-//! after the synth mixer copies what the audio device plays into a small
-//! lock-free ring, and the screen reads the latest samples back.
+//! The live output trace in the Instruments tab's INSTRUMENT strip: a mixed
+//! processor attached after the synth mixer copies what the audio device
+//! plays into a small lock-free ring, and the strip reads the latest samples
+//! back.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 

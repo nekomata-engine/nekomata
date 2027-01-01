@@ -304,10 +304,11 @@ pub(crate) const SMALL_RADIUS: f32 = 22.0;
 const LABEL_SIZE: f32 = crate::font::MONOGRAM_SIZE as f32;
 /// How far the selection ring reaches past an encoder's radius.
 const RING: f32 = 4.0;
-/// The narrowest a small encoder's place can be: room for a name or a value
-/// of 11 letters.
-#[cfg(test)]
-pub(crate) const SMALL_WIDTH: f32 = 66.0;
+/// How many letters of a name or a value fit under a small encoder.
+pub(crate) const SMALL_LETTERS: usize = 11;
+/// The narrowest a small encoder's place can be: room for
+/// [`SMALL_LETTERS`], each half the font's size wide.
+pub(crate) const SMALL_WIDTH: f32 = SMALL_LETTERS as f32 * LABEL_SIZE / 2.0;
 
 /// What a small encoder shows.
 #[derive(Debug, Clone, Copy)]
@@ -320,8 +321,7 @@ pub(crate) struct Small<'a> {
 }
 
 /// What a small encoder at `center` draws: its dial with the selection
-/// ring, and under it its name and value.
-#[cfg(test)]
+/// ring, and under it its name and value, a line each.
 pub(crate) fn small_bounds(center: Vector2) -> [Rectangle; 2] {
     let up = SMALL_RADIUS + RING;
     [
@@ -354,7 +354,7 @@ pub(crate) fn draw_small(d: &mut impl RaylibDraw, font: &Font, center: Vector2, 
     } else {
         (theme::TEXT_MUTED, theme::TEXT_MUTED)
     };
-    let y = center.y + SMALL_RADIUS + RING;
+    let [_, Rectangle { y, .. }] = small_bounds(center);
     for (text, y, color) in [
         (small.name, y, name_color),
         (value, y + LABEL_SIZE, value_color),

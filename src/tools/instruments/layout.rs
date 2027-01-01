@@ -50,15 +50,19 @@ pub(crate) const STRIP_TITLE: Vector2 = Vector2 {
     x: STRIP.x + 8.0,
     y: STRIP.y + 4.0,
 };
+/// What the strip says beside its name while there are two parts.
+pub(crate) const BOTH_PARTS: &str = "both parts";
 pub(crate) const STRIP_BOTH_PARTS: Vector2 = Vector2 {
     x: STRIP_TITLE.x + 140.0,
     y: STRIP_TITLE.y,
 };
+/// The word before the strip's send encoders.
+pub(crate) const SENDS: &str = "sends";
 pub(crate) const STRIP_SENDS: Vector2 = Vector2 {
     x: STRIP.x + 262.0,
-    y: STRIP_KNOB_Y - 12.0,
+    y: STRIP_ENCODER_Y - 12.0,
 };
-const STRIP_KNOB_Y: f32 = STRIP.y + 56.0;
+const STRIP_ENCODER_Y: f32 = STRIP.y + 56.0;
 /// The live output, right of the strip's encoders.
 pub(crate) const STRIP_TRACE: Rectangle = Rectangle {
     x: STRIP.x + 500.0,
@@ -81,7 +85,7 @@ const SECTION_H: f32 = 112.0;
 const HEAD_Y: f32 = 4.0;
 const HEAD_H: f32 = 26.0;
 /// How far down a section its encoders' centres are.
-const SECTION_KNOB_Y: f32 = 58.0;
+const SECTION_ENCODER_Y: f32 = 58.0;
 /// The piano hint's line, under the part's tab.
 pub(crate) const PIANO_HINT_Y: f32 = HINT_Y - 30.0;
 
@@ -133,6 +137,9 @@ pub(crate) fn wet_toggle() -> Rectangle {
     let x = bounce_all_button().x + bounce_all_button().width + GAP;
     rect(x, BOUNCE_Y, LIST_X + LIST_W - x)
 }
+
+/// The size of the editor's usual text: twice the font's own.
+pub(crate) const TEXT_SIZE: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
 
 /// How wide the editor's usual text draws a letter.
 pub(crate) const LETTER_W: f32 = 12.0;
@@ -299,19 +306,19 @@ fn knob_center(s: Section, slot: usize, count: usize, view: &View) -> Vector2 {
         // The sends stand apart from the others.
         Section::Instrument => [48.0, 130.0, 212.0, 362.0, 444.0][slot],
         Section::Source if view.sample => 41.0 + i * SAMPLE_PITCH,
-        Section::Modulators => MOD_KNOB_X + i * MOD_KNOB_PITCH,
+        Section::Modulators => MOD_ENCODER_X + i * MOD_ENCODER_PITCH,
         _ => ((i + 0.5) * r.width / count as f32).round(),
     };
     let y = match s {
-        Section::Instrument => STRIP_KNOB_Y,
-        _ => r.y + SECTION_KNOB_Y,
+        Section::Instrument => STRIP_ENCODER_Y,
+        _ => r.y + SECTION_ENCODER_Y,
     };
     Vector2::new(r.x + x, y)
 }
 
 /// A modulator's first encoder, and the distance to the next.
-const MOD_KNOB_X: f32 = 208.0;
-const MOD_KNOB_PITCH: f32 = 72.0;
+const MOD_ENCODER_X: f32 = 208.0;
+const MOD_ENCODER_PITCH: f32 = 72.0;
 
 /// Opens the model picker.
 pub(crate) fn source_button() -> Rectangle {
@@ -460,7 +467,7 @@ pub(crate) fn combo_label(combo: Rectangle) -> Vector2 {
 /// The selected modulator's drawing, right of its encoders.
 pub(crate) fn mod_drawing() -> Rectangle {
     let r = section(Section::Modulators);
-    let x = r.x + MOD_KNOB_X + 6.0 * MOD_KNOB_PITCH - 24.0;
+    let x = r.x + MOD_ENCODER_X + 6.0 * MOD_ENCODER_PITCH - 24.0;
     Rectangle::new(x, r.y + 38.0, r.x + r.width - GAP - x, 66.0)
 }
 
@@ -553,7 +560,7 @@ pub(crate) fn picker_panel(assigns: bool) -> Rectangle {
 /// The name row's buttons: their widths, and the gap between two of
 /// them.
 const REVERT_W: f32 = 210.0;
-const PRESET_W: f32 = 140.0;
+const FACTORY_PRESET_W: f32 = 140.0;
 const NAME_BUTTON_W: f32 = 80.0;
 const NAME_BUTTON_H: f32 = 32.0;
 const NAME_GAP: f32 = 10.0;
@@ -590,8 +597,8 @@ pub(crate) fn play_button() -> Rectangle {
 
 /// Preset ..., on the name row left of Play: opens the factory preset
 /// picker to replace the open instrument.
-pub(crate) fn preset_button() -> Rectangle {
-    left_of(play_button(), PRESET_W)
+pub(crate) fn factory_preset_button() -> Rectangle {
+    left_of(play_button(), FACTORY_PRESET_W)
 }
 
 #[cfg(test)]
@@ -619,7 +626,7 @@ mod tests {
     /// The name row's buttons, left to right.
     fn name_row() -> [(&'static str, Rectangle); 4] {
         [
-            ("preset", preset_button()),
+            ("preset", factory_preset_button()),
             ("play", play_button()),
             ("undo", undo_button()),
             ("revert", revert_button()),
@@ -647,10 +654,9 @@ mod tests {
         }
         let revert = revert_button();
         assert!(revert.x + revert.width <= EDIT_X + EDIT_W);
-        // The font draws a letter 12 pixels wide.
-        let room = preset_button().x - EDIT_X;
+        let room = factory_preset_button().x - EDIT_X;
         // What New makes of the longest factory preset's name.
-        let name = "drums_analog_snare_bright_1".len() as f32 * 12.0;
+        let name = "drums_analog_snare_bright_1".len() as f32 * LETTER_W;
         assert!(name < room, "the name keeps the row's start: {room}");
     }
 
@@ -697,12 +703,12 @@ mod tests {
         let view = View::of(doc);
         let part = doc.patch().part(doc.at().part);
         let text =
-            |at: Vector2, s: &str| Rectangle::new(at.x, at.y, s.len() as f32 * LETTER_W, 24.0);
+            |at: Vector2, s: &str| Rectangle::new(at.x, at.y, s.len() as f32 * LETTER_W, TEXT_SIZE);
         let mut all = vec![(s.name(), text(section_title(s), s.name()))];
         match s {
             Section::Instrument => all.extend([
-                ("both parts", text(STRIP_BOTH_PARTS, "both parts")),
-                ("sends", text(STRIP_SENDS, "sends")),
+                (BOTH_PARTS, text(STRIP_BOTH_PARTS, BOTH_PARTS)),
+                (SENDS, text(STRIP_SENDS, SENDS)),
                 ("live output", STRIP_TRACE),
             ]),
             Section::Source => {
@@ -926,7 +932,7 @@ mod tests {
         let letters = (EDIT_W / LETTER_W) as usize;
         let broken = lines(reason, letters);
         assert_eq!(broken.len(), 2, "{broken:?}");
-        assert!(broken.iter().all(|l| l.len() as f32 * 12.0 <= EDIT_W));
+        assert!(broken.iter().all(|l| l.len() as f32 * LETTER_W <= EDIT_W));
         assert_eq!(broken.join(" "), reason);
         assert_eq!(lines("short", letters), ["short"]);
         assert_eq!(lines("no sfx/kick.wav", 6), ["no", "sfx/ki", "ck.wav"]);
@@ -1033,13 +1039,13 @@ mod tests {
         for (name, r) in file_buttons() {
             assert!(inside(r, column), "{name} {r:?} is outside {column:?}");
         }
-        // The widest label of each column, 12 pixels a letter.
+        // The widest label of each column.
         for (r, label) in [
             (new_button(), "New ..."),
             (delete_button(), "Delete?"),
             (bounce_all_button(), "Bounce all"),
         ] {
-            let text = label.len() as f32 * 12.0;
+            let text = label.len() as f32 * LETTER_W;
             assert!(r.width >= text, "{label} doesn't fit {r:?}");
         }
     }

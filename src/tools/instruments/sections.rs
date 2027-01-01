@@ -5,7 +5,7 @@
 //! [`layout`]: super::layout
 //! [`instrument_sections`]: super::super::instrument_sections
 
-use super::super::encoder::{self, Small};
+use super::super::encoder::{self, SMALL_LETTERS, Small};
 use super::super::instrument_doc::{
     self, Command, Document, Field, LEVEL_SLOT, ModChoice, PartDoc, Word,
 };
@@ -21,8 +21,6 @@ use crate::modulator::{
 use crate::plaits::{FilterType, Model, dx7};
 use crate::sample::PlayMode;
 use sola_raylib::prelude::*;
-
-const TEXT_SIZE: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
 
 /// Draws the part's tab and its controls, whose edits go to
 /// [`State::pending`].
@@ -49,7 +47,7 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, at: Vector2, color: Colo
 
 /// Every encoder on the page, the strip's too, with its name and value.
 /// `selected` is the field of the one the keys turn.
-pub(super) fn draw_knobs(
+pub(super) fn draw_encoders(
     d: &mut RaylibDrawHandle,
     font: &Font,
     doc: &Document,
@@ -57,7 +55,7 @@ pub(super) fn draw_knobs(
 ) {
     let view = View::of(doc);
     for (field, center) in knobs(&view) {
-        let value = cut(&value_text(doc, field), VALUE_LETTERS);
+        let value = cut(&value_text(doc, field), SMALL_LETTERS);
         let n = doc.patch().knob_n(doc.at(), field);
         let small = Small {
             name: field.label(),
@@ -68,9 +66,6 @@ pub(super) fn draw_knobs(
         encoder::draw_small(d, font, center, &small);
     }
 }
-
-/// How many letters fit under an encoder.
-const VALUE_LETTERS: usize = 11;
 
 /// `field`'s value as the editor shows it: for harmonics that pick a chord
 /// or a word, its name.
@@ -389,7 +384,7 @@ mod tests {
     #[test]
     fn every_chord_s_name_fits_under_its_encoder() {
         for name in crate::plaits::CHORD_NAMES {
-            assert!(name.len() <= VALUE_LETTERS, "{name}");
+            assert!(name.len() <= SMALL_LETTERS, "{name}");
         }
     }
 

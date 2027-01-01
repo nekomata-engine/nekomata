@@ -2122,7 +2122,7 @@ pub(crate) enum Command {
     Revert,
 }
 
-/// A patch being edited: the [`InstrumentDoc`], every part's level envelope
+/// An instrument being edited: the [`InstrumentDoc`], every part's level envelope
 /// in its first modulator slot ([`open_in`]), plus its undo history, the
 /// state "revert to saved" goes back to, and the locked values.
 #[derive(Debug, Clone, PartialEq)]
@@ -3927,7 +3927,7 @@ return {
         assert_eq!(edit(AHD_FILE, &commands), changed);
     }
 
-    /// The document after `commands` on the patch in `text`, opened as the
+    /// The document after `commands` on the instrument in `text`, opened as the
     /// editor opens it.
     fn document(text: &str, commands: &[Command]) -> Document {
         let mut doc = Document::new(open_in(text, None).unwrap());

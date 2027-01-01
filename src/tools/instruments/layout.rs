@@ -3,11 +3,15 @@
 //! area right of the file list:
 //!
 //! - the name row: the file name, Preset ..., Play, Undo and Revert;
+//! - the INSTRUMENT strip ([`STRIP`]): a small encoder for each of the
+//!   instrument's settings, then the live output;
 //! - the part row: PART 1 / PART 2 tabs, with the button that adds a part
-//!   in PART 2's place while there is one, then Copy, Paste and remove,
-//!   the model button, and for a 6-op FM part the DX7 voice button;
-//! - the screen ([`SCREEN`]), where the pickers open, the samples picker
-//!   with Assign right of its list;
+//!   in PART 2's place while there is one, then Copy, Paste and remove, and
+//!   the readout of the encoder being turned or hovered;
+//! - the source row: the model button, and for a 6-op FM part the DX7 voice
+//!   button;
+//! - the screen ([`SCREEN`]). The pickers open over it and the encoders
+//!   and banks under it, the samples picker with Assign right of its list;
 //! - the encoders, with Randomize and Mutate right of them;
 //! - the bank row: one button per bank the part has;
 //! - the level row: FLAT / MODS, then the flat envelope's shape, or the
@@ -19,43 +23,80 @@
 //! Delete, then Bounce, Bounce all and WET.
 
 use super::super::editor_file::LIST_ROW_H;
+use super::super::instrument_banks::INSTRUMENT;
 use super::super::{HINT_Y, PANEL_Y};
 use sola_raylib::prelude::{Rectangle, Vector2};
 
 /// The editing area right of the file list.
-pub(crate) const EDIT_X: f32 = 430.0;
-pub(crate) const EDIT_W: f32 = 810.0;
+pub(crate) const EDIT_X: f32 = LIST_X + LIST_W + 14.0;
+pub(crate) const EDIT_W: f32 = 880.0;
 /// The name row.
-pub(crate) const ROW_Y: f32 = PANEL_Y + 70.0;
+pub(crate) const ROW_Y: f32 = PANEL_Y + 12.0;
 /// A control row's height.
 pub(crate) const ROW_H: f32 = 30.0;
 /// The gap between two controls in a row, and a toggle group's padding.
 const GAP: f32 = 8.0;
 const GROUP_PAD: f32 = 2.0;
 
-pub(crate) const PART_Y: f32 = ROW_Y + 34.0;
+/// The INSTRUMENT strip: what belongs to the whole instrument.
+pub(crate) const STRIP: Rectangle = Rectangle {
+    x: EDIT_X,
+    y: ROW_Y + 30.0,
+    width: EDIT_W,
+    height: 112.0,
+};
+/// The strip's texts: its name, whom it applies to, and the word before
+/// the reverb and delay encoders.
+pub(crate) const STRIP_TITLE: Vector2 = Vector2 {
+    x: STRIP.x + 8.0,
+    y: STRIP.y + 4.0,
+};
+pub(crate) const STRIP_BOTH_PARTS: Vector2 = Vector2 {
+    x: STRIP_TITLE.x + 140.0,
+    y: STRIP_TITLE.y,
+};
+pub(crate) const STRIP_SENDS: Vector2 = Vector2 {
+    x: STRIP.x + 262.0,
+    y: STRIP_KNOB_Y - 12.0,
+};
+const STRIP_KNOB_Y: f32 = STRIP.y + 56.0;
+/// The live output, right of the strip's encoders.
+pub(crate) const STRIP_TRACE: Rectangle = Rectangle {
+    x: STRIP.x + 500.0,
+    y: STRIP.y + 12.0,
+    width: STRIP.width - 512.0,
+    height: STRIP.height - 24.0,
+};
+
+pub(crate) const PART_Y: f32 = STRIP.y + STRIP.height + 6.0;
+/// The row of the part's source: its model or sample, and what goes with it.
+const SOURCE_Y: f32 = PART_Y + ROW_H + 6.0;
 pub(crate) const SCREEN: Rectangle = Rectangle {
     x: EDIT_X,
-    y: PART_Y + ROW_H + 10.0,
+    y: SOURCE_Y + ROW_H + 6.0,
     width: EDIT_W,
-    height: 210.0,
+    height: 145.0,
 };
 pub(crate) const KNOB_RADIUS: f32 = 34.0;
 const KNOB_PITCH: f32 = 160.0;
-pub(crate) const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 50.0;
-pub(crate) const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 22.0;
-pub(crate) const LEVEL_Y: f32 = STRIP_Y + ROW_H + 8.0;
-pub(crate) const DETAIL_Y: f32 = LEVEL_Y + ROW_H + 8.0;
+pub(crate) const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 43.0;
+/// The bank row.
+pub(crate) const BANK_Y: f32 = KNOB_Y + KNOB_RADIUS + 10.0;
+pub(crate) const LEVEL_Y: f32 = BANK_Y + ROW_H + 6.0;
+pub(crate) const DETAIL_Y: f32 = LEVEL_Y + ROW_H + 6.0;
 /// The piano hint's line, under the detail row.
 pub(crate) const PIANO_HINT_Y: f32 = HINT_Y - 30.0;
 
 /// The file list, left of the editing area, down to the file buttons.
 pub(crate) const LIST_X: f32 = 30.0;
-pub(crate) const LIST_W: f32 = 360.0;
+/// Wide enough for a name of 25 letters beside the scrollbar.
+pub(crate) const LIST_W: f32 = 324.0;
+/// Its top, under its heading.
+pub(crate) const LIST_Y: f32 = PANEL_Y + 36.0;
 /// The two rows of file buttons, under the file list.
 const BOUNCE_Y: f32 = HINT_Y - 20.0 - ROW_H;
 const FILES_Y: f32 = BOUNCE_Y - GAP - ROW_H;
-pub(crate) const LIST_H: f32 = FILES_Y - GAP - ROW_Y;
+pub(crate) const LIST_H: f32 = FILES_Y - GAP - LIST_Y;
 
 /// The file button in column `column` (0 to 2) of the row at `y`.
 fn file_button(column: usize, y: f32) -> Rectangle {
@@ -152,9 +193,23 @@ pub(crate) fn remove_part() -> Rectangle {
     after(paste_part(), 34.0)
 }
 
+/// The encoder being turned or hovered, in large text: the rest of the
+/// part row.
+pub(crate) fn readout() -> Rectangle {
+    let first = after(remove_part(), 0.0);
+    rect(first.x, PART_Y, EDIT_X + EDIT_W - first.x)
+}
+
+/// The centre of the strip's encoder `slot` (0 to 4), the sends apart from
+/// the others.
+pub(crate) fn strip_knob_center(slot: usize) -> Vector2 {
+    const X: [f32; INSTRUMENT.len()] = [48.0, 130.0, 212.0, 362.0, 444.0];
+    Vector2::new(STRIP.x + X[slot], STRIP_KNOB_Y)
+}
+
 /// Opens the model picker.
 pub(crate) fn source_button() -> Rectangle {
-    after(remove_part(), 242.0)
+    rect(EDIT_X, SOURCE_Y, 242.0)
 }
 
 /// Opens the DX7 voice picker, shown for a 6-op FM part.
@@ -168,18 +223,15 @@ pub(crate) fn play_mode_combo() -> Rectangle {
     dx7_button()
 }
 
-/// Where the pickers open: over the screen.
+/// Where the pickers open: from the screen's top down over the encoders and
+/// the bank row, which take no input under it.
 pub(crate) fn picker() -> Rectangle {
-    Rectangle::new(
-        SCREEN.x + 8.0,
-        SCREEN.y + 8.0,
-        SCREEN.width / 2.0,
-        SCREEN.height - 16.0,
-    )
+    let y = SCREEN.y + 8.0;
+    Rectangle::new(SCREEN.x + 8.0, y, SCREEN.width / 2.0, BANK_Y + ROW_H - y)
 }
 
 /// How many whole rows the picker's list shows.
-pub(crate) const PICKER_ROWS: usize = ((SCREEN.height - 16.0) / LIST_ROW_H) as usize;
+pub(crate) const PICKER_ROWS: usize = ((BANK_Y + ROW_H - SCREEN.y - 8.0) / LIST_ROW_H) as usize;
 
 /// Assigns the samples picker's highlighted sample to the part, right of
 /// the list.
@@ -249,11 +301,11 @@ pub(crate) fn mutate_button() -> Rectangle {
 /// The most banks a part has (a filtered, gated model part of two with a
 /// flat ADSR).
 #[cfg(test)]
-const MAX_BANKS: usize = 10;
+const MAX_BANKS: usize = 8;
 
 /// The button of the part's `i`th bank.
 pub(crate) fn bank_button(i: usize) -> Rectangle {
-    rect(EDIT_X + i as f32 * 78.0, STRIP_Y, 74.0)
+    rect(EDIT_X + i as f32 * 78.0, BANK_Y, 74.0)
 }
 
 /// FLAT / MODS, a toggle group.
@@ -332,6 +384,7 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("copy part", copy_part()),
         ("paste part", paste_part()),
         ("remove part", remove_part()),
+        ("readout", readout()),
         ("source", source_button()),
         ("dx7", dx7_button()),
         ("play mode", play_mode_combo()),
@@ -358,6 +411,8 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::encoder;
+    use sola_raylib::prelude::RaylibFont;
 
     fn inside(inner: Rectangle, outer: Rectangle) -> bool {
         inner.x >= outer.x
@@ -411,8 +466,9 @@ mod tests {
         assert!(revert.x + revert.width <= EDIT_X + EDIT_W);
         // The font draws a letter 12 pixels wide.
         let room = preset_button().x - EDIT_X;
-        let hint = "select an instrument".len() as f32 * 12.0;
-        assert!(hint < room, "the name keeps the row's start: {room}");
+        // What New makes of the longest factory preset's name.
+        let name = "drums_analog_snare_bright_1".len() as f32 * 12.0;
+        assert!(name < room, "the name keeps the row's start: {room}");
     }
 
     #[test]
@@ -436,7 +492,8 @@ mod tests {
         let mut all = every_control();
         all.extend(name_row());
         all.extend(file_buttons());
-        all.push(("list", Rectangle::new(LIST_X, ROW_Y, LIST_W, LIST_H)));
+        all.push(("list", Rectangle::new(LIST_X, LIST_Y, LIST_W, LIST_H)));
+        all.extend(strip());
         for (i, (a, ra)) in all.iter().enumerate() {
             for (b, rb) in &all[i + 1..] {
                 if !alternatives(a, b) {
@@ -447,18 +504,85 @@ mod tests {
     }
 
     #[test]
-    fn the_part_row_s_labels_fit_their_buttons() {
+    fn the_part_and_source_rows_labels_fit_their_buttons() {
         // The widest label of each, 12 pixels a letter.
         for (r, label) in [
             (part_tabs(), "PART 1"),
             (copy_part(), "Copy"),
             (paste_part(), "Paste"),
+            (readout(), "start delay  60000ms"),
             (source_button(), "PHASE_DISTORTION ..."),
             (dx7_button(), "DX7 0123456789 ..."),
         ] {
             let text = label.len() as f32 * 12.0;
             assert!(r.width >= text, "{label} doesn't fit {r:?}");
         }
+    }
+
+    /// What shows in the strip: its texts, its encoders with their rings,
+    /// names and values, and the live output.
+    fn strip() -> Vec<(&'static str, Rectangle)> {
+        let text = |at: Vector2, s: &str| Rectangle::new(at.x, at.y, s.len() as f32 * 12.0, 24.0);
+        let mut all = vec![
+            ("title", text(STRIP_TITLE, "INSTRUMENT")),
+            ("both parts", text(STRIP_BOTH_PARTS, "both parts")),
+            ("sends", text(STRIP_SENDS, "sends")),
+            ("live output", STRIP_TRACE),
+        ];
+        for (slot, field) in INSTRUMENT.iter().enumerate() {
+            let c = strip_knob_center(slot);
+            all.push((field.label(), encoder::small_bounds(c)));
+        }
+        all
+    }
+
+    #[test]
+    fn everything_in_the_strip_fits_it() {
+        for (name, r) in strip() {
+            assert!(inside(r, STRIP), "{name} {r:?} is outside {STRIP:?}");
+        }
+    }
+
+    #[test]
+    fn every_field_s_name_and_value_fit_under_a_small_encoder() {
+        use crate::tools::instrument_doc::Field;
+        let font = crate::font::bundled_for_measuring();
+        for field in Field::ALL {
+            let (low, high) = field.limits();
+            for text in [field.label().into(), field.format(low), field.format(high)] {
+                let width = font.measure_text(&text, 12.0, 0.0).x;
+                assert!(width <= encoder::SMALL_WIDTH, "{text} is {width} wide");
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_list_shows_the_names_of_the_repo_s_instruments_in_full() {
+        // raygui's list: its borders and spacing, and the scrollbar a long
+        // list has.
+        const AROUND: f32 = 2.0 * 2.0 + 2.0 * 1.0 + 1.0 + 12.0;
+        let font = crate::font::bundled_for_measuring();
+        let mut names = 0;
+        for pattern in [
+            "examples",
+            "site/community/tunes",
+            "site/community/libraries",
+        ] {
+            for project in std::fs::read_dir(pattern).unwrap() {
+                let Ok(files) = std::fs::read_dir(project.unwrap().path().join("instruments"))
+                else {
+                    continue;
+                };
+                for file in files {
+                    let path = file.unwrap().path();
+                    let name = path.file_stem().unwrap().to_str().unwrap();
+                    let width = font.measure_text(name, 24.0, 0.0).x;
+                    assert!(width + AROUND <= LIST_W, "{name} is {width} wide");
+                    names += 1;
+                }
+            }
+        }
+        assert!(names > 100, "only {names} instruments found");
     }
 
     #[test]
@@ -480,14 +604,14 @@ mod tests {
                 assert!(!overlap(r, *k), "{name} is on an encoder");
             }
         }
-        assert!(inside(picker(), SCREEN));
+        assert!(inside(picker(), AREA));
         assert!(inside(assign_button(), SCREEN));
         assert!(!overlap(assign_button(), picker()));
     }
 
     #[test]
     fn the_file_buttons_fit_under_the_file_list() {
-        let under = ROW_Y + LIST_H;
+        let under = LIST_Y + LIST_H;
         let column = Rectangle::new(LIST_X, under, LIST_W, HINT_Y - 20.0 - under);
         for (name, r) in file_buttons() {
             assert!(inside(r, column), "{name} {r:?} is outside {column:?}");

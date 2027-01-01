@@ -1,15 +1,14 @@
-//! The instrument screen: the display at the top of the editing area,
+//! The instrument screen: the display in the middle of the editing area,
 //! showing the selected part. Its source (its model's name and controls,
 //! or its sample's name and waveform, a lane per channel, marked where
 //! its start, loop start, length and slices fall),
-//! its envelope or selected modulator, its pitch curve and placement, and
-//! the live output trace, each in its field's colour, with each rolled
-//! field's padlock on its own drawing.
+//! its envelope or selected modulator, and its pitch curve and placement,
+//! each in its field's colour, with each rolled field's padlock on its own
+//! drawing.
 
 use super::super::instrument_banks::Element;
 use super::super::instrument_doc::{Document, Field, PartDoc, Word};
 use super::super::instrument_roll::Lock;
-use super::super::scope;
 use super::super::theme;
 use super::super::waveform::{Marks, Waveform};
 use super::layout::SCREEN;
@@ -20,7 +19,7 @@ use sola_raylib::prelude::*;
 
 const SOURCE_BOX: Rectangle = Rectangle {
     x: SCREEN.x + 16.0,
-    y: SCREEN.y + 36.0,
+    y: SCREEN.y + 10.0,
     // Room for the longest model name beside the source's four padlocks.
     width: 340.0,
     height: 64.0,
@@ -37,13 +36,6 @@ const ENV_BOX: Rectangle = Rectangle {
     width: SCREEN.x + SCREEN.width - 16.0 - (SOURCE_BOX.x + SOURCE_BOX.width + 24.0),
     height: PITCH_BOX.y + PITCH_BOX.height - SOURCE_BOX.y,
 };
-const TRACE_BOX: Rectangle = Rectangle {
-    x: SOURCE_BOX.x,
-    y: PITCH_BOX.y + PITCH_BOX.height + 10.0,
-    width: SCREEN.width - 32.0,
-    height: SCREEN.y + SCREEN.height - 8.0 - (PITCH_BOX.y + PITCH_BOX.height + 10.0),
-};
-
 /// The size of the screen's small text.
 const SMALL: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
 
@@ -124,17 +116,15 @@ fn lock_color(lock: Lock) -> Color {
 }
 
 /// The display-only screen for the selected part: its source, its
-/// envelope or selected modulator, its pitch curve and the live output
-/// trace, each in its field's colour, and the padlocks. `outlined` is the
-/// drawing the showing bank drives; `shown` is the field being turned,
-/// whose name and value appear while it turns. `wave` is a sample part's
+/// envelope or selected modulator and its pitch curve, each in its field's
+/// colour, and the padlocks. `outlined` is the drawing the showing bank
+/// drives. `wave` is a sample part's
 /// [`Waveform`] across [`WAVE_COLUMNS`], or why it has none.
 pub(super) fn draw(
     d: &mut RaylibDrawHandle,
     font: &Font,
     doc: &Document,
     outlined: Element,
-    shown: Option<Field>,
     wave: Option<Result<&Waveform, String>>,
 ) {
     let patch = doc.patch();
@@ -152,7 +142,6 @@ pub(super) fn draw(
         Some(_) => draw_modulator(d, font, part, at.slot, ENV_BOX),
     }
     draw_pitch(d, font, part, PITCH_BOX);
-    draw_trace(d, TRACE_BOX);
 
     let r = match outlined {
         Element::Source => SOURCE_BOX,
@@ -166,24 +155,6 @@ pub(super) fn draw(
         // A black backing keeps the padlock readable over the drawing.
         d.draw_rectangle_rec(r, Color::BLACK);
         draw_padlock(d, r, lock_color(lock), doc.is_locked(lock));
-    }
-
-    let title = Vector2::new(SCREEN.x + 20.0, SCREEN.y + 8.0);
-    match shown {
-        Some(field) => {
-            // A chord or a word reads as its name alone.
-            let choice = (field == Field::Harmonics)
-                .then(|| part.harmonics_choice())
-                .flatten();
-            let s = choice.unwrap_or_else(|| {
-                format!("{} {}", field.key(), field.format(patch.get_at(at, field)))
-            });
-            d.draw_text_ex(font, &s, title, SMALL, 0.0, field.color());
-        }
-        None => {
-            let s = format!("part {} of {}", at.part + 1, patch.part_count());
-            d.draw_text_ex(font, &s, title, SMALL, 0.0, theme::TEXT_MUTED);
-        }
     }
 }
 
@@ -548,25 +519,6 @@ fn placement_text(part: &PartDoc) -> String {
     words.join("  ")
 }
 
-/// What the audio device is playing now, one sample per pixel.
-fn draw_trace(d: &mut RaylibDrawHandle, r: Rectangle) {
-    let mut samples = [0.0f32; 1024];
-    scope::latest(&mut samples);
-    let mid = r.y + r.height / 2.0;
-    let amp = r.height / 2.0 - 2.0;
-    let n = r.width as usize;
-    let points: Vec<Vector2> = (0..n)
-        .map(|x| {
-            let s = samples[x * samples.len() / n];
-            // Whole pixels, hit at their centres: a line exactly on a pixel
-            // edge flickers between two rows as near-silence wobbles it.
-            let y = (mid - s.clamp(-1.0, 1.0) * amp).round() + 0.5;
-            Vector2::new(r.x + x as f32 + 0.5, y)
-        })
-        .collect();
-    d.draw_line_strip(&points, theme::TEXT_MUTED);
-}
-
 /// A padlock inside `r`: closed and filled when `locked`, open otherwise.
 fn draw_padlock(d: &mut RaylibDrawHandle, r: Rectangle, color: Color, locked: bool) {
     let body = Rectangle::new(
@@ -709,7 +661,7 @@ mod tests {
 
     #[test]
     fn the_screen_s_drawings_fit_inside_it() {
-        for r in [SOURCE_BOX, PITCH_BOX, ENV_BOX, TRACE_BOX] {
+        for r in [SOURCE_BOX, PITCH_BOX, ENV_BOX] {
             assert!(inside(r, SCREEN), "{r:?}");
             assert!(r.height >= 20.0, "{r:?} is too short to read");
         }

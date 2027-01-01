@@ -7,7 +7,7 @@
 //! field's padlock on its own drawing.
 
 use super::super::instrument_banks::Element;
-use super::super::instrument_doc::{Document, Field, Lock, PartDoc};
+use super::super::instrument_doc::{Document, Field, Lock, PartDoc, Word};
 use super::super::scope;
 use super::super::theme;
 use super::super::waveform::{Marks, Waveform};
@@ -45,6 +45,9 @@ const TRACE_BOX: Rectangle = Rectangle {
 
 /// The size of the screen's small text.
 const SMALL: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
+
+/// How wide a letter of it is.
+const LETTER_W: f32 = 12.0;
 
 /// A padlock's size, and the distance between two in a row.
 const LOCK_SIZE: f32 = 22.0;
@@ -186,13 +189,18 @@ pub(super) fn draw(
 
 /// The part's source: the model's name, a bar for each control in its
 /// field's colour, and what else shapes its sound (the DX7 voice, the
-/// filter, the gate).
+/// filter, the gate, the words it speaks).
 fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangle) {
     let model = part.model;
     let text = |d: &mut RaylibDrawHandle, s: &str, y: f32, color: Color| {
         d.draw_text_ex(font, s, Vector2::new(r.x, y), SMALL, 0.0, color);
     };
-    text(d, model.lua_name(), r.y, theme::TEXT);
+    let mut title = model.lua_name().to_string();
+    if model == Model::SixOp {
+        // Left of the padlocks.
+        title.push_str("  drop a .syx");
+    }
+    text(d, &title, r.y, theme::TEXT);
     let bars = [
         (Field::Harmonics, part.harmonics),
         (Field::Timbre, part.timbre),
@@ -218,7 +226,17 @@ fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangl
     if part.low_pass_gate {
         notes.push("gate".into());
     }
-    text(d, &notes.join("  "), r.y + 40.0, theme::TEXT_DIM);
+    if model == Model::Speech {
+        let words: Vec<String> = part.words.iter().flatten().map(Word::label).collect();
+        if !words.is_empty() {
+            notes.push(words.join(", "));
+        }
+    }
+    // A long list of words is cut at the drawing's edge: the words picker
+    // lists them all.
+    let room = (r.width / LETTER_W) as usize;
+    let notes: String = notes.join("  ").chars().take(room).collect();
+    text(d, &notes, r.y + 40.0, theme::TEXT_DIM);
 }
 
 /// How many columns a sample's waveform is drawn across: one per pixel of

@@ -294,7 +294,7 @@ enum Command {
     /// It also completes asset names, shows the project's images and colors
     /// and opens instrument, song and animation files in the tools window.
     Lsp,
-    /// Inspect or wipe the local template cache.
+    /// Inspect, wipe or add to the local template cache.
     Templates {
         #[command(subcommand)]
         cmd: TemplatesCmd,
@@ -510,6 +510,16 @@ enum TemplatesCmd {
     List,
     /// Wipe every cached template.
     Clear,
+    /// Keep a local web build as the web template of this nekomata's
+    /// version, so `export --target web` uses it with no download. Only
+    /// for a version between releases (`-dev`), which has no template to
+    /// download. In the engine's checkout, `just install-web-template`
+    /// builds the web runtime and adds it.
+    Add {
+        /// Folder with `nekomata.js` and `nekomata.wasm`, and a
+        /// `shell.html` if it has its own page.
+        dir: std::path::PathBuf,
+    },
 }
 
 /// The engine entry point the binary calls: the web bundle on the web,
@@ -885,6 +895,16 @@ fn run_templates_cmd(cmd: TemplatesCmd) -> Result<()> {
     match cmd {
         TemplatesCmd::List => templates::list_cache(&root),
         TemplatesCmd::Clear => templates::clear_cache(&root),
+        TemplatesCmd::Add { dir } => {
+            let source = templates::Source::release()?;
+            let added = source.add_web(&dir)?;
+            msg::info!(
+                "web exports with nekomata {} now use {}",
+                source.version,
+                added.display()
+            );
+            Ok(())
+        }
     }
 }
 

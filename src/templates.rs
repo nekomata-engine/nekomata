@@ -1,5 +1,6 @@
 //! Runtime templates for `nekomata export`: download or read a release
-//! archive, extract it, locate the runtime files inside.
+//! archive, extract it, locate the runtime files inside. A local web build
+//! can take a release's place in the cache ([`Source::add_web`]).
 //!
 //! Archives come from `.github/workflows/release.yml`:
 //! - linux / macos: tar.gz with `nekomata` at root
@@ -160,6 +161,15 @@ fn version_before(version: &str, cutoff: (u64, u64, u64)) -> bool {
     }
 }
 
+/// Whether `version` has a pre-release suffix, as every version between two
+/// releases does (`4.5.0-dev`).
+fn is_prerelease(version: &str) -> bool {
+    version
+        .split('+')
+        .next()
+        .is_some_and(|core| core.contains('-'))
+}
+
 /// GitHub Releases page for the canonical project. Override at runtime
 /// with `NEKOMATA_TEMPLATE_BASE` for forks, mirrors, or air-gapped registries.
 pub const DEFAULT_TEMPLATE_BASE: &str =
@@ -190,6 +200,14 @@ pub fn cache_dir() -> Result<PathBuf> {
 /// Root of cached template extractions: `<cache_dir()>/templates/`.
 pub fn cache_templates_root() -> Result<PathBuf> {
     Ok(cache_dir()?.join("templates"))
+}
+
+/// Where a template is kept: `<cache_root>/templates/<version>/<target>/`.
+fn template_dir(cache_root: &Path, version: &str, target: Target) -> PathBuf {
+    cache_root
+        .join("templates")
+        .join(version)
+        .join(target.as_str())
 }
 
 /// One extracted template in the cache: `templates/<version>/<target>/`.
@@ -305,6 +323,51 @@ impl Source {
         })
     }
 
+    /// Keeps the web runtime in the folder `from`, a local web build, as
+    /// this version's cached web template in place of any earlier one, so
+    /// exports use it with no download. Returns its folder in the cache.
+    ///
+    /// Only for a version between releases: a release's own template is the
+    /// published one, which is verified against its checksum.
+    pub fn add_web(&self, from: &Path) -> Result<PathBuf> {
+        if !is_prerelease(&self.version) {
+            return Err(Error::Cli(format!(
+                "nekomata {} is a release, and exports with its published templates. \
+                 To export with a local build once, pass --template-path",
+                self.version
+            )));
+        }
+        let Runtime::Web { js, wasm, html } = locate(from, Target::Wasm)? else {
+            unreachable!("a web template holds a web runtime");
+        };
+        let dir = template_dir(&self.cache_root, &self.version, Target::Wasm);
+        let version_dir = dir.parent().expect("a template is in its version's folder");
+        let fail =
+            |e: io::Error| Error::Cli(format!("adding a template at {}: {e}", dir.display()));
+        std::fs::create_dir_all(version_dir).map_err(fail)?;
+        // Built beside the cache's templates, then moved into place, so a
+        // failed copy leaves the earlier template as it was.
+        let scratch = tempfile::tempdir_in(&self.cache_root).map_err(fail)?;
+        let fresh = scratch.path().join("fresh");
+        std::fs::create_dir(&fresh).map_err(fail)?;
+        for file in [Some(js), Some(wasm), html].into_iter().flatten() {
+            let name = file.file_name().expect("located by its name");
+            std::fs::copy(&file, fresh.join(name)).map_err(fail)?;
+        }
+        let earlier = scratch.path().join("earlier");
+        let had_earlier = dir.exists();
+        if had_earlier {
+            std::fs::rename(&dir, &earlier).map_err(fail)?;
+        }
+        if let Err(e) = std::fs::rename(&fresh, &dir) {
+            if had_earlier {
+                std::fs::rename(&earlier, &dir).map_err(fail)?;
+            }
+            return Err(fail(e));
+        }
+        Ok(dir)
+    }
+
     /// `ensure_cached` for this source.
     pub fn ensure_cached(&self, target: Target, no_cache: bool) -> Result<PathBuf> {
         ensure_cached(
@@ -326,10 +389,7 @@ pub fn ensure_cached(
     target: Target,
     no_cache: bool,
 ) -> Result<PathBuf> {
-    let dir = cache_root
-        .join("templates")
-        .join(version)
-        .join(target.as_str());
+    let dir = template_dir(cache_root, version, target);
     if !no_cache && dir.exists() && locate(&dir, target).is_ok() {
         return Ok(dir);
     }

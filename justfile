@@ -300,6 +300,17 @@ install:
     cp target/release/nekomata target/release/nekomata-jit ~/.local/bin/
     @echo "[nekomata] installed nekomata and nekomata-jit to ~/.local/bin/"
 
+[doc("""
+Build the release web runtime and keep it as this version's web template, so
+`nekomata export --target web` works for any game while the version is a
+`-dev` one, which has no template to download. Run it again after engine
+changes: nothing else updates the template. The `nekomata` that exports must
+have the checkout's version (`just install`). Needs `emcc`.
+""")]
+install-web-template: build-web-release
+    cp web/shell.html target/wasm32-unknown-emscripten/release/
+    cargo run --release --quiet -- templates add target/wasm32-unknown-emscripten/release
+
 # Run a specific example in dev mode (live-reload on). Works for flat files (`just example hello_nekomata`) and directory examples `just example spr` -> examples/spr/main.lua. Builds nekomata-jit too, so a `lua_vm = "luajit"` example (`just example luajit`) can hand off to it.
 example name: build-jit
     cargo run -- dev examples/{{ name }}

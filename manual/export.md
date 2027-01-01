@@ -123,6 +123,8 @@ platform.
   `~/Library/Caches/com.nekomata.nekomata/templates/`, Windows
   `%LOCALAPPDATA%\nekomata\nekomata\cache\templates\`.
 - `nekomata templates list` shows them, and `nekomata templates clear` deletes them.
+- `nekomata templates add FOLDER` keeps a web build of your own as the web template. It is
+  for a `nekomata` built from source between two releases, which has nothing to download.
 - `--no-cache` downloads them again.
 - `NEKOMATA_TEMPLATE_BASE`, an environment variable, replaces the address of GitHub's
   releases, for a mirror or a fork.

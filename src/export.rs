@@ -1517,6 +1517,115 @@ mod tests {
         assert_eq!(exported_page(runtime.path(), Some(&custom)), "my page");
     }
 
+    /// An offline source for an engine between releases.
+    fn dev_source(cache: &Path) -> templates::Source {
+        templates::Source {
+            version: "9.9.9-dev".into(),
+            ..offline_source(cache)
+        }
+    }
+
+    /// Exports a small web game from `source`'s cache and returns the
+    /// runtime's JS in the zip.
+    fn exported_js_from_cache(source: &templates::Source) -> Result<String> {
+        let out_dir = tempdir().unwrap();
+        let out = out_dir.path().join("out.zip");
+        let name = crate::project_name::ProjectName::resolve(Some("Snake"), None);
+        export_one_target(
+            &hello_bundle(),
+            &name,
+            templates::Target::Wasm,
+            &test_opts(source),
+            &out,
+        )?;
+        Ok(zip_entry(&out, "nekomata.js").expect("nekomata.js in zip"))
+    }
+
+    #[test]
+    fn an_added_web_template_exports_without_a_download() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        assert!(exported_js_from_cache(&source).is_err(), "nothing cached");
+        source.add_web(web_build_without_a_shell().path()).unwrap();
+        assert_eq!(exported_js_from_cache(&source).unwrap(), "fake runtime");
+    }
+
+    #[test]
+    fn adding_a_web_template_replaces_the_earlier_one_completely() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        let first = web_build_without_a_shell();
+        std::fs::write(first.path().join("shell.html"), "first page").unwrap();
+        source.add_web(first.path()).unwrap();
+        let second = web_build_without_a_shell();
+        std::fs::write(second.path().join("nekomata.js"), "second").unwrap();
+        let dir = source.add_web(second.path()).unwrap();
+        assert_eq!(exported_js_from_cache(&source).unwrap(), "second");
+        assert!(!dir.join("shell.html").exists());
+    }
+
+    #[test]
+    fn adding_a_web_template_copies_only_the_templates_files() {
+        let cache = tempdir().unwrap();
+        let build = web_build_without_a_shell();
+        std::fs::write(build.path().join("shell.html"), "page").unwrap();
+        std::fs::write(build.path().join("libnekomata.rlib"), "not for the cache").unwrap();
+        std::fs::create_dir(build.path().join("deps")).unwrap();
+        let dir = dev_source(cache.path()).add_web(build.path()).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["nekomata.js", "nekomata.wasm", "shell.html"]);
+    }
+
+    #[test]
+    fn adding_an_incomplete_web_template_names_the_file_and_keeps_the_earlier_one() {
+        let cache = tempdir().unwrap();
+        let source = dev_source(cache.path());
+        source.add_web(web_build_without_a_shell().path()).unwrap();
+        for missing in ["nekomata.js", "nekomata.wasm"] {
+            let broken = web_build_without_a_shell();
+            std::fs::remove_file(broken.path().join(missing)).unwrap();
+            let err = source.add_web(broken.path()).unwrap_err().to_string();
+            assert!(err.contains(missing), "got: {err}");
+            assert_eq!(exported_js_from_cache(&source).unwrap(), "fake runtime");
+        }
+    }
+
+    #[test]
+    fn a_released_version_refuses_an_added_web_template() {
+        let cache = tempdir().unwrap();
+        for version in ["9.9.9", "9.9.9+build-1"] {
+            let source = templates::Source {
+                version: version.into(),
+                ..offline_source(cache.path())
+            };
+            let err = source
+                .add_web(web_build_without_a_shell().path())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(version), "got: {err}");
+            assert!(exported_js_from_cache(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn an_added_web_template_is_listed_and_cleared() {
+        let cache = tempdir().unwrap();
+        let root = cache.path().join("templates");
+        dev_source(cache.path())
+            .add_web(web_build_without_a_shell().path())
+            .unwrap();
+        let listed = templates::cached_templates(&root).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].version, "9.9.9-dev");
+        assert_eq!(listed[0].target, "web");
+        templates::clear_cache(&root).unwrap();
+        assert!(templates::cached_templates(&root).unwrap().is_empty());
+    }
+
     #[test]
     fn android_export_with_an_unreadable_keystore_fails_before_anything_else() {
         let dir = tempdir().unwrap();

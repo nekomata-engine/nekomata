@@ -322,8 +322,8 @@ enum Command {
         /// Local template, either a release archive (`.tar.gz` for
         /// linux/macos/web, `.zip` for windows) or an already-extracted
         /// directory containing the runtime files. Pointing at the local
-        /// wasm build dir is the easy way to test web exports while
-        /// iterating: `--template-path target/wasm32-unknown-emscripten/release`.
+        /// web build is the easy way to test web exports while
+        /// iterating: `--template-path target/web`.
         /// For android, `just build-android` assembles one at
         /// `target/android-template`.
         #[arg(long, conflicts_with = "template_url")]
@@ -512,8 +512,7 @@ enum TemplatesCmd {
     Clear,
     /// Keep a local web build as the web template of this nekomata's
     /// version, so `export --target web` uses it with no download. Only
-    /// for a version between releases (`-dev`), which has no template to
-    /// download. In the engine's checkout, `just install-web-template`
+    /// for a `-dev` version, which has no template to download. In the engine's checkout, `just install-web-template`
     /// builds the web runtime and adds it.
     Add {
         /// Folder with `nekomata.js` and `nekomata.wasm`, and a

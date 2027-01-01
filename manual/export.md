@@ -125,7 +125,7 @@ platform.
 - `nekomata templates list` shows them, and `nekomata templates clear` deletes them.
 - `nekomata templates add FOLDER` keeps a web build of your own as the web template. It is
   for a `nekomata` built from source between two releases, which has nothing to download.
-- `--no-cache` downloads them again.
+- `--no-cache` downloads them again. It deletes a template you added, so add it again.
 - `NEKOMATA_TEMPLATE_BASE`, an environment variable, replaces the address of GitHub's
   releases, for a mirror or a fork.
 

@@ -750,7 +750,7 @@ fn stage_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads the web shell HTML, substitutes the canvas backing-store
+/// Takes the web shell's HTML, substitutes the canvas backing-store
 /// dims to match `_config().game_width / game_height`, puts the
 /// game's display name in `<title>`, and writes the result to `dst`.
 /// The attrs are only the starting backing store: at runtime the engine
@@ -1587,7 +1587,10 @@ mod tests {
         source.add_web(web_build_without_a_shell().path()).unwrap();
         for missing in ["nekomata.js", "nekomata.wasm"] {
             let broken = web_build_without_a_shell();
-            std::fs::remove_file(broken.path().join(missing)).unwrap();
+            // An older build below doesn't fill in for it.
+            let old_build = broken.path().join("build/out");
+            std::fs::create_dir_all(&old_build).unwrap();
+            std::fs::rename(broken.path().join(missing), old_build.join(missing)).unwrap();
             let err = source.add_web(broken.path()).unwrap_err().to_string();
             assert!(err.contains(missing), "got: {err}");
             assert_eq!(exported_js_from_cache(&source).unwrap(), "fake runtime");
@@ -1595,9 +1598,9 @@ mod tests {
     }
 
     #[test]
-    fn a_released_version_refuses_an_added_web_template() {
+    fn only_a_dev_version_accepts_an_added_web_template() {
         let cache = tempdir().unwrap();
-        for version in ["9.9.9", "9.9.9+build-1"] {
+        for version in ["9.9.9", "9.9.9-rc.1"] {
             let source = templates::Source {
                 version: version.into(),
                 ..offline_source(cache.path())

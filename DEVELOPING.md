@@ -359,7 +359,7 @@ accepts an extracted directory in addition to an archive:
 ```sh
 just build-web-release
 cargo run -- export examples/snake --target web \
-    --template-path target/wasm32-unknown-emscripten/release
+    --template-path target/web
 ```
 
 Either way, that writes `snake-web.zip` in the cwd. To run it in a browser:
@@ -373,9 +373,10 @@ simple-http-server --index --nocache -p 3535 /tmp/snake-web
 `simple-http-server` is the same server `just serve-web` uses (installed by
 `just setup-web`).
 
-The web build has no `shell.html`, so the export uses the page in the `nekomata`
-binary, which is `web/shell.html` from when it was built. Pass `--web-shell PATH`
-(or drop a `shell.html` next to your script) to use a custom one.
+The web build in `target/web/` has no `shell.html`, so the export uses the page
+in the `nekomata` binary, which is `web/shell.html` from when it was built. Pass
+`--web-shell PATH` (or drop a `shell.html` next to your script) to use a custom
+one.
 
 `just site-check` builds the whole website with the checkout's web runtime and
 starts every game on it, and `cd site && npm run serve` then serves it.

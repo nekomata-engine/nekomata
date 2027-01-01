@@ -277,7 +277,8 @@ testing of the engine itself (verifies the in-development wasm
 against itch's actual iframe wrapper). Example: `just package-web-zip notetris`.
 
 Distinct from `nekomata export --target web`: that ships with the
-*released* engine binary; this ships with whatever's in the local
+*released* engine binary, or the build `just install-web-template` last
+kept on a `-dev` version; this ships with whatever's in the local
 working tree, which is what you want when validating an RC. The
 mock-itch.html dev harness is intentionally excluded.
 """)]
@@ -308,8 +309,7 @@ changes: nothing else updates the template. The `nekomata` that exports must
 have the checkout's version (`just install`). Needs `emcc`.
 """)]
 install-web-template: build-web-release
-    cp web/shell.html target/wasm32-unknown-emscripten/release/
-    cargo run --release --quiet -- templates add target/wasm32-unknown-emscripten/release
+    cargo run --release --quiet -- templates add target/web
 
 # Run a specific example in dev mode (live-reload on). Works for flat files (`just example hello_nekomata`) and directory examples `just example spr` -> examples/spr/main.lua. Builds nekomata-jit too, so a `lua_vm = "luajit"` example (`just example luajit`) can hand off to it.
 example name: build-jit

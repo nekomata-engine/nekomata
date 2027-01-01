@@ -161,15 +161,6 @@ fn version_before(version: &str, cutoff: (u64, u64, u64)) -> bool {
     }
 }
 
-/// Whether `version` has a pre-release suffix, as every version between two
-/// releases does (`4.5.0-dev`).
-fn is_prerelease(version: &str) -> bool {
-    version
-        .split('+')
-        .next()
-        .is_some_and(|core| core.contains('-'))
-}
-
 /// GitHub Releases page for the canonical project. Override at runtime
 /// with `NEKOMATA_TEMPLATE_BASE` for forks, mirrors, or air-gapped registries.
 pub const DEFAULT_TEMPLATE_BASE: &str =
@@ -327,19 +318,25 @@ impl Source {
     /// this version's cached web template in place of any earlier one, so
     /// exports use it with no download. Returns its folder in the cache.
     ///
-    /// Only for a version between releases: a release's own template is the
-    /// published one, which is verified against its checksum.
+    /// Only for a `-dev` version: a release's own template is the published
+    /// one, which is verified against its checksum.
     pub fn add_web(&self, from: &Path) -> Result<PathBuf> {
-        if !is_prerelease(&self.version) {
+        if !self.version.ends_with("-dev") {
             return Err(Error::Cli(format!(
                 "nekomata {} is a release, and exports with its published templates. \
                  To export with a local build once, pass --template-path",
                 self.version
             )));
         }
-        let Runtime::Web { js, wasm, html } = locate(from, Target::Wasm)? else {
-            unreachable!("a web template holds a web runtime");
-        };
+        // Only `from`'s own files: a cargo output folder has older builds'
+        // in the folders below, which must not fill in for a missing one.
+        let required = ["nekomata.js", "nekomata.wasm"];
+        if let Some(missing) = required.iter().find(|name| !from.join(name).is_file()) {
+            return Err(Error::Cli(format!(
+                "{missing} not found in {}",
+                from.display()
+            )));
+        }
         let dir = template_dir(&self.cache_root, &self.version, Target::Wasm);
         let version_dir = dir.parent().expect("a template is in its version's folder");
         let fail =
@@ -350,9 +347,9 @@ impl Source {
         let scratch = tempfile::tempdir_in(&self.cache_root).map_err(fail)?;
         let fresh = scratch.path().join("fresh");
         std::fs::create_dir(&fresh).map_err(fail)?;
-        for file in [Some(js), Some(wasm), html].into_iter().flatten() {
-            let name = file.file_name().expect("located by its name");
-            std::fs::copy(&file, fresh.join(name)).map_err(fail)?;
+        let shell = Some("shell.html").filter(|name| from.join(name).is_file());
+        for name in required.into_iter().chain(shell) {
+            std::fs::copy(from.join(name), fresh.join(name)).map_err(fail)?;
         }
         let earlier = scratch.path().join("earlier");
         let had_earlier = dir.exists();
@@ -360,8 +357,13 @@ impl Source {
             std::fs::rename(&dir, &earlier).map_err(fail)?;
         }
         if let Err(e) = std::fs::rename(&fresh, &dir) {
-            if had_earlier {
-                std::fs::rename(&earlier, &dir).map_err(fail)?;
+            if had_earlier && std::fs::rename(&earlier, &dir).is_err() {
+                let kept = scratch.keep().join("earlier");
+                return Err(Error::Cli(format!(
+                    "{}. The earlier template is now at {}",
+                    fail(e),
+                    kept.display()
+                )));
             }
             return Err(fail(e));
         }

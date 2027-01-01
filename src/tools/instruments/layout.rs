@@ -3,8 +3,9 @@
 //! area right of the file list:
 //!
 //! - the name row: the file name, Preset ..., Play, Undo and Revert;
-//! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
-//!   model button, and for a 6-op FM part the DX7 voice button;
+//! - the part row: PART 1 / PART 2 tabs, with the button that adds a part
+//!   in PART 2's place while there is one, then Copy, Paste and remove,
+//!   the model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the pickers open, the samples picker
 //!   with Assign right of its list;
 //! - the encoders, with Randomize and Mutate right of them;
@@ -123,24 +124,42 @@ pub(crate) fn part_tabs() -> Rectangle {
     rect(EDIT_X, PART_Y, 74.0)
 }
 
-/// Adds a second part.
+/// The PART 2 tab, the group's second.
+fn part_tab_2() -> Rectangle {
+    let first = part_tabs();
+    Rectangle {
+        x: first.x + first.width + GROUP_PAD,
+        ..first
+    }
+}
+
+/// Adds a second part: where its tab then goes.
 pub(crate) fn add_part() -> Rectangle {
-    after(group(part_tabs(), 2), 34.0)
+    part_tab_2()
+}
+
+/// Copies the selected part, and pastes the copied one over it.
+pub(crate) fn copy_part() -> Rectangle {
+    after(part_tab_2(), 60.0)
+}
+
+pub(crate) fn paste_part() -> Rectangle {
+    after(copy_part(), 68.0)
 }
 
 /// Removes the selected part.
 pub(crate) fn remove_part() -> Rectangle {
-    after(add_part(), 34.0)
+    after(paste_part(), 34.0)
 }
 
 /// Opens the model picker.
 pub(crate) fn source_button() -> Rectangle {
-    after(remove_part(), 190.0)
+    after(remove_part(), 242.0)
 }
 
 /// Opens the DX7 voice picker, shown for a 6-op FM part.
 pub(crate) fn dx7_button() -> Rectangle {
-    after(source_button(), 180.0)
+    after(source_button(), 216.0)
 }
 
 /// A sample part's play mode (a combo box), where a model part's DX7
@@ -307,8 +326,11 @@ pub(crate) fn sync_combo() -> Rectangle {
 #[cfg(test)]
 fn every_control() -> Vec<(&'static str, Rectangle)> {
     let mut all = vec![
-        ("part tabs", group(part_tabs(), 2)),
+        ("part 1", part_tabs()),
+        ("part 2", part_tab_2()),
         ("add part", add_part()),
+        ("copy part", copy_part()),
+        ("paste part", paste_part()),
         ("remove part", remove_part()),
         ("source", source_button()),
         ("dx7", dx7_button()),
@@ -401,11 +423,12 @@ mod tests {
     }
 
     /// Whether `a` and `b` never show together: a part shows the flat
-    /// envelope's shape or the modulator controls.
+    /// envelope's shape or the modulator controls, and an instrument has a
+    /// second part or the button that adds one.
     fn alternatives(a: &str, b: &str) -> bool {
         const MODS: [&str; 5] = ["mod slot", "add envelope", "add lfo", "remove mod", "kind"];
         let either = |x: &str, y: &[&str]| (a == x && y.contains(&b)) || (b == x && y.contains(&a));
-        either("shape", &MODS) || either("play mode", &["dx7"])
+        either("shape", &MODS) || either("play mode", &["dx7"]) || either("add part", &["part 2"])
     }
 
     #[test]
@@ -420,6 +443,21 @@ mod tests {
                     assert!(!overlap(*ra, *rb), "{a} {ra:?} overlaps {b} {rb:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_part_row_s_labels_fit_their_buttons() {
+        // The widest label of each, 12 pixels a letter.
+        for (r, label) in [
+            (part_tabs(), "PART 1"),
+            (copy_part(), "Copy"),
+            (paste_part(), "Paste"),
+            (source_button(), "PHASE_DISTORTION ..."),
+            (dx7_button(), "DX7 0123456789 ..."),
+        ] {
+            let text = label.len() as f32 * 12.0;
+            assert!(r.width >= text, "{label} doesn't fit {r:?}");
         }
     }
 

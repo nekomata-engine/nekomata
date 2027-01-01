@@ -1,15 +1,17 @@
 //! Instruments tab, the instrument editor: lists the project's instrument
 //! files (`instruments/*.lua`), opens the selected one as a [`Document`] and
 //! edits it one part at a time ([`layout`] places the controls). The
-//! part row picks PART 1 or PART 2, adds or removes the second part, and
-//! picks the part's source, one of the Plaits models or SAMPLE (the
+//! part row picks PART 1 or PART 2, adds a plain second part or removes
+//! one, copies the selected part (Copy, or Ctrl+C) and pastes the copy over
+//! the selected one, or as part 2 of an instrument with one (Paste, or
+//! Ctrl+V), and picks the part's source, one of the Plaits models or SAMPLE (the
 //! picker opens over the screen; SAMPLE opens the samples picker, the
 //! project's `sfx/*.wav` files by stem, held by [`ProjectSamples`] and
 //! reloaded when they change: Up / Down or a click highlights one and
 //! plays it as recorded, Space plays it again, and only Assign or
 //! Enter gives it to the part), for a sample part its play mode, for
 //! `synth.SIX_OP` its DX7 voice, and for
-//! `synth.SPEECH` its words: the row lists them, and the words picker
+//! `synth.SPEECH` its words: the screen lists them, and the words picker
 //! removes one, adds a word file from the project's `words/` folder, or
 //! copies a factory word ([`factory_words`]) there and adds the copy.
 //! The display-only [`screen`] shows the selected part (a sample part's
@@ -208,6 +210,9 @@ pub(super) struct State {
     /// Sustained (ADSR) voices the piano keys started, by key, released
     /// when the key comes up.
     piano_voices: Vec<(KeyboardKey, u32)>,
+    /// The part last copied, which Paste pastes. It stays while other
+    /// instruments are opened, and isn't the system clipboard.
+    copied: Option<PartDoc>,
     /// The factory preset last picked, which the picker marks: an index
     /// into [`factory_presets::library`].
     last_preset: Option<usize>,
@@ -264,6 +269,7 @@ impl State {
             renaming: None,
             piano: Piano::new(),
             piano_voices: Vec::new(),
+            copied: None,
             last_preset: None,
             new_from: None,
             dup_clicked: false,
@@ -347,6 +353,65 @@ impl State {
             Some(read_only) => read_only.refusal(),
             None => "select an instrument first".into(),
         })
+    }
+
+    /// Copy: keeps a copy of the selected part, for [`press_paste`](Self::press_paste).
+    /// A read-only instrument whose text still reads gives its first part,
+    /// as no tab selects one there. A toast says what was copied, or why
+    /// nothing was.
+    fn press_copy(&mut self) {
+        let copied = match (self.doc(), self.files.read_only()) {
+            (Some(doc), _) => {
+                let part = doc.at().part;
+                Some((part, doc.patch().part(part).clone()))
+            }
+            (None, Some(read_only)) => {
+                let text = read_only.text.clone();
+                let project = self.files.kind_mut().project.clone();
+                instrument_doc::load_in(&text, project.as_deref())
+                    .ok()
+                    .map(|patch| (0, patch.first))
+            }
+            (None, None) => None,
+        };
+        self.toast = match copied {
+            Some((part, copy)) => {
+                self.copied = Some(copy);
+                Some(format!("copied part {}", part + 1))
+            }
+            None => self.edit_refusal(),
+        };
+    }
+
+    /// Paste: the copied part replaces the selected one, or becomes part 2
+    /// of an instrument with one part, in one undo step. A toast says why
+    /// when it can't. The command runs in [`after_draw`].
+    fn press_paste(&mut self) {
+        if let Some(reason) = self.edit_refusal() {
+            self.toast = Some(reason);
+            return;
+        }
+        let Some(copied) = self.copied.clone() else {
+            self.toast = Some("copy a part first".into());
+            return;
+        };
+        // A turn still open would take the paste into its own undo step.
+        end_arrow_turn(self);
+        self.pending.push(Command::PastePart(Box::new(copied)));
+    }
+
+    /// Ctrl with `key`: C copies the selected part, V pastes. Neither does
+    /// anything while a name or a value is typed or a picker is open, nor
+    /// during an encoder drag, whose undo step a paste would join.
+    fn part_shortcut(&mut self, key: KeyboardKey) {
+        if self.is_typing() || self.encoders.dragging().is_some() {
+            return;
+        }
+        match key {
+            KeyboardKey::KEY_C => self.press_copy(),
+            KeyboardKey::KEY_V => self.press_paste(),
+            _ => {}
+        }
     }
 
     /// Picks factory preset `i` of the library, for what the open picker
@@ -843,9 +908,15 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if let Some(msg) = piano_input(rl, state, typing) {
         return Some(msg);
     }
-    // Ctrl+D duplicates, Ctrl+R renames (not F2: F1–F4 select encoders).
+    // Ctrl+C and Ctrl+V copy and paste a part, Ctrl+D duplicates the
+    // instrument, Ctrl+R renames it (not F2: F1–F4 select encoders).
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    for key in [KeyboardKey::KEY_C, KeyboardKey::KEY_V] {
+        if ctrl && rl.is_key_pressed(key) {
+            state.part_shortcut(key);
+        }
+    }
     if !typing && ctrl && rl.is_key_pressed(KeyboardKey::KEY_D) {
         state.press_dup();
         return state.toast.take();
@@ -1466,8 +1537,8 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     }
 }
 
-/// The part tabs, add and remove a part, the model button, and for a
-/// 6-op FM part the DX7 voice button.
+/// The part tabs, add, copy, paste and remove a part, the model button,
+/// and for a 6-op FM part the DX7 voice button.
 fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, part: &PartDoc) {
     let count = doc.patch().part_count();
     let tabs = if count == 2 {
@@ -1480,9 +1551,15 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
     if active as usize != doc.at().part {
         state.pending.push(Command::SelectPart(active as usize));
     }
-    enabled(d, count == 1, |d| {
-        if d.gui_button(add_part(), "+") {
-            state.pending.push(Command::AddPart);
+    if count == 1 && d.gui_button(add_part(), "+") {
+        state.pending.push(Command::AddPart);
+    }
+    if d.gui_button(copy_part(), "Copy") {
+        state.press_copy();
+    }
+    enabled(d, state.copied.is_some(), |d| {
+        if d.gui_button(paste_part(), "Paste") {
+            state.press_paste();
         }
     });
     enabled(d, count == 2, |d| {
@@ -1519,13 +1596,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         return;
     }
     if part.model == Model::Speech {
-        let words: Vec<String> = part
-            .words
-            .iter()
-            .flatten()
-            .map(instrument_doc::Word::label)
-            .collect();
-        let label = match words.len() {
+        let label = match part.words.as_ref().map_or(0, Vec::len) {
             0 => "WORDS: vowels ...".to_string(),
             n => format!("WORDS: {n} ..."),
         };
@@ -1534,34 +1605,11 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
                 instrument_doc::project_words(state.files.kind_mut().project.as_deref());
             state.open_picker(Picker::Words);
         }
-        let r = dx7_button();
-        let shown = if words.is_empty() {
-            "pick words to speak".to_string()
-        } else {
-            words.join(", ")
-        };
-        d.draw_text(
-            &shown,
-            (r.x + r.width + 10.0) as i32,
-            (r.y + 8.0) as i32,
-            14,
-            theme::TEXT_MUTED,
-        );
     }
     if part.model == Model::SixOp {
-        {
-            let name = dx7::voice(part.dx7).name();
-            if d.gui_button(dx7_button(), &format!("DX7 {name} ...")) {
-                state.open_picker(Picker::Dx7);
-            }
-            let r = dx7_button();
-            d.draw_text(
-                "or drop a .syx",
-                (r.x + r.width + 10.0) as i32,
-                (r.y + 8.0) as i32,
-                14,
-                theme::TEXT_MUTED,
-            );
+        let name = dx7::voice(part.dx7).name();
+        if d.gui_button(dx7_button(), &format!("DX7 {name} ...")) {
+            state.open_picker(Picker::Dx7);
         }
     }
 }
@@ -2565,6 +2613,155 @@ mod tests {
         pick_preset(&mut state, "fx_coin");
         state.run(Command::Undo);
         assert_eq!(instrument(&dir, "bass").volume, 0.25);
+    }
+
+    /// Presses Copy, then Paste, each to the end of its frame.
+    fn copy(state: &mut State) {
+        state.press_copy();
+        after_draw(state);
+    }
+
+    fn paste(state: &mut State) {
+        state.press_paste();
+        after_draw(state);
+    }
+
+    #[test]
+    fn a_copied_part_pastes_into_another_instrument_as_part_2() {
+        let (dir, mut state) = project();
+        state.run(Command::SetModel(Model::Fm2));
+        copy(&mut state);
+        assert_eq!(state.toast.take().as_deref(), Some("copied part 1"));
+        let copied = instrument(&dir, "bass").first;
+
+        state.select("lead");
+        let before = instrument(&dir, "lead");
+        paste(&mut state);
+        let lead = instrument(&dir, "lead");
+        assert_eq!(lead.first, before.first);
+        assert_eq!(lead.second.as_ref(), Some(&copied));
+        assert_eq!(state.doc().unwrap().at().part, 1);
+
+        state.run(Command::Undo);
+        assert_eq!(instrument(&dir, "lead"), before);
+    }
+
+    #[test]
+    fn editing_either_part_after_a_paste_leaves_the_copy_alone() {
+        let (dir, mut state) = project();
+        let copied = instrument(&dir, "bass").first;
+        copy(&mut state);
+        state.run(Command::Set(Field::Timbre, 0.9));
+        paste(&mut state);
+        state.run(Command::Set(Field::Timbre, 0.1));
+        assert_ne!(instrument(&dir, "bass").second.as_ref(), Some(&copied));
+        // Over the selected part 2, which was edited.
+        paste(&mut state);
+        let bass = instrument(&dir, "bass");
+        assert_eq!(bass.first.timbre, 0.9);
+        assert_eq!(bass.second.as_ref(), Some(&copied));
+    }
+
+    #[test]
+    fn paste_with_nothing_copied_only_says_so() {
+        let (dir, mut state) = project();
+        let before = file_text(&dir, "bass");
+        paste(&mut state);
+        assert_eq!(state.toast.take().as_deref(), Some("copy a part first"));
+        assert_eq!(file_text(&dir, "bass"), before);
+    }
+
+    #[test]
+    fn paste_in_the_middle_of_an_arrow_turn_is_its_own_undo_step() {
+        let (dir, mut state) = project();
+        copy(&mut state);
+        state.arrow_turning = true;
+        state.run(Command::Begin);
+        state.run(Command::Set(Field::Volume, 0.25));
+        paste(&mut state);
+        assert_eq!(instrument(&dir, "bass").part_count(), 2);
+        state.run(Command::Undo);
+        let bass = instrument(&dir, "bass");
+        assert_eq!((bass.part_count(), bass.volume), (1, 0.25));
+    }
+
+    #[test]
+    fn a_read_only_instrument_refuses_a_paste_and_says_why() {
+        let (dir, mut state) = project();
+        copy(&mut state);
+        state.toast = None;
+        open_read_only(&dir, &mut state);
+        let odd = file_text(&dir, "odd");
+        paste(&mut state);
+        let toast = state.toast.take().unwrap();
+        assert!(toast.starts_with("read-only: "), "{toast}");
+        assert_eq!(file_text(&dir, "odd"), odd);
+    }
+
+    #[test]
+    fn a_read_only_instrument_whose_text_reads_can_be_copied_from() {
+        let (dir, mut state) = project();
+        let speaks = "return { model = synth.SPEECH, words = { require(\"words.ready_m\") } }";
+        std::fs::write(dir.path().join("instruments/talk.lua"), speaks).unwrap();
+        state.select("talk");
+        assert!(state.files.read_only().is_some(), "no such word yet");
+        factory_words::copy("ready_m", dir.path()).unwrap();
+        state.press_copy();
+        assert_eq!(state.toast.take().as_deref(), Some("copied part 1"));
+        state.select("bass");
+        paste(&mut state);
+        let second = instrument_doc::load_in(&file_text(&dir, "bass"), Some(dir.path()))
+            .unwrap()
+            .second
+            .unwrap();
+        assert_eq!(second.model, Model::Speech);
+    }
+
+    #[test]
+    fn a_read_only_instrument_with_no_part_to_read_keeps_the_last_copy() {
+        let (dir, mut state) = project();
+        copy(&mut state);
+        let copied = state.copied.clone();
+        open_read_only(&dir, &mut state);
+        state.press_copy();
+        let toast = state.toast.take().unwrap();
+        assert!(toast.starts_with("read-only: "), "{toast}");
+        assert_eq!(state.copied, copied);
+    }
+
+    #[test]
+    fn copy_with_no_instrument_open_only_says_to_select_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(Some(dir.path()), false);
+        state.press_copy();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("select an instrument first")
+        );
+    }
+
+    #[test]
+    fn the_part_shortcuts_wait_while_a_name_or_a_value_is_typed_or_a_list_is_open() {
+        let (dir, mut state) = project();
+        let idle = |state: &mut State| {
+            state.part_shortcut(KeyboardKey::KEY_C);
+            assert_eq!(state.copied, None);
+            assert_eq!(state.toast, None);
+        };
+        state.renaming = Some("bas".into());
+        idle(&mut state);
+        state.renaming = None;
+        state.entry = Some(TextEntry::new(Field::Volume, "0.5"));
+        idle(&mut state);
+        state.entry = None;
+        state.open_picker(Picker::Source);
+        idle(&mut state);
+        state.close_picker();
+
+        state.part_shortcut(KeyboardKey::KEY_C);
+        state.part_shortcut(KeyboardKey::KEY_V);
+        after_draw(&mut state);
+        assert_eq!(instrument(&dir, "bass").part_count(), 2);
     }
 
     #[test]

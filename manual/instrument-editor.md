@@ -33,6 +33,7 @@ instruments by the same `require`: see [Song editor](song-editor.md).
 | **Shift** + arrows           | Turns the selected encoder and snaps                   |
 | **L**                        | Locks or unlocks the selected encoder's value for Randomize and Mutate |
 | **Ctrl+Z**                   | Undoes one change                                      |
+| **Ctrl+C** / **Ctrl+V**      | Copies the selected part / pastes the copied one       |
 | **Ctrl+D**                   | Duplicates the instrument                              |
 | **Ctrl+R**                   | Renames the instrument file                            |
 | **Enter** / **Escape**       | Accepts / cancels a name, or an encoder's exact value  |
@@ -170,11 +171,24 @@ An instrument has one or two **parts**. The editor shows one at a time, and the 
 under the file name picks it:
 
 - **PART 1** / **PART 2** select the part to show.
-- **+** adds a second part, a copy of the first. **-** removes the selected part. An
+- **+**, in place of **PART 2** while there is one part, adds a second: a plain `VA`
+  part. To start from the first part instead, copy and paste it.
+- **Copy**, or **Ctrl+C**, copies the selected part: its source, pitch, filter, gate,
+  output and modulators.
+- **Paste**, or **Ctrl+V**, replaces the selected part with the copy. In an instrument
+  with one part, it adds the copy as part 2 and selects it. One **Ctrl+Z** takes it
+  back.
+- **-** removes the selected part. An
   instrument keeps at least one. The other part's pan is then added to the
   instrument's, so it stays where it was.
 - The **model button** opens a list of the 23 [models](models.md), with **SAMPLE
   ...** last.
+
+The copy stays while you open other instruments, so you can build one from parts of
+others. Editing the pasted part doesn't change the copy. The copy isn't on the system
+clipboard, and it leaves the instrument's own freq, volume, pan and sends behind. A
+read-only instrument takes no paste, and says why. **Ctrl+C** still copies its first
+part, if the editor can read its settings.
 
 Picking a model gives the part that model's **model init**: settings that show the
 model at its best from the first note. The table in [Models](models.md) lists them.
@@ -202,7 +216,7 @@ voice dump, or the part doesn't play `SIX_OP`.
 
 ### Words
 
-A `SPEECH` part lists its words beside its **WORDS** button, which opens a list:
+A `SPEECH` part shows its words on the screen. Its **WORDS** button opens a list:
 
 - one of the part's words: picking it removes it;
 - one of the project's word files (`words/*.lua`): picking it adds it, linked as

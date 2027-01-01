@@ -2116,9 +2116,12 @@ pub(crate) enum Command {
     /// Locks or unlocks a value against Randomize and Mutate. Not a patch
     /// edit: nothing to undo.
     ToggleLock(Lock),
-    /// Adds a second part, a copy of the first, and selects it. An
+    /// Adds a second part, a plain `synth.VA` one, and selects it. An
     /// instrument has two parts at most.
     AddPart,
+    /// Replaces the selected part with this one, a part copied earlier; an
+    /// instrument of one part gets it as its second, selected.
+    PastePart(Box<PartDoc>),
     /// Removes the selected part; an instrument keeps its last one, whose
     /// pan becomes the instrument's.
     RemovePart,
@@ -2511,9 +2514,17 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::AddPart => {
             if p.second.is_none() {
-                p.second = Some(p.first.clone());
+                p.second = Some(InstrumentDoc::default().first);
                 doc.at = At { part: 1, slot: 0 };
             }
+        }
+        Command::PastePart(copied) => {
+            let part = if p.second.is_none() { 1 } else { at.part };
+            match part {
+                0 => p.first = *copied,
+                _ => p.second = Some(*copied),
+            }
+            doc.at = At { part, slot: 0 };
         }
         Command::RemovePart => {
             if let Some(second) = p.second.take()
@@ -3862,18 +3873,62 @@ return {
     }
 
     #[test]
-    fn adding_a_part_copies_the_first_and_selects_it() {
-        let doc = document(AHD_FILE, &[Command::AddPart]);
+    fn adding_a_part_adds_a_plain_va_part_and_selects_it() {
+        const KICK: &str = "return { model = synth.BASS_DRUM, timbre = 0.9, transpose = 7 }";
+        let first = load(KICK).unwrap().first;
+        let doc = document(KICK, &[Command::AddPart]);
         let patch = doc.patch();
-        assert_eq!(patch.second.as_ref(), Some(&patch.first));
-        assert_eq!(doc.at().part, 1);
+        assert_eq!(patch.first, first, "the first part stays");
+        assert_eq!(doc.at(), At { part: 1, slot: 0 });
         let saved = save(patch);
-        assert!(saved.contains("  parts = {\n"), "{saved}");
         assert_eq!(load(&saved).unwrap(), *patch);
+
+        // It plays what a part that only names the model does.
+        let plain = played("return { parts = { {}, { model = synth.VA } } }");
+        assert_eq!(
+            format!("{:?}", played(&saved).parts[1]),
+            format!("{:?}", plain.parts[1])
+        );
 
         // A third part isn't possible.
         let doc = apply(doc, Command::AddPart);
         assert_eq!(doc.patch().part_count(), 2);
+    }
+
+    /// The selected part of `doc`.
+    fn selected(doc: &Document) -> PartDoc {
+        doc.patch().part(doc.at().part).clone()
+    }
+
+    #[test]
+    fn pasting_replaces_the_selected_part_and_undoes_in_one_step() {
+        let two = load(TWO_PART_FILE).unwrap();
+        let copied = load(AHD_FILE).unwrap().first;
+        let paste = Command::PastePart(Box::new(copied.clone()));
+        for (selected, kept) in [(0, 1), (1, 0)] {
+            let doc = document(
+                TWO_PART_FILE,
+                &[Command::SelectPart(selected), paste.clone()],
+            );
+            assert_eq!(*doc.patch().part(selected), copied);
+            assert_eq!(doc.patch().part(kept), two.part(kept));
+            assert_eq!(doc.at().part, selected);
+            assert_eq!(doc.patch().freq, two.freq, "the instrument's own stays");
+            assert_eq!(load(&save(doc.patch())).unwrap(), *doc.patch());
+            assert_eq!(save(apply(doc, Command::Undo).patch()), TWO_PART_FILE);
+        }
+    }
+
+    #[test]
+    fn pasting_into_an_instrument_of_one_part_adds_part_2_and_selects_it() {
+        let copied = selected(&document(TWO_PART_FILE, &[Command::SelectPart(1)]));
+        let paste = Command::PastePart(Box::new(copied.clone()));
+        let doc = document(AHD_FILE, &[paste]);
+        assert_eq!(doc.patch().first, load(AHD_FILE).unwrap().first);
+        assert_eq!(doc.patch().second.as_ref(), Some(&copied));
+        assert_eq!(doc.at(), At { part: 1, slot: 0 });
+        assert_eq!(load(&save(doc.patch())).unwrap(), *doc.patch());
+        assert_eq!(save(apply(doc, Command::Undo).patch()), AHD_FILE);
     }
 
     #[test]

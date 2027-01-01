@@ -31,7 +31,7 @@ instruments by the same `require`: see [Song editor](song-editor.md).
 | **Up** / **Down**            | Turns the selected encoder                             |
 | **Left** / **Right**         | Turns the selected encoder in fine steps               |
 | **Shift** + arrows           | Turns the selected encoder and snaps                   |
-| **L**                        | Locks or unlocks the selected encoder's field for Randomize and Mutate |
+| **L**                        | Locks or unlocks the selected encoder's value for Randomize and Mutate |
 | **Ctrl+Z**                   | Undoes one change                                      |
 | **Ctrl+D**                   | Duplicates the instrument                              |
 | **Ctrl+R**                   | Renames the instrument file                            |
@@ -100,7 +100,7 @@ list them, with the one you picked last marked:
 
 - **New ...**, under the file list, creates a new instrument from the one you pick.
 - **Preset ...**, beside the instrument's name, replaces the open instrument with it,
-  including locked fields. One **Ctrl+Z** puts the instrument back. With no instrument
+  including locked values. One **Ctrl+Z** puts the instrument back. With no instrument
   open, or a read-only one, it only says why it can't.
 
 To hear them all, run
@@ -134,13 +134,35 @@ preset leaves it alone. The pad, orchestral and other spacious presets have
 
 ## Randomize and Mutate
 
-**Randomize**, right of the encoders, rolls new values for the instrument's freq and
-volume, and for the selected part's model, controls, flat envelope, slide and shape.
-**Mutate** changes those fields a little, and keeps the model and the shape. Both
-leave the SEND levels and a part's sample alone, and play the result.
+Two buttons right of the encoders change the selected part and play the result:
 
-Each field has a padlock on the screen. Click it, or press **L** for the selected
-encoder's field, to keep that field as it is.
+- **Randomize** rolls a new sound: the part's model, its harmonics, timbre and morph,
+  its transpose (up to an octave either way), and the shape and times of its **level
+  envelope**, the modulator that shapes its volume. Half of the time it also bends the
+  pitch with an envelope aimed at PITCH, for coins, jumps and lasers. It uses the
+  part's own PITCH envelope, or adds one if a modulator slot is free. The other half,
+  it sets the amount of the one the part has to 0.
+- **Mutate** changes the same values a little. It keeps the model and the envelope's
+  shape, and adds no PITCH envelope.
+
+The instrument's freq, volume, pan and SEND levels stay as they were, and so do the
+other part, the part's other modulators and a sample part's sample. One **Ctrl+Z**
+takes a roll back.
+
+Both work on modulators. A part set to **FLAT** is switched to **MODS** first, with
+modulators that sound the same, and its level envelope in slot 1. When four other
+modulators leave no slot for a level envelope, a toast says so and nothing changes:
+remove one of them first.
+
+Each value they change has a padlock on the screen. Click it, or press **L** for the
+selected encoder's value, to keep that value as it is. The padlocks are:
+
+- on the source: the model, harmonics, timbre and morph (none on a sample part);
+- on the envelope: the level envelope's shape, attack, hold, decay, sustain and
+  release, whichever modulator is shown;
+- on the pitch curve: the PITCH envelope's time (only when the part has one) and
+  amount, and the transpose. With the amount locked, a part without a PITCH envelope
+  is given none.
 
 ## Parts and models
 

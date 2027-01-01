@@ -241,12 +241,15 @@ impl Selection {
     }
 
     /// The bank showing for a part with `view`: a bank the part lacks
-    /// shows as its nearest kin (TONE 2 as TONE, ENV 2 as ENV, MOD 2 as MOD, OSC as
+    /// shows as its nearest kin (TONE 2 as TONE, ENV 2 as ENV, the
+    /// flat envelope's banks as MOD with `mods`, MOD 2 as MOD, OSC as
     /// SAMPLE on a sample part and back on a model part), else OSC or
     /// SAMPLE, else TONE.
     pub(crate) fn bank(&self, view: &View) -> Bank {
         let list = banks(view);
         let kin = match self.bank {
+            // A roll gives a flat part a `mods` list.
+            Bank::Env | Bank::Env2 | Bank::Pitch if view.flat.is_none() => Bank::Mod,
             Bank::Env2 | Bank::Pitch => Bank::Env,
             Bank::Mod2 => Bank::Mod,
             Bank::Tone2 => Bank::Tone,
@@ -597,6 +600,16 @@ mod tests {
         assert_eq!(sel.bank(&ahd_mods), Bank::Mod);
         sel.show(Bank::Gate);
         assert_eq!(sel.bank(&ahd_mods), Bank::Osc);
+    }
+
+    #[test]
+    fn rolling_a_flat_part_on_its_envelope_shows_its_level_envelope() {
+        let v = view("return { model = synth.VA }", &[Command::Randomize(3)]);
+        for bank in [Bank::Env, Bank::Env2, Bank::Pitch] {
+            let mut sel = Selection::new();
+            sel.show(bank);
+            assert_eq!(sel.bank(&v), Bank::Mod, "{bank:?}");
+        }
     }
 
     #[test]

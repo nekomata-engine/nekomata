@@ -16,6 +16,7 @@ pub(crate) mod factory_words;
 mod instrument_banks;
 mod instrument_doc;
 mod instrument_rename;
+mod instrument_roll;
 mod instruments;
 mod level_envelope;
 mod master_volume;

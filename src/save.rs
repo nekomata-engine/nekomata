@@ -46,6 +46,8 @@
 
 use crate::game_id::GameId;
 use mlua::{Lua, LuaSerdeExt, Value};
+use std::collections::HashSet;
+use std::ffi::c_void;
 
 #[cfg(not(web))]
 use std::path::PathBuf;
@@ -63,7 +65,7 @@ const SAVE_FILE_TMP: &str = "save.json.tmp";
 /// to disk) and `neko.to_json` (which just returns it).
 pub fn lua_to_json(lua: &Lua, value: Value) -> mlua::Result<String> {
     if let Value::Table(ref t) = value {
-        validate_json_table(t)?;
+        validate_json_table(t, &mut HashSet::new())?;
     }
     let json: serde_json::Value = lua.from_value(value)?;
     serde_json::to_string_pretty(&json)
@@ -72,13 +74,26 @@ pub fn lua_to_json(lua: &Lua, value: Value) -> mlua::Result<String> {
 
 /// Walks a Lua table (and its nested tables) and rejects shapes that
 /// don't round-trip cleanly through JSON: integer keys that aren't a
-/// dense `1..n` array, mixed string+integer keys, and non-string /
-/// non-integer keys. The error message points at the workaround
-/// (`tostring(k)` for maps, fill `1..n` for arrays) instead of the raw
-/// serde "expected a string key" wording. Prefix is `JSON:` rather
-/// than `neko.save:` because the same validator backs `neko.to_json`;
-/// the constraint is a JSON property, not a save-specific one.
-fn validate_json_table(table: &mlua::Table) -> mlua::Result<()> {
+/// dense `1..n` array, mixed string+integer keys, non-string /
+/// non-integer keys, and a table that contains itself. The error message
+/// points at the workaround (`tostring(k)` for maps, fill `1..n` for
+/// arrays) instead of the raw serde "expected a string key" wording.
+/// Prefix is `JSON:` rather than `neko.save:` because the same validator
+/// backs `neko.to_json`; the constraint is a JSON property, not a
+/// save-specific one.
+/// `inside` holds the tables the walk is inside of, so a table that is
+/// there twice without containing itself passes.
+fn validate_json_table(
+    table: &mlua::Table,
+    inside: &mut HashSet<*const c_void>,
+) -> mlua::Result<()> {
+    let id = table.to_pointer();
+    if !inside.insert(id) {
+        return Err(mlua::Error::external(
+            "JSON: table contains itself, directly or further down. \
+             JSON can't hold that: save an id or a name in place of the table.",
+        ));
+    }
     let mut int_keys: Vec<i64> = Vec::new();
     let mut string_count: usize = 0;
     let mut nested: Vec<mlua::Table> = Vec::new();
@@ -124,8 +139,9 @@ fn validate_json_table(table: &mlua::Table) -> mlua::Result<()> {
         }
     }
     for t in nested {
-        validate_json_table(&t)?;
+        validate_json_table(&t, inside)?;
     }
+    inside.remove(&id);
     Ok(())
 }
 
@@ -456,6 +472,35 @@ mod tests {
             .unwrap();
         let err = lua_to_json(&lua, Value::Table(t)).unwrap_err();
         assert!(err.to_string().contains("1..n"));
+    }
+
+    #[test]
+    fn rejects_a_table_that_contains_itself() {
+        for source in [
+            "local t = {} t.t = t return t",
+            "local t = { list = { { name = 'a' } } } t.list[1].parent = t return t",
+        ] {
+            let lua = Lua::new();
+            let t: mlua::Table = lua.load(source).eval().unwrap();
+            let err = lua_to_json(&lua, Value::Table(t)).unwrap_err().to_string();
+            assert!(err.contains("table contains itself"), "{source}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_table_that_is_there_twice_saves_twice() {
+        let lua = Lua::new();
+        let t: mlua::Table = lua
+            .load("local pos = { x = 1 } return { from = pos, to = pos, path = { pos } }")
+            .eval()
+            .unwrap();
+        let json = lua_to_json(&lua, Value::Table(t)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let pos = serde_json::json!({ "x": 1 });
+        assert_eq!(
+            json,
+            serde_json::json!({ "from": pos, "to": pos, "path": [pos] })
+        );
     }
 
     #[test]

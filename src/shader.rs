@@ -45,11 +45,9 @@ impl ShaderValue {
     }
 }
 
-/// Resolved active shader plus the metadata needed for live reload
-/// and uniform replay across reloads.
-struct Active {
-    name: String,
-    shader: Shader,
+/// The files a shader's source was read from, with their times when they
+/// were last looked at.
+struct SourceFiles {
     /// Bundle/vfs key the fragment source was read from. May be
     /// `<name>.fs` or `<name>_es.fs` depending on platform / fallback.
     fs_key: String,
@@ -57,6 +55,38 @@ struct Active {
     vs_key: Option<String>,
     fs_mtime: Option<SystemTime>,
     vs_mtime: Option<SystemTime>,
+}
+
+impl SourceFiles {
+    fn new(vfs: &dyn VirtualFs, fs_key: String, vs_key: Option<String>) -> Self {
+        let mut files = Self {
+            fs_key,
+            vs_key,
+            fs_mtime: None,
+            vs_mtime: None,
+        };
+        files.take_change(vfs);
+        files
+    }
+
+    /// Whether either file's time moved since the last look. Keeps the new
+    /// times, so each save is a change once, whether or not it compiles.
+    fn take_change(&mut self, vfs: &dyn VirtualFs) -> bool {
+        let fs_mtime = vfs.file_mtime(&self.fs_key);
+        let vs_mtime = self.vs_key.as_deref().and_then(|k| vfs.file_mtime(k));
+        let changed = fs_mtime != self.fs_mtime || vs_mtime != self.vs_mtime;
+        self.fs_mtime = fs_mtime;
+        self.vs_mtime = vs_mtime;
+        changed
+    }
+}
+
+/// Resolved active shader plus the metadata needed for live reload
+/// and uniform replay across reloads.
+struct Active {
+    name: String,
+    shader: Shader,
+    files: SourceFiles,
     /// Last value seen for each uniform name. Replayed on live reload
     /// so the new shader picks up where the old one left off without
     /// the user having to call `shader_uniform` again.
@@ -94,7 +124,12 @@ impl ShaderManager {
     ) {
         if let Some(req) = self.pending_shader.take() {
             match req {
-                Some(name) => self.load(rl, thread, vfs, &name),
+                Some(name) => match load(rl, thread, vfs, &name) {
+                    Ok(active) => self.active = Some(active),
+                    Err(LoadError::Unreadable) => self.active = None,
+                    // The shader from before stays on.
+                    Err(LoadError::DoesNotCompile) => {}
+                },
                 None => self.active = None,
             }
         }
@@ -113,30 +148,29 @@ impl ShaderManager {
 
     /// Re-reads source from the vfs if either the .fs or .vs mtime
     /// has moved. Replays cached uniforms onto the rebuilt shader.
+    /// Returns whether a new shader is on: when the new source doesn't
+    /// load, its error is printed once and the shader from before stays.
     pub fn reload_if_changed(
         &mut self,
         rl: &mut RaylibHandle,
         thread: &RaylibThread,
         vfs: &dyn VirtualFs,
     ) -> bool {
-        let Some(active) = self.active.as_ref() else {
+        let Some(active) = self.active.as_mut() else {
             return false;
         };
-        let fs_mtime = file_mtime(vfs, &active.fs_key);
-        let vs_mtime = active.vs_key.as_deref().and_then(|k| file_mtime(vfs, k));
-        if fs_mtime == active.fs_mtime && vs_mtime == active.vs_mtime {
+        if !active.files.take_change(vfs) {
             return false;
         }
-        let name = active.name.clone();
-        let cached = active.last_uniforms.clone();
-        self.load(rl, thread, vfs, &name);
-        if let Some(active) = self.active.as_mut() {
-            for (uname, value) in &cached {
-                let loc = active.shader.get_shader_location(uname);
-                value.apply(&mut active.shader, loc);
-            }
-            active.last_uniforms = cached;
+        let Ok(mut reloaded) = load(rl, thread, vfs, &active.name) else {
+            return false;
+        };
+        reloaded.last_uniforms = std::mem::take(&mut active.last_uniforms);
+        for (uname, value) in &reloaded.last_uniforms {
+            let loc = reloaded.shader.get_shader_location(uname);
+            value.apply(&mut reloaded.shader, loc);
         }
+        *active = reloaded;
         true
     }
 
@@ -145,68 +179,57 @@ impl ShaderManager {
     pub fn active_shader_mut(&mut self) -> Option<&mut Shader> {
         self.active.as_mut().map(|a| &mut a.shader)
     }
+}
 
-    fn load(
-        &mut self,
-        rl: &mut RaylibHandle,
-        thread: &RaylibThread,
-        vfs: &dyn VirtualFs,
-        name: &str,
-    ) {
-        let Some((fs_key, fs_bytes)) = read_with_fallback(vfs, name, "fs") else {
-            crate::msg::err!("shader '{name}': no shaders/{name}.fs (or _es.fs) found");
-            self.active = None;
-            return;
-        };
-        let vs_pair = read_with_fallback(vfs, name, "vs");
-        let fs_src = match std::str::from_utf8(&fs_bytes) {
-            Ok(s) => drawable(s.to_string()),
-            Err(e) => {
-                crate::msg::err!("shader '{name}': fragment source not valid utf-8: {e}");
-                self.active = None;
-                return;
-            }
-        };
-        let vs_src = match vs_pair.as_ref() {
-            Some((_, bytes)) => match std::str::from_utf8(bytes) {
-                Ok(s) => Some(drawable(s.to_string())),
-                Err(e) => {
-                    crate::msg::err!("shader '{name}': vertex source not valid utf-8: {e}");
-                    self.active = None;
-                    return;
-                }
-            },
-            None => None,
-        };
+/// Why [`load`] gave no shader. It has printed the error already.
+enum LoadError {
+    /// No fragment source, or a source that isn't UTF-8.
+    Unreadable,
+    DoesNotCompile,
+}
 
-        let shader = match rl.load_shader_from_memory(thread, vs_src.as_deref(), Some(&fs_src)) {
-            Ok(shader) => shader,
-            Err(e) => {
-                crate::msg::err!("shader '{name}': failed to load: {e}");
-                return;
-            }
-        };
-        if !shader.is_shader_valid() {
-            crate::msg::err!("shader '{name}': compile/link failed (see GL log above)");
-            // Drop the bad shader and keep whatever was active before
-            // unset. Returning early here means `active` isn't
-            // overwritten with a broken handle.
-            return;
-        }
+/// Reads and compiles the shader `name`, and prints what went wrong if it
+/// can't.
+fn load(
+    rl: &mut RaylibHandle,
+    thread: &RaylibThread,
+    vfs: &dyn VirtualFs,
+    name: &str,
+) -> Result<Active, LoadError> {
+    let Some((fs_key, fs_bytes)) = read_with_fallback(vfs, name, "fs") else {
+        crate::msg::err!("shader '{name}': no shaders/{name}.fs (or _es.fs) found");
+        return Err(LoadError::Unreadable);
+    };
+    let (vs_key, vs_bytes) = read_with_fallback(vfs, name, "vs").unzip();
+    let fs_src = source_text(name, "fragment", fs_bytes)?;
+    let vs_src = vs_bytes
+        .map(|bytes| source_text(name, "vertex", bytes))
+        .transpose()?;
 
-        let fs_mtime = file_mtime(vfs, &fs_key);
-        let vs_key = vs_pair.as_ref().map(|(k, _)| k.clone());
-        let vs_mtime = vs_key.as_deref().and_then(|k| file_mtime(vfs, k));
-        self.active = Some(Active {
-            name: name.to_string(),
-            shader,
-            fs_key,
-            vs_key,
-            fs_mtime,
-            vs_mtime,
-            last_uniforms: HashMap::new(),
-        });
+    let shader = rl
+        .load_shader_from_memory(thread, vs_src.as_deref(), Some(&fs_src))
+        .map_err(|e| {
+            crate::msg::err!("shader '{name}': failed to load: {e}");
+            LoadError::DoesNotCompile
+        })?;
+    if !shader.is_shader_valid() {
+        crate::msg::err!("shader '{name}': compile/link failed (see GL log above)");
+        return Err(LoadError::DoesNotCompile);
     }
+
+    Ok(Active {
+        name: name.to_string(),
+        shader,
+        files: SourceFiles::new(vfs, fs_key, vs_key),
+        last_uniforms: HashMap::new(),
+    })
+}
+
+fn source_text(name: &str, stage: &str, bytes: Vec<u8>) -> Result<String, LoadError> {
+    String::from_utf8(bytes).map(drawable).map_err(|e| {
+        crate::msg::err!("shader '{name}': {stage} source not valid utf-8: {e}");
+        LoadError::Unreadable
+    })
 }
 
 #[cfg(test)]
@@ -240,10 +263,6 @@ fn read_with_fallback(vfs: &dyn VirtualFs, name: &str, ext: &str) -> Option<(Str
     None
 }
 
-fn file_mtime(vfs: &dyn VirtualFs, key: &str) -> Option<SystemTime> {
-    vfs.file_mtime(key)
-}
-
 // GLES contexts (web, Android, and the `gles` feature for Linux ARM
 // builds) want the v100 `_es` shaders; desktop GL 3.3 wants the v330
 // `.fs`. Prefer the matching variant, fall back to the other.
@@ -267,6 +286,7 @@ fn alt_key(name: &str, ext: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn primary_then_alt_keys_pair_by_platform() {
@@ -309,6 +329,30 @@ mod tests {
         let vfs = crate::vfs::BundleBacked::new(b);
         let (key, _) = read_with_fallback(&vfs, "gb", "fs").unwrap();
         assert_eq!(key, "shaders/gb_es.fs");
+    }
+
+    #[test]
+    fn each_save_of_a_shader_file_is_a_change_once() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let shaders = dir.path().join("shaders");
+        std::fs::create_dir(&shaders).unwrap();
+        let save = |file: &str, secs| {
+            let path = shaders.join(file);
+            std::fs::write(&path, "void main() {}").unwrap();
+            crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        };
+        save("crt.fs", 1);
+        save("crt.vs", 1);
+        let vfs = crate::vfs::FsBacked::from_script_path(&dir.path().join("main.lua"));
+        let mut files =
+            SourceFiles::new(&vfs, "shaders/crt.fs".into(), Some("shaders/crt.vs".into()));
+        assert!(!files.take_change(&vfs));
+
+        for (file, secs) in [("crt.fs", 2), ("crt.vs", 2), ("crt.fs", 3)] {
+            save(file, secs);
+            assert!(files.take_change(&vfs), "{file} saved at {secs}");
+            assert!(!files.take_change(&vfs), "{file} not saved again");
+        }
     }
 
     #[test]

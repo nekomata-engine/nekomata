@@ -7,6 +7,76 @@ not edit by hand. The commits left out are in `git log`.
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.5.0] - 2027-01-01
+
+### Highlights
+
+- **A new instrument editor:** every setting of an instrument is on one page, in named sections. New starts from a preset, you can copy a part into another instrument, and Randomize and Mutate change only the part you selected.
+
+  ![The instrument editor with a crash cymbal open: its volume and sends on top, then a sample with its waveform, the pitch, filter and output, and two modulators](https://raw.githubusercontent.com/nekomata-engine/nekomata/833cbe63b45d6e55b3e08ac5918935081499cd62/docs/releases/images/4.5.0/instrument-editor.png)
+
+  ![New opens a list of presets, from drums_analog_hat on](https://raw.githubusercontent.com/nekomata-engine/nekomata/833cbe63b45d6e55b3e08ac5918935081499cd62/docs/releases/images/4.5.0/new-from-preset.png)
+
+- **A manual in chapters:** the manual is now one short file per subject, most of them starting with an example you can run. Its cheatsheet lists everything in the API. `nekomata refresh` puts it in your project.
+- **Better on phones:** a game can have a touch stick for moving, with `touch_stick = "left"`. In a phone's browser, touch buttons show from the first frame. On Android, a game paused while it starts no longer crashes or stays silent.
+
+  ![A space flight on a phone, steered with a touch stick on the left, with two buttons on the right](https://raw.githubusercontent.com/nekomata-engine/nekomata/833cbe63b45d6e55b3e08ac5918935081499cd62/docs/releases/images/4.5.0/touch-stick.png)
+
+- **Aim with the mouse:** `input.mouse_delta` tells how far the mouse moved, for a camera or a paddle that follows it.
+- **poly3d is on the website:** the library behind the 3D scenes of 4.4.0 is ready to copy into your game, and you can play its three scenes there.
+- **Music fixes:** `.flac` files play, and a track that ends no longer replays its start.
+
+### Tools window
+
+- New in the instrument editor picks a preset and creates a file from it
+- copy a part of an instrument and paste it over another, in any instrument
+- every part in the instrument editor has up to four modulators, its level envelope first, in place of the FLAT / MODS choice
+- the instrument editor shows every setting of a part at once, in named sections, with freq, volume, pan and sends in their own strip
+- Randomize and Mutate change only the selected part, through its modulators
+- **Fixed:** an open level envelope made AHD or DRUM in the instrument editor decays instead of going silent
+
+### Sound and songs
+
+- `model_gate` on a level envelope releases its part's model after a set time
+- **Fixed:** `music.play` no longer replays the start of a track when it ends
+- **Fixed:** play `.flac` files
+- **Fixed:** a model plays without its constant offset, so an instrument that had one may sound slightly different
+
+### Input
+
+- `input.mouse_delta` tells how far the mouse moved
+- `touch_stick = "left"` or `"both"` in `_config()` adds a touch stick for moving
+- `input.touch_overlay_visible()` tells a game that its touch buttons show
+
+### Lua API
+
+- the manual's cheatsheet lists every function, constant, option and field of the API
+- **Fixed:** saving a table that contains itself raises an error instead of crashing the game
+
+### Command line and export
+
+- `nekomata refresh` asks once about the manual, however many files it has
+- the manual in your project is one file per chapter, in `manual/`, with `NEKOMATA_MANUAL.md` as the contents page
+- `nekomata templates add` keeps a local web build as the web template of a `-dev` version
+- `nekomata migrate` turns the short form in instrument files, such as `decay`, into `mods` lists
+- one command sets the Neovim plug-in up, without the engine's repository
+- **Fixed:** `nekomata dev` prints a shader's compile error once per save
+- **Fixed:** a local web build exports from any folder with `--template-path`
+
+### Platforms
+
+- show the touch overlay from the first frame in a phone's browser
+- **Fixed:** a game sent to the background while it starts no longer crashes
+- **Fixed:** a game paused while it starts has sound when it comes back
+
+### Website
+
+- poly3d, a library for simple 3D to copy into your game: meshes, floors, walls and sprites in the scene, with your own pictures on them
+- poly3d's demo plays in the browser: a space flight, a kart race and a walk through a temple
+- the touch buttons the website adds to a game include L1, R1, L2, R2, Select and one for the pause menu
+- a running game fills a phone's window, and going back pauses it
+- **Fixed:** list a game's code before its instruments and songs in the editor
+
 ## [4.4.0] - 2026-12-30
 
 ### Highlights

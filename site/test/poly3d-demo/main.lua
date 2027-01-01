@@ -8,8 +8,8 @@ local DemoPlayer = require("demo_player")
 local hold, tilt, press, wait_until = DemoPlayer.hold, DemoPlayer.tilt, DemoPlayer.press, DemoPlayer.wait_until
 
 -- Fails on something of the HUD that a touch button would cover, or that leaves
--- the screen. The buttons are where src/touch_overlay.rs puts them in a 16:9
--- window; in a wider one they are farther out.
+-- the screen. The stick and buttons are where src/touch_overlay.rs puts them in
+-- a 16:9 window; in a wider one they are farther out.
 local function expect_uncovered(what, x, y, w, h)
   local function is_over(left, top, right, bottom)
     return x < right and x + w > left and y < bottom and y + h > top

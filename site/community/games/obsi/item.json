@@ -8,7 +8,7 @@
     "shooter",
     "one button"
   ],
-  "engine": "4.4.0",
+  "engine": "4.5.0",
   "follow_releases": true,
   "controls": {
     "keyboard": [

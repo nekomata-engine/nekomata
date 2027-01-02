@@ -454,7 +454,7 @@ details, no specs.
   is dragged it holds the mouse: no other control in the window
   responds until the button is released.
   _Avoid_: knob.
-- **Song editor** — the **tools window** tab for writing **song files**
+- **Song editor** — the tracker: the **tools window** tab for writing **song files**
   (`songs/<name>.lua`). Its **phrase screen** edits one **phrase** at full
   width: each step a **step cell** (note, **step volume**, three
   **command columns**) and the **instrument** it plays. Every edit of the song file

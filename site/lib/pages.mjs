@@ -136,13 +136,13 @@ export function homePage({ hero, demo, sounds, examples, items, about3d, version
   const games = items.filter((i) => i.kind.id === "games" && i.id !== "games/rooftops").slice(0, 4);
   return page({
     version,
-    description: "A small 2D engine for pixel-art games in Lua, with live reload, a built-in synth and export to desktop, web and Android.",
+    description: "2D engine for making pixel-art games in Lua, with live reload, a synth, a tracker and low-poly 3D.",
     body: html`
 <section class="hero">
   <div class="wrap">
     <div class="pitch">
       <h1>Make <span>pixel-art</span> games in Lua</h1>
-      <p>Nekomata is a small 2D engine for prototyping games. Code, sprites and sounds reload when you save, and one command exports the game to Linux, macOS, Windows, web and Android.</p>
+      <p>Nekomata is a 2D engine with its own synth and tracker, so you can make the sound effects and the music of your game without using another program. It can also draw low-poly 3D scenes. When you save a file, the running game is updated, and one command exports it to Linux, macOS, Windows, the web and Android.</p>
       <div class="installer">
         <div class="tabs" role="tablist">
           <button type="button" role="tab" aria-selected="true" data-tab="install-unix">Linux, macOS</button>
@@ -166,8 +166,8 @@ ${games.length > 0 && html`<section class="wrap" id="games">
 </section>`}
 
 ${poly3d && html`<section class="wrap" id="scenes-3d">
-  <h2>Simple 3D</h2>
-  <p class="lead">Nekomata is a 2D engine, but it can also draw simple 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo, or touch button 2, to go to the next scene.</p>
+  <h2>Low-poly 3D</h2>
+  <p class="lead">In addition to sprites, Nekomata can draw low-poly 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo, or touch button 2, to go to the next scene.</p>
   ${sceneCards(poly3d.demo.scenes, "", poly3d.page)}
   <p><a href="${about3d}">Read about 3D in the manual</a></p>
 </section>`}
@@ -181,8 +181,8 @@ ${poly3d && html`<section class="wrap" id="scenes-3d">
 <section class="field">
   <div class="wrap split">
     <div>
-      <h2>Built-in synth</h2>
-      <p>You can make sound effects and songs without audio files. The synth has over 20 models ported from Mutable Instruments Plaits. You can edit instruments in the tools window or write them as Lua tables. It also plays .wav and .ogg files.</p>
+      <h2>Synth and tracker</h2>
+      <p>You can make sound effects and songs without audio files. The synth has over 20 models ported from Mutable Instruments Plaits. You can edit instruments and write songs (in a tracker à la Dirtywave M8) in the tools window, or write both as Lua tables. It also plays .wav and .ogg files.</p>
       <p><a href="manual/synth.html">Listen to all the factory sounds</a></p>
     </div>
     <div class="sounds big">${sounds.map((s) => soundButton(s, ""))}</div>
@@ -193,7 +193,7 @@ ${poly3d && html`<section class="wrap" id="scenes-3d">
   <h2>Tools</h2>
   <p class="lead"><code>nekomata tools</code> opens a window with the editors. They save Lua files, and the running game reloads them.</p>
   <div class="shelf">
-    <figure><img src="images/tools.png" alt="The song editor: five tracks of chains with an overview of the whole song" loading="lazy"><figcaption><b>Songs</b> Up to eight tracks, with phrases grouped in chains.</figcaption></figure>
+    <figure><img src="images/tools.png" alt="The song editor: five tracks of chains with an overview of the whole song" loading="lazy"><figcaption><b>Songs</b> A tracker with up to eight tracks, with phrases grouped in chains.</figcaption></figure>
     <figure><img src="images/instruments.png" alt="The instrument editor: a part's envelope and knobs" loading="lazy"><figcaption><b>Instruments</b> Edit a sound with knobs and play it with the keyboard.</figcaption></figure>
     <figure><img src="images/anim.png" alt="The animation editor: timelines of a cat's sprites" loading="lazy"><figcaption><b>Animations</b> Put sprites on a timeline and add event tags.</figcaption></figure>
   </div>

@@ -2,7 +2,7 @@
   "title": "Poly3D",
   "author": "Nekomata",
   "license": "MIT",
-  "description": "Simple 3D in the look of the first 3D consoles: matrices, a 3D camera, meshes with pictures on them, Mode 7 floors and sprites that stand in the scene, drawn with gfx.tri_batch.",
+  "description": "Low-poly 3D in the look of the first 3D consoles: matrices, a 3D camera, meshes with pictures on them, Mode 7 floors and sprites that stand in the scene, drawn with gfx.tri_batch.",
   "tags": ["3d", "mesh", "camera", "mode 7", "billboard"],
   "files": ["poly3d.lua"],
   "demo": {

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Nekomata is a 2D game engine for making pixel-art games in **Lua 5.5**. The engine
+Nekomata is a 2D engine for making pixel-art games in **Lua 5.5**. The engine
 itself is written in **Rust** (edition 2024) and renders via `sola-raylib`. Lua
 runs through `mlua` (vendored lua55). It features live reload, single-command
 cross-platform export, and a built-in pause menu with input remapping.

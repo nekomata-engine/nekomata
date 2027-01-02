@@ -1,4 +1,4 @@
-//! Nekomata: rapid 2D game prototyping with Lua.
+//! Nekomata: a 2D engine for making pixel-art games in Lua.
 //!
 //! The engine is this library. `main.rs` is a one-line shell over
 //! [`main`], and the Android build loads it as `libnekomata.so` (ADR 0009).
@@ -214,7 +214,7 @@ use export::ExportTarget;
 #[command(
     name = "nekomata",
     version,
-    about = "Rapid 2D game prototyping with Lua",
+    about = "Make pixel-art games in Lua",
     after_help = "Run with no command to open a drop window: drop a project folder or a .lua file onto it to run it."
 )]
 struct Cli {

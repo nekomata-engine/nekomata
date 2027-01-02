@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-logo-dark.png">
-  <img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="docs/images/card-logo.png">
+  <img alt="Nekomata Engine logo - Rapid 2D Game Dev" src="docs/images/card-logo.png">
 </picture>
 
 # Nekomata
@@ -9,19 +9,23 @@
 [![Latest release](https://img.shields.io/github/v/release/nekomata-engine/nekomata)](https://github.com/nekomata-engine/nekomata/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-A 2D game engine for making pixel-art games in **Lua 5.5**. Save a file and
-the running game picks it up without losing state. One command exports to
-Linux, macOS, Windows, the web and Android, and a pause menu with input
-remapping comes built in.
+Nekomata is a 2D engine for making pixel-art games in **Lua**. When you save a
+file, the running game is updated without losing its state.
+
+It has its own synth, an instrument editor and a tracker (à la Dirtywave M8), so
+you can make the sound effects and the music of your game without using another
+program. You can also play your own samples. In addition to sprites, it can draw
+low-poly 3D scenes (à la Super Nintendo or first PlayStation).
+
+When your game is ready, one command exports it to Linux, macOS, Windows, the web
+and Android.
 
 **Website:** <https://nekomata-engine.github.io/> has example games you can
 play in the browser, the manual, and snippets, sounds and art to reuse.
 
 ![The title NEKOMATA in big colored letters over a spinning cube with nekomata's cat on every side, ginger with a blue flame on each of its two tails, with small colored boxes flying around it and stars behind](docs/images/demo.gif)
 
-Nekomata is a 2D engine, but it can also draw simple 3D scenes with
-[`gfx.tri_batch`](manual/3d.md). The three
-scenes below use
+The three scenes below are drawn with [`gfx.tri_batch`](manual/3d.md) and
 [poly3d](https://nekomata-engine.github.io/community/libraries/poly3d.html), a
 Lua library in one file. You can play them on its page.
 
@@ -80,22 +84,23 @@ end
   [menu items](manual/saves-and-menu.md).
 - **Easy save data.** One function saves and loads your game state as a Lua
   table. [More](manual/saves-and-menu.md)
-- **Sound in code.** Synthesise sound effects and sequence music in code,
-  and play your own `.wav` files as samples through the same mixer.
-  [More](manual/synth.md)
+- **Synth and tracker.** The synth has 23 models, from analog oscillators to
+  drums and DX7 voices, with reverb and delay, and plays up to 128 voices at
+  once. You write [songs](manual/songs.md) in the tracker or in code, and play
+  your own `.wav` files as samples. [More](manual/synth.md)
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
   [More](manual/effects.md)
-- **Simple 3D.** Draw flat-colored or textured triangles with a depth buffer
+- **Low-poly 3D.** Draw flat-colored or textured triangles with a depth buffer
   and fog, in the same frame as your sprites and text.
   [More](manual/3d.md)
-- **Dev tools.** Synth instrument and song editors, an animation editor, a
-  sprite sheet editor, save inspector and colour palette.
+- **Dev tools.** An instrument editor, a tracker for songs, an animation
+  editor, a sprite sheet editor, save inspector and colour palette.
   [More](manual/tools.md)
 - **Works with coding agents.** Every project carries guidance for coding
   agents, and you choose whether they coach you through the code or write it.
   [More](manual/coding-agents.md)
-- **Small, fixed API.** You can't do everything, but you've got what you need
-  for a great 2D game.
+- **An API that fits in one page.** You can look up every function in the
+  [cheatsheet](manual/cheatsheet.md).
 - **Constraints that spark ideas.** 320×180 by default, a 16×16 sprite grid,
   and one `sprites.png` for textures.
 
@@ -118,13 +123,13 @@ it.
 
 ## Who it's for
 
-Nekomata is for rapid 2D pixel-art prototyping in Lua. It's a good fit if you
-want to try out an idea quickly, if you're new to game programming, if you've
-hit Pico-8's token limit, or if you want something simpler than Love2D.
+You can use Nekomata to try an idea quickly, then keep working on the same code
+until the game is finished. It's a good fit if you're new to game programming, if
+you've hit Pico-8's token limit, or if you want something simpler than Love2D.
 
-It is **not** a fantasy console or a Love2D replacement. Games export to
-Android, but it isn't built for touch-first mobile games or VR, nor for
-medium-to-large polished games.
+It's not a fantasy console and it doesn't replace Love2D. It's not the right
+engine for big games, 3D games (there are no lights or physics), VR, or mobile
+games made only for touch.
 
 ## Examples
 

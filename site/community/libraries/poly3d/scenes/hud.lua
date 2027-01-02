@@ -21,11 +21,9 @@ function Hud.right_aligned(text, y, color)
 end
 
 -- Whether to name the touch overlay's buttons: the engine counts them as a
--- keyboard, so `input.mapping_for` would name a key. nekomata 4.4.0 can't tell
--- whether the overlay shows.
+-- keyboard, so `input.mapping_for` would name a key.
 local function is_on_touch()
-  return input.touch_overlay_visible and input.touch_overlay_visible()
-    and input.last_source() ~= input.SOURCE_GAMEPAD
+  return input.touch_overlay_visible() and input.last_source() ~= input.SOURCE_GAMEPAD
 end
 
 local TOUCH_NAMES = { [input.BTN1] = "Button 1", [input.BTN2] = "Button 2" }

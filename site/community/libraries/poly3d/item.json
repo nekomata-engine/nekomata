@@ -6,7 +6,7 @@
   "tags": ["3d", "mesh", "camera", "mode 7", "billboard"],
   "files": ["poly3d.lua"],
   "demo": {
-    "text": "The demo has three scenes: a space flight, a kart race and a temple room. Press K to go to the next one.",
+    "text": "The demo has three scenes: a space flight, a kart race and a temple room. Press K, or touch button 2, to go to the next one.",
     "scenes": [
       { "id": "flight", "title": "Space flight", "text": "Meshes in flat colors, with fog.", "alt": "A white spaceship flies over a checkered ground at sunset, towards a yellow ring and a tower" },
       { "id": "race", "title": "Kart race", "text": "A track made from one image, with sprites standing on it.", "alt": "A red kart behind three others on a road by the sea, with palms beside it" },

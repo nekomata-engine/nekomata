@@ -113,8 +113,9 @@ function unpackSource(version, dest) {
 
 /** Checks a commit's `SOURCES` out into `dest`. */
 export function unpackCommit(commit, dest, root = ROOT) {
-  mkdirSync(CACHE, { recursive: true });
-  const partial = mkdtempSync(join(CACHE, "source-"));
+  // Beside `dest`: a rename can't move a folder to another filesystem.
+  mkdirSync(dirname(dest), { recursive: true });
+  const partial = mkdtempSync(join(dirname(dest), "source-"));
   const tar = gitIn(root)("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
   moveInto(partial, dest);

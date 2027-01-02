@@ -167,7 +167,7 @@ ${games.length > 0 && html`<section class="wrap" id="games">
 
 ${poly3d && html`<section class="wrap" id="scenes-3d">
   <h2>Simple 3D</h2>
-  <p class="lead">Nekomata is a 2D engine, but it can also draw simple 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo to go to the next scene.</p>
+  <p class="lead">Nekomata is a 2D engine, but it can also draw simple 3D scenes. These three use poly3d, a library in one Lua file that you can copy into your game. They are all in one demo, which you can play in the browser. Press K in the demo, or touch button 2, to go to the next scene.</p>
   ${sceneCards(poly3d.demo.scenes, "", poly3d.page)}
   <p><a href="${about3d}">Read about 3D in the manual</a></p>
 </section>`}

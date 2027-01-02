@@ -1,0 +1,3 @@
+[patch.crates-io]
+sola-raylib = { path = "/home/user/sola-raylib/raylib" }
+sola-raylib-sys = { path = "/home/user/sola-raylib/raylib-sys" }

@@ -1,0 +1,34 @@
+=== old 1
+[nekomata] nekomata v4.6.0-dev
+WARNING: GL: NPOT textures extension not found, limited NPOT support (no-mipmaps, no-repeat)
+[nekomata] display: game 320x180, window 480x270 logical, 480x270 framebuffer, dpi 1.00x1.00, pixel_perfect false, fit 1.5x
+nekomata 4.6.0-dev, web, lua55, not in fullscreen
+Sprites: 6260 sprites, 16.67 ms
+Shapes: 1818 shapes, 16.67 ms
+Triangles: 8835 triangles, 16.66 ms
+Text: 794 labels, 16.68 ms
+=== new 1
+[nekomata] nekomata v4.6.0-dev
+[nekomata] display: game 320x180, window 480x270 logical, 480x270 framebuffer, dpi 1.00x1.00, pixel_perfect false, fit 1.5x
+nekomata 4.6.0-dev, web, lua55, not in fullscreen
+Sprites: 6544 sprites, 16.65 ms
+Shapes: 2503 shapes, 16.65 ms
+Triangles: 9603 triangles, 16.63 ms
+Text: 1053 labels, 16.67 ms
+=== old 2
+[nekomata] nekomata v4.6.0-dev
+WARNING: GL: NPOT textures extension not found, limited NPOT support (no-mipmaps, no-repeat)
+[nekomata] display: game 320x180, window 480x270 logical, 480x270 framebuffer, dpi 1.00x1.00, pixel_perfect false, fit 1.5x
+nekomata 4.6.0-dev, web, lua55, not in fullscreen
+Sprites: 6544 sprites, 16.67 ms
+Shapes: 2390 shapes, 16.67 ms
+Triangles: 9219 triangles, 16.63 ms
+Text: 1090 labels, 16.66 ms
+=== new 2
+[nekomata] nekomata v4.6.0-dev
+[nekomata] display: game 320x180, window 480x270 logical, 480x270 framebuffer, dpi 1.00x1.00, pixel_perfect false, fit 1.5x
+nekomata 4.6.0-dev, web, lua55, not in fullscreen
+Sprites: 7112 sprites, 16.67 ms
+Shapes: 2390 shapes, 16.71 ms
+Triangles: 8835 triangles, 16.68 ms
+Text: 979 labels, 16.66 ms

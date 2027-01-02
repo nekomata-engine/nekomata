@@ -4,14 +4,13 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { basename, dirname, extname, join } from "node:path";
 import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { ADDRESSES, MOVES } from "./lib/addresses.mjs";
-import { EXTRAS, GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
+import { EXTRAS } from "./lib/chapters.mjs";
 import { loadCommunity } from "./lib/community.mjs";
 import { parseChapters } from "./lib/contents.mjs";
 import { coverOf } from "./lib/cover.mjs";
 import { pngColors, pngSize } from "./lib/png.mjs";
 import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
-import { parseManual } from "./lib/manual.mjs";
 import { forwardPage, newAddress } from "./lib/moved.mjs";
 import { leftOutWarning, touchButtons } from "./lib/pad.mjs";
 import * as pages from "./lib/pages.mjs";
@@ -180,11 +179,10 @@ community.forEach(describe);
 
 // --- Pages ---
 
-/** The release's manual: its chapters, or the one file it was before them. */
+/** The release's manual. */
 function readManual() {
   const text = readFileSync(join(engine.source, "NEKOMATA_MANUAL.md"), "utf8");
   const dir = join(engine.source, "manual");
-  if (!existsSync(dir)) return parseManual(text, GROUPS, LEFT_OUT);
   const files = new Map(readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => [basename(f, ".md"), readFileSync(join(dir, f), "utf8")]));
   return parseChapters(text, files, { extras: EXTRAS, addresses: ADDRESSES, moves: MOVES });
 }

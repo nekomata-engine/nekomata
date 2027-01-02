@@ -258,11 +258,7 @@ export function manualIndex({ groups, version }) {
   });
 }
 
-const hasCheatsheet = (groups) => groups.some((g) => g.chapters.some((c) => c.isCheatsheet));
-
-// The cheatsheet comes first, unless the manual lists it as a chapter.
 const sidebar = (groups, here) => html`<details class="contents" open><summary>Contents</summary><nav aria-label="Manual">
-  ${!hasCheatsheet(groups) && html`<a href="cheatsheet.html"${here === "cheatsheet" && raw(' aria-current="page"')}>Cheatsheet</a>`}
   ${groups.map((g) => html`<h2>${g.title}</h2>${g.chapters.map((c) => html`<a href="${c.slug}.html"${c.slug === here && raw(' aria-current="page"')}>${c.title}</a>`)}`)}
 </nav></details>`;
 
@@ -270,7 +266,7 @@ export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   const toc = chapter.toc.filter((t) => t.depth === 2);
   return page({
     title: chapter.title,
-    description: chapter.blurb || `${chapter.title}, from the Nekomata manual.`,
+    description: chapter.blurb,
     prefix: "../",
     here: "manual",
     version,
@@ -278,7 +274,7 @@ export function chapterPage({ chapter, groups, next, moved, sounds, version }) {
   ${sidebar(groups, chapter.slug)}${moved && forwardScript(moved)}
   <article>
     <h1 id="${chapter.id}">${chapter.title}</h1>
-    ${chapter.blurb && html`<p class="lead">${chapter.blurb}</p>`}
+    <p class="lead">${chapter.blurb}</p>
     ${toc.length > 1 && html`<nav class="toc" aria-label="On this page">${toc.map((t) => html`<a href="#${t.id}">${t.text}</a>`)}</nav>`}
     ${chapter.visual && VISUALS[chapter.visual]({ sounds, prefix: "../" })}
     ${chapter.games.length > 0 && html`<aside class="try"><h2>Examples</h2><ul class="cards small">${chapter.games.map((g) => card(g, "../"))}</ul></aside>`}
@@ -300,7 +296,7 @@ export function cheatsheetPage({ cheatsheet, cheatsheetIntro, groups, version })
   ${sidebar(groups, "cheatsheet")}
   <article class="sheet">
     <h1 id="cheatsheet">Cheatsheet</h1>
-    ${cheatsheetIntro && html`<div class="prose">${cheatsheetIntro}</div>`}
+    <div class="prose">${cheatsheetIntro}</div>
     <label class="search">Find a function <input type="search" id="sheet-search" placeholder="shake, spr, camera…" autocomplete="off"></label>
     <p id="sheet-none" hidden>No results.</p>
     ${cheatsheet.map((g) => html`<section><h2>${g.title}</h2><dl>

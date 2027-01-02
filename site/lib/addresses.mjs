@@ -1,6 +1,6 @@
 // The manual's addresses from when it was one file, which bookmarks and search
-// results still have. Once the manual is chapters, the build checks that each
-// one leads somewhere, and stops with a list of those that don't.
+// results still have. The build checks that each one leads somewhere, and stops
+// with a list of those that don't.
 
 /** Each page's sections, by their ids. The first is the page's title. */
 export const ADDRESSES = {

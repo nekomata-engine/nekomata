@@ -66,6 +66,8 @@ sort_commits = "oldest"
 # one standing for several commits, the others skipped below. A pattern
 # quotes enough of the subject to match no later commit, and ends in `.*`.
 commit_preprocessors = [
+  # 4.6.0
+  { pattern = '^feat: games can have any resolution up to 4K, with a pause menu and.*', replace = "feat(config): a game can have any resolution up to 3840x2160, with a pause menu and messages that stay readable" },
   # 4.5.0
   { pattern = '^feat\(tools\): `nekomata migrate` lists every instrument file.s modulators,.*', replace = "feat(migrate): `nekomata migrate` turns the short form in instrument files, such as `decay`, into `mods` lists" },
   { pattern = '^feat\(tools\): every part in the instrument editor shows its modulators, level.*', replace = "feat(tools): every part in the instrument editor has up to four modulators, its level envelope first, in place of the FLAT / MODS choice" },

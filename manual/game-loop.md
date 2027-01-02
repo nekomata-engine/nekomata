@@ -51,8 +51,9 @@ The [cheatsheet](cheatsheet.md) has all of them in one list.
   project's folder (`my_game/main.lua` gives "my_game"), or "Nekomata" when there is
   no path.
 - `pixel_perfect` (default `false`): `true` draws the game at whole-number scales
-  only (1×, 2×, 3×, ...), with black bars in the space left over. `false` uses any
-  scale that fits the window. It keeps the game's proportions, so bars only appear on
+  only (1×, 2×, 3×, ...), with black bars in the space left over. A game larger than
+  the window is made smaller to fit it, at any scale. `false` always uses any scale
+  that fits the window. It keeps the game's proportions, so bars only appear on
   the axis with extra room. `false` still looks good: at common fullscreen
   resolutions (720p, 1080p, 4K), a 320×180 game lands on a whole number anyway.
 - `game_id`: a reverse-DNS name such as `com.example.snake`. It keeps the game's save

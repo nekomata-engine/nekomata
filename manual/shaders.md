@@ -76,6 +76,10 @@ CRT effect and one with the Game Boy's colors, each for all platforms.
 | `shaders/<name>.fs` | Windows, macOS and Linux | `#version 330`: `in` and `out`, `texture(...)`, and an `out vec4` such as `finalColor` for the result |
 | `shaders/<name>_es.fs` | the web, Android and Linux on ARM (Raspberry Pi) | `#version 100`, which WebGL 2 and OpenGL ES 3 still read: `precision mediump float;`, `varying`, `texture2D(...)`, and `gl_FragColor` for the result |
 
+On the web, a `#version 100` shader can't use extensions such as
+`GL_OES_standard_derivatives` (`dFdx`, `dFdy`, `fwidth`). Write one that needs them as
+`#version 300 es`, which has them built in.
+
 Write both if your game goes to the web, Android or a Raspberry Pi. When a platform's file is
 missing, the engine tries the other one, but the graphics card may refuse it because of its
 GLSL version. The game then runs without a shader. The same goes for `.vs` files.

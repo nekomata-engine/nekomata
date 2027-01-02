@@ -104,7 +104,8 @@ details, no specs.
   _Avoid_: camera controller, follow cam.
 - **Pixel-perfect scaling** — presenting the **render target** at integer
   multiples only, so every **game-space pixel** maps to an equal square
-  of window pixels, with **letterbox** bars filling the rest.
+  of window pixels, with **letterbox** bars filling the rest. A game
+  larger than the window is shrunk to fit it, at any scale.
 - **Aspect-fit scaling** — the default presentation: the **render
   target** fills the window at any scale that preserves its aspect
   ratio.

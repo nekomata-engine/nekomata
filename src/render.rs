@@ -45,7 +45,11 @@ impl SrcRect {
 
 /// Slack added to the fit scale before `pixel_perfect` floors it, so a
 /// window a pixel short of an integer multiple still gets that multiple.
-const PIXEL_PERFECT_EPSILON: f32 = 0.02;
+pub(crate) const PIXEL_PERFECT_EPSILON: f32 = 0.02;
+
+/// The longest side a web canvas gets for being smaller than its game: what
+/// every WebGL 2 phone can draw on, and under the area iOS allows.
+const LONGEST_GROWN_SIDE: f64 = 4096.0;
 
 /// The window size that makes a web canvas's backing store match the
 /// box CSS lays the canvas out in, or `None` when it already matches or
@@ -59,7 +63,9 @@ const PIXEL_PERFECT_EPSILON: f32 = 0.02;
 /// the letterbox and overlay are drawn at the screen's real pixels. It
 /// grows further when the box is smaller than the game, so that the game is
 /// drawn at scale 1 at least: the browser then scales the canvas down, which
-/// is smoother.
+/// is smoother. That growth stops at [`LONGEST_GROWN_SIDE`]: a 4K game on a
+/// phone held upright would need a canvas that some phones can't make, so the
+/// engine shrinks such a game itself.
 /// Web-only at runtime; pure so native tests cover it.
 #[cfg_attr(not(web), allow(dead_code))]
 pub fn canvas_backing_size(
@@ -72,17 +78,16 @@ pub fn canvas_backing_size(
     if css_w.round() < 1.0 || css_h.round() < 1.0 {
         return None;
     }
-    let k = dpr
-        .max(1.0)
-        .max(f64::from(res.w) / css_w)
-        .max(f64::from(res.h) / css_h);
+    let whole_game = (f64::from(res.w) / css_w).max(f64::from(res.h) / css_h);
+    let grown = whole_game.min(LONGEST_GROWN_SIDE / css_w.max(css_h));
+    let k = dpr.max(1.0).max(grown);
     let size = ((css_w * k).round() as i32, (css_h * k).round() as i32);
     (size != current).then_some(size)
 }
 
 /// Maps the game's render target onto the window. Returned tuple is
-/// `(scale, top_left_x, top_left_y)`: the integer-or-fractional upscale
-/// applied to the RT, and the screen-space pixel where the upscaled
+/// `(scale, top_left_x, top_left_y)`: the integer-or-fractional scale
+/// applied to the RT, and the screen-space pixel where the scaled
 /// texture's top-left corner lands. Shared with `crate::input` so mouse
 /// coords can be inverted back into game space using exactly the same
 /// transform that drew the frame; if these drift, click positions will
@@ -350,6 +355,18 @@ mod tests {
         let (w, h) = canvas_backing_size(280.0, 600.0, 1.0, GAME_320, (640, 360)).unwrap();
         let (scale, _, _) = game_view_transform(w, h, GAME_320, false);
         assert!(scale >= 1.0 && w as f32 >= GAME_320.w, "{w}x{h} at {scale}");
+    }
+
+    #[test]
+    fn canvas_backing_for_a_4k_game_on_an_upright_phone_stays_one_a_phone_can_make() {
+        let game = Resolution {
+            w: 3840.0,
+            h: 2160.0,
+        };
+        let (w, h) = canvas_backing_size(390.0, 844.0, 3.0, game, (640, 360)).unwrap();
+        assert_eq!((w, h), (1893, 4096));
+        let (scale, _, _) = game_view_transform(w, h, game, false);
+        assert!(game.w * scale <= w as f32, "the whole game shows");
     }
 
     #[test]

@@ -342,7 +342,7 @@ impl PauseMenu {
             View::InputTester | View::KeyConfig | View::PadConfig => return inputs,
         };
         let row =
-            Rows::of(self.view, menu_item_count).and_then(|rows| rows.at(screen.y_of_game(y)));
+            Rows::of(self.view, menu_item_count).and_then(|rows| rows.at(screen.y_from_game(y)));
         let Some(row) = row else {
             return inputs;
         };
@@ -399,11 +399,11 @@ impl PauseMenu {
             menu_items,
             screen,
         } = frame;
-        let UiScreen { scale, res } = screen;
+        let res = screen.res;
         // One pixel more each way: the screen can end inside its last one.
         // The edge cuts off the rest.
         let d = &mut screen.begin(d);
-        let past_edge = i32::from(scale > 1);
+        let past_edge = i32::from(screen.is_scaled());
         d.draw_rectangle(
             0,
             0,
@@ -464,7 +464,7 @@ impl PauseMenu {
         // the default resolution: on shorter games (e.g. 128x128) the
         // footer crowds the menu, so hide it.
         if self.view == View::Top && res.h >= crate::config::Resolution::DEFAULT.h {
-            draw_hint_footer(d, font, maps, gamepad_family, hint, res);
+            draw_hint_footer(d, font, maps, gamepad_family, hint, screen);
         }
     }
 }
@@ -521,6 +521,17 @@ fn hint_text(maps: Maps<'_>, family: GamepadFamily, hint: HintSource) -> Option<
     Some(format!("Confirm: {confirm} • Back: {back}"))
 }
 
+/// The hint in lines that fit across `screen`. At one to one it always takes
+/// one line, cut off in a narrow game.
+fn hint_lines(hint: &str, screen: UiScreen, measure: impl Fn(&str) -> f32) -> Vec<&str> {
+    let room = screen.res.w - item_x_for(screen.res) - 8.0;
+    if screen.is_scaled() && measure(hint) > room {
+        hint.split(" • ").collect()
+    } else {
+        vec![hint]
+    }
+}
+
 /// Bottom-left footer showing the current confirm / back bindings.
 fn draw_hint_footer<D: RaylibDraw>(
     d: &mut D,
@@ -528,22 +539,25 @@ fn draw_hint_footer<D: RaylibDraw>(
     maps: Maps<'_>,
     family: GamepadFamily,
     source: HintSource,
-    res: crate::config::Resolution,
+    screen: UiScreen,
 ) {
     let Some(hint) = hint_text(maps, family, source) else {
         return;
     };
     let size = crate::font::MONOGRAM_SIZE as f32;
-    let x = item_x_for(res);
-    let y = res.h - size - 10.0;
-    d.draw_text_ex(
-        font,
-        &hint,
-        Vector2::new(x, y),
-        size,
-        0.0,
-        palette::engine_color(Pal::LightGray),
-    );
+    let x = item_x_for(screen.res);
+    let lines = hint_lines(&hint, screen, |text| font.measure_text(text, size, 0.0).x);
+    for (i, line) in lines.iter().rev().enumerate() {
+        let y = screen.res.h - size * (i + 1) as f32 - 10.0;
+        d.draw_text_ex(
+            font,
+            line,
+            Vector2::new(x, y),
+            size,
+            0.0,
+            palette::engine_color(Pal::LightGray),
+        );
+    }
 }
 
 fn item_x_for(res: crate::config::Resolution) -> f32 {
@@ -2071,6 +2085,10 @@ mod tests {
                     let bottom = Rows::of(view, count).unwrap().bottom();
                     assert!(bottom <= ui.h - 4.0, "{view:?} in {res:?}: {bottom}");
                 }
+                let x = item_x_for(ui);
+                for line in hint_lines("Confirm: Triangle • Back: Square", screen, measure) {
+                    assert!(x + measure(line) <= ui.w - 8.0, "{line:?} in {res:?}");
+                }
                 let prompt = confirm_clear::prompt_lines(screen, measure);
                 assert_eq!(
                     prompt.join(" "),
@@ -2088,14 +2106,17 @@ mod tests {
                     "{res:?}"
                 );
                 for hints in [key_config::HINTS, pad_config::HINTS] {
-                    let list = grid::CaptureScreen {
+                    let capture = grid::CaptureScreen {
                         ask: "Press button for",
                         short_ask: "Button",
                         rows: &bound,
                         focus: 0,
                         hints,
                     };
-                    assert!(list.grid(BODY_Y, ui, measure).shows_all(), "{res:?}");
+                    assert!(
+                        capture.list(BODY_Y, ui, measure).grid.shows_all(),
+                        "{res:?}"
+                    );
                     for line in hints.lines(ui, measure) {
                         assert!(measure(line) <= ui.w - 8.0, "{line:?} in {res:?}");
                     }

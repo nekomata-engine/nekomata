@@ -655,7 +655,11 @@ impl Boot {
         // the shell's CSS). Native re-sizes the window to a display-relative
         // integer scale once the window exists; see below.
         let ui = UiScreen::of(res);
-        let win_scale = if ui.is_scaled() { 1.0 } else { 2.0 };
+        let win_scale = if crate::ui_scale::is_large(res) {
+            1.0
+        } else {
+            2.0
+        };
 
         // `.highdpi()` and `.resizable()` are desktop-only. `.highdpi()`
         // doubles the canvas backing-store via devicePixelRatio.
@@ -771,13 +775,8 @@ impl Boot {
         let rt: RenderTexture2D = rl
             .load_render_texture(&thread, res.w as u32, res.h as u32)
             .unwrap();
-        // A game's shader that reads past the picture's edge gets the edge's
-        // color on the web, as it did with WebGL 1, which can't repeat a
-        // picture of any size. Elsewhere raylib's default gives it the other
-        // side.
         #[cfg(web)]
-        rt.texture()
-            .set_texture_wrap(&thread, TextureWrap::TEXTURE_WRAP_CLAMP);
+        crate::assets::clamp_to_edge(rt.texture(), &thread);
 
         // Load the font before `_init` runs so we can register
         // `neko.measure_text` against a leaked `&'static Font`. That

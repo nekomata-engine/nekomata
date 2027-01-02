@@ -30,6 +30,8 @@ mod gles_version;
 mod immersive;
 #[cfg(android)]
 mod jni;
+#[cfg(android)]
+mod native_activity;
 // Its session bookkeeping is plain Rust over a stand-in for the NDK
 // calls, so the host's `cargo test` runs its tests too.
 #[cfg(any(android, test))]

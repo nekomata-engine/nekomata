@@ -20,6 +20,11 @@ pub struct UiScreen {
 /// one: that of the largest resolution nekomata supported before this rule.
 const UNSCALED_SIDE: f32 = 640.0;
 
+/// Whether `game` is over [`UNSCALED_SIDE`] on either side.
+pub fn is_large(game: Resolution) -> bool {
+    game.w.max(game.h) > UNSCALED_SIDE
+}
+
 impl UiScreen {
     /// One to one up to [`UNSCALED_SIDE`] on either side. Above it, the
     /// largest whole step that leaves the interface as much room as a
@@ -27,10 +32,10 @@ impl UiScreen {
     pub fn of(game: Resolution) -> Self {
         let (long, short) = (game.w.max(game.h), game.w.min(game.h));
         let room = Resolution::DEFAULT;
-        let scale = if long <= UNSCALED_SIDE {
-            1.0
-        } else {
+        let scale = if is_large(game) {
             (long / room.w).min(short / room.h).floor().max(1.0)
+        } else {
+            1.0
         };
         Self {
             scale: scale as u32,
@@ -53,7 +58,7 @@ impl UiScreen {
     }
 
     /// A height in the game as a height on this screen.
-    pub fn y_of_game(self, y: f32) -> f32 {
+    pub fn y_from_game(self, y: f32) -> f32 {
         y / self.scale as f32
     }
 
@@ -61,20 +66,21 @@ impl UiScreen {
     /// such as a script error, where the game is drawn at `view_scale`.
     /// Messages are long, so their text is half as large as the interface's,
     /// but never below 2: that is their size over a game at one to one, in
-    /// every window.
+    /// every window. On Android they are as large as the interface, as they
+    /// are in a small game, whose window the system enlarges.
     pub fn message_scale(self, view_scale: f32) -> u32 {
         const SMALLEST: u32 = 2;
-        // A window a pixel short of a whole step still gets that step.
-        const EPSILON: f32 = 0.02;
         if !self.is_scaled() {
             return SMALLEST;
         }
-        let half = self.scale as f32 * view_scale / 2.0;
-        ((half + EPSILON) as u32).max(SMALLEST)
+        let share = if cfg!(android) { 1.0 } else { 0.5 };
+        let scale = self.scale as f32 * view_scale * share;
+        // A window a pixel short of a whole step still gets that step.
+        ((scale + crate::render::PIXEL_PERFECT_EPSILON) as u32).max(SMALLEST)
     }
 
-    /// Drawing in this screen's pixels on the game's picture, until the
-    /// handle is dropped.
+    /// Drawing in this screen's pixels on the game's render target, until
+    /// the handle is dropped.
     pub fn begin<D: RaylibDraw>(self, d: &mut D) -> RaylibMode2D<'_, D> {
         d.begin_mode2D(Camera2D {
             zoom: self.scale as f32,

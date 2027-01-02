@@ -248,13 +248,16 @@ void main() {
 ";
 
 /// The vertex shader for a game's `fragment` shader that comes without one,
-/// on OpenGL ES 3. `None` is raylib's own, which is `#version 300 es` there,
+/// on OpenGL ES 3. GLSL ES reads a shader that names no version as 100.
+/// `None` is raylib's own, which is `#version 300 es` there,
 /// and both halves of a shader have to be of one version.
 fn vertex_shader_for(fragment: &str) -> Option<&'static str> {
     let version = fragment
         .lines()
-        .find_map(|line| line.trim_start().strip_prefix("#version"))?;
-    (version.trim() == "100").then_some(VERTEX_SHADER_100)
+        .find_map(|line| line.trim_start().strip_prefix("#version"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or("100");
+    (version == "100").then_some(VERTEX_SHADER_100)
 }
 
 fn source_text(name: &str, stage: &str, bytes: Vec<u8>) -> Result<String, LoadError> {
@@ -389,14 +392,19 @@ mod tests {
 
     #[test]
     fn a_version_100_fragment_shader_gets_a_vertex_shader_of_its_version() {
-        let vertex = vertex_shader_for("// CRT\n#version 100\nprecision mediump float;")
-            .expect("raylib's own is of another version");
-        assert!(vertex.starts_with("#version 100\n"));
+        for source in [
+            "// CRT\n#version 100\nprecision mediump float;",
+            "#version 100 // for the web",
+            "void main() {} // no version is 100",
+        ] {
+            let vertex = vertex_shader_for(source).expect("raylib's own is of another version");
+            assert!(vertex.starts_with("#version 100\n"), "{source}");
+        }
     }
 
     #[test]
     fn other_fragment_shaders_get_raylibs_own_vertex_shader() {
-        for source in ["#version 300 es\n", "#version 330\n", "void main() {}"] {
+        for source in ["#version 300 es\n", "#version 330\n"] {
             assert_eq!(vertex_shader_for(source), None, "{source}");
         }
     }

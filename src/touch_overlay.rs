@@ -795,8 +795,10 @@ mod tests {
                     for game in [(w, h), (h, w)] {
                         let (large, px) = on_a_page(css_w, css_h, dpr, game);
                         let case = format!("{game:?} on {css_w}x{css_h}");
+                        // Canvases have whole pixels, so their proportions
+                        // are a little off the page's.
                         let same = |a: f32, b: f32| {
-                            assert!((a / px - b / small_px).abs() < 0.5, "{a} and {b}: {case}");
+                            assert!((a / px - b / small_px).abs() < 1.0, "{a} and {b}: {case}");
                         };
                         for ((button, l), (_, s)) in large.buttons().iter().zip(small.buttons()) {
                             same(l.x, s.x);

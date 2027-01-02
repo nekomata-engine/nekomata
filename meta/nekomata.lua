@@ -36,7 +36,7 @@ function _config() end
 ---`neko.load`.
 ---@class Nekomata.Config
 ---@field name? string  the game's name (default: the project's folder name). Window title, macOS .app bundle directory, and (slugged) archive/binary names on `nekomata export`
----@field pixel_perfect? boolean true = only whole-number scales, with bars around the game (default false). false = any scale that fits the window while preserving aspect ratio
+---@field pixel_perfect? boolean true = only whole-number scales, with bars around the game (default false). false = any scale that fits the window while preserving aspect ratio. A game larger than the window is shrunk to fit it either way
 ---@field game_id? string  reverse-DNS identifier (e.g. "com.you.mygame"), required for save/load
 ---@field icon? integer  the sprite used as the window icon, by its index (default: the Nekomata cat). 1-based into sprites.png, as in gfx.spr
 ---@field game_width? number  game render width in pixels (default 320). Supported up to 3840, or 2160 in an upright game

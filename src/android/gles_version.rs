@@ -3,7 +3,7 @@
 //! black screen. The app says so instead, and ends.
 
 #[cfg(android)]
-use super::{immersive::NativeActivity, jni};
+use super::{jni, native_activity::NativeActivity};
 
 /// What the player reads. Android may cut a toast after two lines.
 #[cfg(android)]

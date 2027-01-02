@@ -179,15 +179,33 @@ impl CaptureScreen<'_> {
 
     /// Where the rows go, on a screen whose prompt is at height `y`: they
     /// fill whatever height the hints leave.
-    pub(super) fn grid(&self, y: f32, res: Resolution, measure: impl Fn(&str) -> f32) -> ListGrid {
+    pub(super) fn list(&self, y: f32, res: Resolution, measure: impl Fn(&str) -> f32) -> List {
         let rows = self.row_texts(list_width(res), &measure);
-        ListGrid::new(
+        let row_w = rows.iter().map(|row| measure(row)).fold(0.0, f32::max);
+        let top = y + ROW_H * 1.5;
+        let grid = ListGrid::new(
             rows.len(),
-            rows_between(list_top(y), self.hints.top(res, &measure) - 2.0, ROW_H),
-            cols_across(list_width(res), widest(&rows, &measure), COL_GAP),
+            rows_between(top, self.hints.top(res, &measure) - 2.0, ROW_H),
+            cols_across(list_width(res), row_w, COL_GAP),
             self.focus,
-        )
+        );
+        List {
+            rows,
+            row_w,
+            top,
+            grid,
+        }
     }
+}
+
+/// A capture screen's list, laid out.
+pub(super) struct List {
+    rows: Vec<String>,
+    /// The widest row's width.
+    row_w: f32,
+    /// The first row's height on the screen.
+    top: f32,
+    pub grid: ListGrid,
 }
 
 pub(super) fn draw_capture_screen<D: RaylibDraw>(
@@ -219,40 +237,33 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
         hint_y += HINT_LINE_H;
     }
 
-    let list_top = list_top(y);
-    let rows = screen.row_texts(list_width(res), measure);
-    let widest = widest(&rows, measure);
-    let grid = screen.grid(y, res, measure);
-    let total_w = widest * grid.cols as f32 + COL_GAP * (grid.cols as f32 - 1.0);
+    let List {
+        rows,
+        row_w,
+        top,
+        grid,
+    } = screen.list(y, res, measure);
+    let total_w = row_w * grid.cols as f32 + COL_GAP * (grid.cols as f32 - 1.0);
     let left = ((res.w - total_w) * 0.5).round();
     for (i, row) in rows.iter().enumerate() {
         let Some((col, r)) = grid.cell(i) else {
             continue;
         };
-        let x = left + col as f32 * (widest + COL_GAP);
-        let ry = list_top + r as f32 * ROW_H;
+        let x = left + col as f32 * (row_w + COL_GAP);
+        let ry = top + r as f32 * ROW_H;
         // Highlight the row awaiting input so the eye snaps to it
         // without parsing the prompt.
         if i == screen.focus {
             d.draw_rectangle(
                 x as i32 - 4,
                 ry as i32 - 1,
-                widest as i32 + 8,
+                row_w as i32 + 8,
                 ROW_H as i32,
                 color.alpha(0.25),
             );
         }
         d.draw_text_ex(font, row, Vector2::new(x, ry), size, 0.0, color);
     }
-}
-
-/// Top of a capture screen's list, under the prompt at height `y`.
-fn list_top(y: f32) -> f32 {
-    y + ROW_H * 1.5
-}
-
-fn widest(rows: &[String], measure: impl Fn(&str) -> f32) -> f32 {
-    rows.iter().map(|row| measure(row)).fold(0.0, f32::max)
 }
 
 /// How many `line_h` rows fit between `top` and `bottom`.

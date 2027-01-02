@@ -18,37 +18,10 @@
 //! the one way that works from API 28 (the engine's minimum) up.
 
 use super::jni::{call_object, call_void_int, delete_local};
-use jni_sys::{JNIEnv, JavaVM, jint, jobject};
+use super::native_activity::{ActivityFn, FocusFn, NativeActivity};
+use jni_sys::jint;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// The head of `ANativeActivity` from `android/native_activity.h`, up to
-/// the fields used here.
-#[repr(C)]
-pub(super) struct NativeActivity {
-    callbacks: *mut NativeActivityCallbacks,
-    _vm: *mut JavaVM,
-    /// The UI thread's JNI env: only valid in callbacks, which run there.
-    pub(super) env: *mut JNIEnv,
-    /// The `android.app.NativeActivity` Java object.
-    pub(super) clazz: jobject,
-}
-
-type ActivityFn = unsafe extern "C" fn(*mut NativeActivity);
-type FocusFn = unsafe extern "C" fn(*mut NativeActivity, c_int);
-
-/// The head of `ANativeActivityCallbacks`, up to `onWindowFocusChanged`.
-#[repr(C)]
-struct NativeActivityCallbacks {
-    _on_start: Option<ActivityFn>,
-    on_resume: Option<ActivityFn>,
-    _on_save_instance_state:
-        Option<unsafe extern "C" fn(*mut NativeActivity, *mut usize) -> *mut c_void>,
-    on_pause: Option<ActivityFn>,
-    _on_stop: Option<ActivityFn>,
-    _on_destroy: Option<ActivityFn>,
-    on_window_focus_changed: Option<FocusFn>,
-}
 
 /// `View.SYSTEM_UI_FLAG_*`: hide both bars, keep the layout stable and
 /// full-screen under them, and let a swipe show them only briefly.

@@ -67,7 +67,8 @@ pub struct Config {
     /// directory as fallback) by `crate::project_name::ProjectName`.
     pub name: Option<String>,
     /// When `true`, the render target upscales at integer multiples
-    /// only with letterbox bars filling any leftover window space.
+    /// only with letterbox bars filling any leftover window space; a
+    /// game larger than the window is shrunk to fit it.
     /// When `false` (default) the game fills the window while
     /// preserving aspect ratio, so bars only show on the axis with
     /// extra room.

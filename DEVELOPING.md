@@ -405,8 +405,9 @@ comes back different, an event is missing or out of order, or the game stops
 running after the `error` and `close`.
 
 `tests/web-smoke/graphics.spec.mjs` starts the first game again and fails if
-its canvas has no WebGL 2 context, or if a browser without WebGL 2 shows no
-message that names it.
+its canvas has no WebGL 2 context, if a browser without WebGL 2 shows no
+message that names it, or if a game's own `#version 100` shader doesn't run or
+reads anything but the edge's color past the edge.
 
 It needs node. The first run installs Playwright, `ws` and the browsers under
 `tests/web-smoke/` (the browsers' own system libraries come from

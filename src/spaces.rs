@@ -97,12 +97,19 @@ impl Spaces {
         }
     }
 
-    /// Reads every space of the project behind `vfs`, logging each
-    /// file's problems as a warning, and hands the default's settings to
-    /// `mixer`.
+    /// The spaces of the project behind `vfs`, on `mixer`
+    /// ([`Spaces::read_project`]).
     pub(crate) fn load(vfs: &dyn VirtualFs, mixer: &'static AudioEngine) -> Self {
         let mut spaces = Self::empty(mixer);
-        spaces.default = SpaceFile::read(vfs, FILE);
+        spaces.read_project(vfs);
+        spaces
+    }
+
+    /// Reads every space of the project behind `vfs` into spaces that hold
+    /// none yet, logging each file's problems as a warning, and hands the
+    /// default's settings to the mixer.
+    pub(crate) fn read_project(&mut self, vfs: &dyn VirtualFs) {
+        self.default = SpaceFile::read(vfs, FILE);
         for name in vfs.space_names() {
             if is_reserved(&name) {
                 crate::msg::warn!(
@@ -112,10 +119,9 @@ impl Spaces {
                 continue;
             }
             let file = SpaceFile::read(vfs, &file_of(&name));
-            spaces.named.insert(name, file);
+            self.named.insert(name, file);
         }
-        spaces.hand_over();
-        spaces
+        self.hand_over();
     }
 
     /// [`Spaces::load`], shared.
@@ -125,7 +131,8 @@ impl Spaces {
 
     /// Spaces with only the default, at the engine's defaults, on a test
     /// mixer of their own that nothing renders: for a link with no audio
-    /// device behind it (tests, `nekomata check`).
+    /// device behind it (tests, and `nekomata check`, which then reads the
+    /// project's with [`Spaces::read_project`]).
     #[cfg(desktop)]
     pub(crate) fn headless() -> SharedSpaces {
         let mixer = Box::leak(AudioEngine::boxed());

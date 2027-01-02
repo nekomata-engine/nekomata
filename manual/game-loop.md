@@ -150,7 +150,8 @@ is there twice counts once.
 are a diamond at the bottom right: `BTN1` at the bottom, `BTN2` right, `BTN3` at the
 top, `BTN4` left. `L1` and `R1` are in the top corners, with `L2` and `R2` just
 inside them. A pause button is at the top centre, unless `pause_menu` is `false`, and
-`SELECT` is left of it. Their size follows the short side of the window.
+`SELECT` is left of it. Their size follows the short side of the window, so they are as
+large under a thumb at every [resolution](#another-resolution).
 
 **When they show.** On Android, and in a browser on a phone or tablet, from the first
 frame. In any other browser, also on a laptop with a touch screen, they show from the

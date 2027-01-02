@@ -708,8 +708,11 @@ fn arrow_triangle(c: (f32, f32), dir: (f32, f32), size: f32) -> [Vector2; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Resolution;
     use crate::input::ACTION_COUNT;
+    use crate::render::canvas_backing_size;
     use crate::touch::{FingerTracker, RawTouch};
+    use crate::ui_scale::HIGH_RESOLUTIONS;
 
     /// Every action: the d-pad, BTN1–4, the shoulders and SELECT.
     const ALL: u32 = (1 << ACTION_COUNT) - 1;
@@ -757,6 +760,62 @@ mod tests {
 
     fn centre(r: Rect) -> (f32, f32) {
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    /// The overlay a `game` has on a web page, where the canvas covers a
+    /// `css_w` x `css_h` screen: its layout, and window pixels to one pixel
+    /// of the page.
+    fn on_a_page(css_w: f32, css_h: f32, dpr: f64, game: (f32, f32)) -> (Layout, f32) {
+        let game = Resolution {
+            w: game.0,
+            h: game.1,
+        };
+        let (w, h) = canvas_backing_size(css_w.into(), css_h.into(), dpr, game, (0, 0)).unwrap();
+        let sticks = TouchSticks {
+            left: false,
+            right: true,
+        };
+        let overlay = TouchOverlay::new(ALL, true).with_sticks(sticks);
+        (overlay.layout(w as f32, h as f32), w as f32 / css_w)
+    }
+
+    /// A 320x180 game's controls are the measure: a thumb is as large on
+    /// the screen whatever the game's resolution.
+    #[test]
+    fn a_large_games_controls_are_as_large_on_a_phone_as_a_small_ones_and_in_the_same_places() {
+        const PHONES: [(f32, f32, f64); 3] = [
+            (412.0, 915.0, 2.625),
+            (390.0, 844.0, 3.0),
+            (360.0, 640.0, 1.0),
+        ];
+        for (short, long, dpr) in PHONES {
+            for (css_w, css_h) in [(short, long), (long, short)] {
+                let (small, small_px) = on_a_page(css_w, css_h, dpr, (320.0, 180.0));
+                for (w, h) in HIGH_RESOLUTIONS {
+                    for game in [(w, h), (h, w)] {
+                        let (large, px) = on_a_page(css_w, css_h, dpr, game);
+                        let case = format!("{game:?} on {css_w}x{css_h}");
+                        let same = |a: f32, b: f32| {
+                            assert!((a / px - b / small_px).abs() < 0.5, "{a} and {b}: {case}");
+                        };
+                        for ((button, l), (_, s)) in large.buttons().iter().zip(small.buttons()) {
+                            same(l.x, s.x);
+                            same(l.y, s.y);
+                            same(l.w, s.w);
+                            same(l.h, s.h);
+                            // A finger there in the small game is on the
+                            // same button in the large one.
+                            let (x, y) = centre(*s);
+                            let finger = (x / small_px * px, y / small_px * px);
+                            assert_eq!(large.button_at(finger), Some(*button), "{case}");
+                        }
+                        same(large.stick_radius, small.stick_radius);
+                        same(large.stick_rest.0, small.stick_rest.0);
+                        same(large.stick_rest.1, small.stick_rest.1);
+                    }
+                }
+            }
+        }
     }
 
     fn overlaps(a: Rect, b: Rect) -> bool {

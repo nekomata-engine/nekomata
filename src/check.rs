@@ -231,8 +231,8 @@ fn check_on(
     frames: u32,
     deadline: &Arc<Deadline>,
 ) -> Result<Outcome, Failure> {
-    let mut game =
-        Game::build_with(vfs, true, lua_vm, headless_link, deadline).map_err(Failure::Build)?;
+    let link = |config: &Config| headless_link(config, vfs.as_ref());
+    let mut game = Game::build_with(vfs, true, lua_vm, link, deadline).map_err(Failure::Build)?;
     fail_on_error(&game, 0, deadline)?;
     if quit_requested(&game) {
         return Ok(Outcome::Quit { frame: 0 });
@@ -317,14 +317,16 @@ fn fail_on_error(game: &Game, frame: u32, deadline: &Deadline) -> Result<(), Fai
 }
 
 /// The engine link a check builds the game on: no window, no audio
-/// device, input with nothing held on the game's default bindings, and a save of the check's own,
+/// device, the **spaces** of the project behind `vfs`, input with nothing
+/// held on the game's default bindings, and a save of the check's own,
 /// emptied first, so every check starts as a fresh install would and
 /// none touches the developer's save.
-fn headless_link(config: &Config) -> crate::Result<EngineLink> {
+fn headless_link(config: &Config, vfs: &dyn VirtualFs) -> crate::Result<EngineLink> {
     let id = save_id();
     crate::save::clear_save(&id)
         .map_err(|e| crate::Error::Cli(format!("clearing the check's save: {e}")))?;
     let link = EngineLink::headless(id);
+    link.spaces.borrow_mut().read_project(vfs);
     let bindings = Bindings::resolve(
         &config.default_bindings,
         &Default::default(),
@@ -632,6 +634,70 @@ mod tests {
             );
         }
         assert_eq!(crate::save::read_save(&own).unwrap(), None);
+    }
+
+    #[test]
+    fn a_game_that_switches_to_a_space_of_its_own_passes_on_disk_and_bundled() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_disk = project_in(
+            dir.path(),
+            &[
+                ("main.lua", "function _init() synth.space('cave') end"),
+                ("sends/cave.lua", "return {}"),
+            ],
+        );
+        assert_eq!(check(&on_disk, 1).unwrap(), Outcome::Ran { frames: 1 });
+
+        let bundle = crate::bundle::Bundle::from_project(
+            &dir.path().join("main.lua"),
+            &mut crate::left_out::LeftOut::default(),
+        )
+        .unwrap();
+        let bundled: Rc<dyn VirtualFs> = Rc::new(crate::vfs::BundleBacked::new(bundle));
+        assert_eq!(check(&bundled, 1).unwrap(), Outcome::Ran { frames: 1 });
+    }
+
+    #[test]
+    fn a_space_with_no_file_fails_the_check_naming_the_spaces_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let vfs = project_in(
+            dir.path(),
+            &[
+                ("main.lua", "function _init() synth.space('nope') end"),
+                ("sends/cave.lua", "return {}"),
+            ],
+        );
+        let err = script_error(check(&vfs, 1));
+        assert!(
+            err.contains(
+                "no space `nope`: there is no sends/nope.lua \
+                 (the spaces are sends.lua, sends/cave.lua)"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_check_warns_of_the_problems_in_the_space_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = "return { delay = { time = -1 } }";
+        let vfs = project_in(
+            dir.path(),
+            &[
+                ("main.lua", "function _init() end"),
+                ("sends.lua", bad),
+                ("sends/cave.lua", bad),
+            ],
+        );
+        crate::msg::take_warnings();
+        check(&vfs, 1).unwrap();
+        assert_eq!(
+            crate::msg::take_warnings(),
+            [
+                "sends.lua: `delay.time` is -1, outside 1-2000; using 300",
+                "sends/cave.lua: `delay.time` is -1, outside 1-2000; using 300",
+            ]
+        );
     }
 
     /// Every game in `examples/`: each `.lua` file there, and each

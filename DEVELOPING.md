@@ -642,25 +642,20 @@ The steps:
    touch controls, sound, the pause menu, and that a save survives closing
    the app. Note the phone model and Android version in the release notes.
    (The release workflow only smoke-tests the x86_64 emulator.)
-8. Check that the nine pictures in `docs/images/` that the README and the
-   manual show match the current build, and re-record and commit any stale
-   one on `main`:
+8. Run `just check-images`: it takes the seven screenshots in `docs/images/`
+   again and names those that differ from the current build, and the GIFs whose
+   example or script changed since they were recorded. Look at each one it
+   names, and retake and commit the stale ones on `main`:
+   - a screenshot: `python3 scripts/take_screenshots.py NAME.png`. The script
+     holds the steps for each picture
    - `demo.gif`: `python3 scripts/record_demo_gif.py`, which records one loop of
-     `examples/demoscene.lua`. It needs Linux, and the first lines of
-     `scripts/gif_recorder.py` say what to install
+     `examples/demoscene.lua`
    - `3d.gif`: `python3 scripts/record_3d_gif.py`, which plays the three scenes
-     of the poly3d demo (`site/community/libraries/poly3d`) and records them.
-     It needs the same
-   - `menu.png`: any example's pause menu (Esc)
-   - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
-   - `songs-phrase.png`: `nekomata tools examples/band`, the Song tab on
-     `chorus`, Enter twice to open the `bass` phrase
-   - `sheet.png`: `nekomata tools examples/spr`, the Sheet tab with cell 3 selected
-   - `instruments.png`: `nekomata tools examples/band`, the Instruments tab with `bass` open
-   - `anim.png`: `nekomata tools examples/animation`, the Anim tab with `cat`
-   - `palette-tab.png`: `nekomata tools` on a throwaway copy of `examples/spr`,
-     the Palette tab with slot 2 selected and its hex set to `f0a050`, so the
-     cell preview's cat is dark blue before and ginger after
+     of the poly3d demo (`site/community/libraries/poly3d`) and records them
+
+   All of them need Linux, and the first lines of `scripts/take_screenshots.py`
+   and `scripts/gif_recorder.py` say what to install. Anywhere else, compare the
+   nine pictures with the build by hand.
 
    Look at the local copies: one committed on local `main` isn't on GitHub
    until the release branch is pushed

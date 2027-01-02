@@ -13,7 +13,10 @@ pub fn compile_attr(table: &Table, name: &str, value: &str, strings: &Strings) -
             (u32::from(id), ResValueType::Reference)
         }
         ResAttributeType::String => (strings.id(value) as u32, ResValueType::String),
-        ResAttributeType::Integer => (value.parse()?, ResValueType::IntDec),
+        ResAttributeType::Integer => match value.strip_prefix("0x") {
+            Some(hex) => (u32::from_str_radix(hex, 16)?, ResValueType::IntHex),
+            None => (value.parse()?, ResValueType::IntDec),
+        },
         ResAttributeType::Boolean => match value {
             "true" => (0xffff_ffff, ResValueType::IntBoolean),
             "false" => (0x0000_0000, ResValueType::IntBoolean),

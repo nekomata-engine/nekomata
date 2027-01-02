@@ -205,9 +205,14 @@ fn load(
     let vs_src = vs_bytes
         .map(|bytes| source_text(name, "vertex", bytes))
         .transpose()?;
+    let default_vs = if cfg!(any(web, android, feature = "gles")) {
+        vertex_shader_for(&fs_src)
+    } else {
+        None
+    };
 
     let shader = rl
-        .load_shader_from_memory(thread, vs_src.as_deref(), Some(&fs_src))
+        .load_shader_from_memory(thread, vs_src.as_deref().or(default_vs), Some(&fs_src))
         .map_err(|e| {
             crate::msg::err!("shader '{name}': failed to load: {e}");
             LoadError::DoesNotCompile
@@ -223,6 +228,33 @@ fn load(
         files: SourceFiles::new(vfs, fs_key, vs_key),
         last_uniforms: HashMap::new(),
     })
+}
+
+/// raylib's vertex shader for OpenGL ES 2, whose names a fragment shader of
+/// `#version 100` reads.
+const VERTEX_SHADER_100: &str = "#version 100
+precision highp float;
+attribute vec3 vertexPosition;
+attribute vec2 vertexTexCoord;
+attribute vec4 vertexColor;
+uniform mat4 mvp;
+varying vec2 fragTexCoord;
+varying vec4 fragColor;
+void main() {
+  fragTexCoord = vertexTexCoord;
+  fragColor = vertexColor;
+  gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+";
+
+/// The vertex shader for a game's `fragment` shader that comes without one,
+/// on OpenGL ES 3. `None` is raylib's own, which is `#version 300 es` there,
+/// and both halves of a shader have to be of one version.
+fn vertex_shader_for(fragment: &str) -> Option<&'static str> {
+    let version = fragment
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("#version"))?;
+    (version.trim() == "100").then_some(VERTEX_SHADER_100)
 }
 
 fn source_text(name: &str, stage: &str, bytes: Vec<u8>) -> Result<String, LoadError> {
@@ -352,6 +384,20 @@ mod tests {
             save(file, secs);
             assert!(files.take_change(&vfs), "{file} saved at {secs}");
             assert!(!files.take_change(&vfs), "{file} not saved again");
+        }
+    }
+
+    #[test]
+    fn a_version_100_fragment_shader_gets_a_vertex_shader_of_its_version() {
+        let vertex = vertex_shader_for("// CRT\n#version 100\nprecision mediump float;")
+            .expect("raylib's own is of another version");
+        assert!(vertex.starts_with("#version 100\n"));
+    }
+
+    #[test]
+    fn other_fragment_shaders_get_raylibs_own_vertex_shader() {
+        for source in ["#version 300 es\n", "#version 330\n", "void main() {}"] {
+            assert_eq!(vertex_shader_for(source), None, "{source}");
         }
     }
 

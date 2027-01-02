@@ -56,9 +56,10 @@ required-features = ["synth-bench"]
 default = ["lua55"]
 lua55 = ["mlua/lua55"]
 luajit = ["mlua/luajit"]
-# Build against OpenGL ES 2.0 (GLSL 100) instead of desktop GL 3.3. Used by
-# the linux-aarch64 release for better compat (e.g. Raspberry Pi).
-gles = ["sola-raylib/opengl_es_20"]
+# Build against OpenGL ES 3.0 instead of desktop GL 3.3, as the web and
+# Android always do. Used by the linux-aarch64 release, for boards without
+# desktop GL 3.3 (e.g. Raspberry Pi 4 and 5).
+gles = ["sola-raylib/opengl_es_30"]
 # Android only: crash on purpose when the `debug.nekomata.crash` system
 # property asks, to check crash reports on a device. Never in a game's
 # library; `just build-android --crash-test` turns it on (DEVELOPING.md).
@@ -119,6 +120,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+
+# The web draws with WebGL 2 and Android with OpenGL ES 3.0. On the web the
+# linker has to ask for it too: `MIN_WEBGL_VERSION` in `.cargo/config.toml`.
+[target.'cfg(any(target_os = "emscripten", target_os = "android"))'.dependencies]
+sola-raylib = { version = "6.4.1", features = ["opengl_es_30"] }
 
 # Raw JNI bindings (no code, just the C types) for the Android-only calls
 # into the activity's Java side, such as hiding the system bars.
@@ -241,7 +247,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# nekomata-engine's sola-raylib fork carries six changes upstream lacks:
+# nekomata-engine's sola-raylib fork carries seven changes upstream lacks:
 # - Its raylib submodule clamps the touch point count in the web touch
 #   callback (EmscriptenTouchCallback). Without it, lifting a finger while
 #   more than 8 are down on the web reads past the end of raylib's touch
@@ -258,7 +264,9 @@ panic = "abort"
 #   makes any texture or shader, and `RaylibBuilder::try_build` returns `None`
 #   when the activity is destroyed meanwhile. Without it, a game sent to the
 #   background while it starts crashes (#636).
-# Drop this once a sola-raylib release ships all six.
+# - The `opengl_es_30` feature links on the web and Android, and on Android its
+#   raylib submodule asks for a version 3 context (#738).
+# Drop this once a sola-raylib release ships all seven.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

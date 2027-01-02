@@ -1060,9 +1060,8 @@ release packaging never copies the note.
 - **OpenGL ES 3.0.** Every phone draws with it, as the web does with WebGL 2.
   The manifest says so (`android:glEsVersion`), which only app stores read. On
   a device without it, `android/gles_version.rs` shows a toast and ends the
-  app. To see that on the emulator, `adb root`, `adb shell setprop
-  ro.opengles.version` refuses a second value: start it with
-  `-feature -GLESDynamicVersion` instead, which leaves it at ES 2.
+  app. To see that, start the emulator with
+  `-feature -GLESDynamicVersion`, which leaves it at ES 2.
 - **The `ANativeActivity_onCreate` forwarder.** The NDK glue inside raylib's
   static archive defines it, but a Rust cdylib hides every symbol that comes
   from a static archive. sola-raylib compiles the glue's copy as

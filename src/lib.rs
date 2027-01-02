@@ -117,6 +117,7 @@ mod synth;
 mod touch;
 mod touch_overlay;
 mod tri_batch;
+mod ui_scale;
 mod vfs;
 
 // `tools` don't run on web

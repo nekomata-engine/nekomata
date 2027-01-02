@@ -10,11 +10,22 @@ use super::rows::{BODY_Y, Rows};
 use super::{draw_indicator, item_x_for};
 use crate::palette;
 use crate::palette::Pal;
+use crate::ui_scale::UiScreen;
 use sola_raylib::prelude::*;
 
 pub(super) const CONFIRM_COUNT: usize = 2;
 
 const PROMPT: &str = "Wipe save data and restart the game?";
+
+/// The question, in lines that fit across `screen`. The rows leave room for
+/// two. At one to one it always takes one line, cut off in a narrow game.
+pub(super) fn prompt_lines(screen: UiScreen, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    if screen.is_scaled() {
+        crate::render::wrap_to_width(measure, PROMPT, screen.res.w - 16.0)
+    } else {
+        vec![PROMPT.to_owned()]
+    }
+}
 
 impl PauseMenu {
     pub(super) fn handle_confirm_clear(&mut self, inputs: MenuInputs) -> Option<PauseAction> {
@@ -40,21 +51,24 @@ impl PauseMenu {
         d: &mut D,
         font: &Font,
         rows: Rows,
-        res: crate::config::Resolution,
+        screen: UiScreen,
     ) {
+        let res = screen.res;
         let size = crate::font::MONOGRAM_SIZE as f32;
         let item_x = item_x_for(res);
 
-        let prompt_m = font.measure_text(PROMPT, size, 0.0);
-        let prompt_x = ((res.w - prompt_m.x) * 0.5).round();
-        d.draw_text_ex(
-            font,
-            PROMPT,
-            Vector2::new(prompt_x, BODY_Y),
-            size,
-            0.0,
-            palette::engine_color(Pal::White),
-        );
+        let measure = |text: &str| font.measure_text(text, size, 0.0).x;
+        for (i, line) in prompt_lines(screen, measure).iter().enumerate() {
+            let x = ((res.w - measure(line)) * 0.5).round();
+            d.draw_text_ex(
+                font,
+                line,
+                Vector2::new(x, BODY_Y + i as f32 * size),
+                size,
+                0.0,
+                palette::engine_color(Pal::White),
+            );
+        }
 
         let labels = ["No, cancel", "Yes, clear save data"];
         for (i, text) in labels.iter().enumerate() {

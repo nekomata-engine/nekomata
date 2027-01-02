@@ -99,6 +99,7 @@ game). They are named after the game and the time, such as
 - `nekomata dev` always keeps the last 5 seconds or so of the game in memory. So save
   the GIF after the good moment, not before it. It has about 30 frames per second at
   most, and plays at the speed the game ran, also where the game stuttered.
+- A game larger than 1280x720 isn't recorded. Screenshots work at every resolution.
 - `nekomata run` and exported games don't record, because recording costs time in each
   frame.
 

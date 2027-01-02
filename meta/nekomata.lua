@@ -39,8 +39,8 @@ function _config() end
 ---@field pixel_perfect? boolean true = only whole-number scales, with bars around the game (default false). false = any scale that fits the window while preserving aspect ratio
 ---@field game_id? string  reverse-DNS identifier (e.g. "com.you.mygame"), required for save/load
 ---@field icon? integer  the sprite used as the window icon, by its index (default: the Nekomata cat). 1-based into sprites.png, as in gfx.spr
----@field game_width? number  game render width in pixels (default 320). Tested range 160..640
----@field game_height? number  game render height in pixels (default 180). Tested range 90..360
+---@field game_width? number  game render width in pixels (default 320). Supported up to 3840, or 2160 in an upright game
+---@field game_height? number  game render height in pixels (default 180). Supported up to 2160, or 3840 in an upright game
 ---@field sprite_size? integer  side length, in pixels, of one cell in sprites.png (default 16). Drives gfx.spr indexing, the sheet editor's grid, and the window-icon slicer. sprites.png must be a multiple of this value on both axes. Keep sprites.png within 8192px on each axis: GPUs cap texture size (often 8192 on web and older hardware), and sprites past the limit render as black squares. Lay many frames out as a grid of rows, not one very wide row; the engine warns at load when a sheet is too large.
 ---@field pause_menu? boolean  false = no built-in pause menu, so the game can have its own (default true). true = the engine handles Esc/P/Enter/Start, and Back on Android, to open it; false = those keys flow through to user code. With it off you also give up keyboard remap UI, the Input Tester, and gamepad-driven menu nav. `neko.menu_item` registrations no longer render. Suitable for keyboard-driven prototypes.
 ---@field initial_fullscreen? boolean  true = fullscreen on a player's first run (default false: a window). Only the default: once the player toggles fullscreen, their saved choice wins.

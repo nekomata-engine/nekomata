@@ -50,6 +50,7 @@ use crate::settings::Settings;
 use crate::shown_actions::ShownActions;
 #[cfg(test)]
 use crate::touch_overlay::OverlayPresses;
+use crate::ui_scale::UiScreen;
 use inputs::{
     CaptureInputs, KeyConfigInputs, MenuInputs, PadConfigInputs, QueuedKeys, pad_config_inputs,
     read_inputs, snapshot_tester,
@@ -235,6 +236,7 @@ impl PauseMenu {
             settings,
             maps,
             menu_items,
+            screen,
         } = frame;
         let CaptureInputs { kc, pc } = cap;
         // Backspace acts as a toggle (back out one level), except in
@@ -305,7 +307,7 @@ impl PauseMenu {
             };
         }
 
-        let inputs = self.pick_tapped_row(inputs, menu_items.len());
+        let inputs = self.pick_tapped_row(inputs, menu_items.len(), screen);
         match self.view {
             View::Top => self.handle_top(inputs, menu_items),
             View::SettingsMenu => self.handle_settings_menu(inputs, settings),
@@ -323,7 +325,12 @@ impl PauseMenu {
     /// Clear Save's "Yes" only gets selected by its first tap, and the
     /// next one confirms: it sits where Clear Save Data was, so a double
     /// tap there would otherwise wipe the save.
-    fn pick_tapped_row(&mut self, inputs: MenuInputs, menu_item_count: usize) -> MenuInputs {
+    fn pick_tapped_row(
+        &mut self,
+        inputs: MenuInputs,
+        menu_item_count: usize,
+        screen: UiScreen,
+    ) -> MenuInputs {
         let Some(y) = inputs.tap_y else {
             return inputs;
         };
@@ -334,7 +341,8 @@ impl PauseMenu {
             View::ConfirmClearSave => &mut self.confirm_selected,
             View::InputTester | View::KeyConfig | View::PadConfig => return inputs,
         };
-        let row = Rows::of(self.view, menu_item_count).and_then(|rows| rows.at(y));
+        let row =
+            Rows::of(self.view, menu_item_count).and_then(|rows| rows.at(screen.y_of_game(y)));
         let Some(row) = row else {
             return inputs;
         };
@@ -384,18 +392,23 @@ impl PauseMenu {
         frame: PauseFrame<'_>,
         gamepad_family: GamepadFamily,
         hint: HintSource,
-        res: crate::config::Resolution,
     ) {
         let PauseFrame {
             settings,
             maps,
             menu_items,
+            screen,
         } = frame;
+        let UiScreen { scale, res } = screen;
+        // One pixel more each way: the screen can end inside its last one.
+        // The edge cuts off the rest.
+        let d = &mut screen.begin(d);
+        let past_edge = i32::from(scale > 1);
         d.draw_rectangle(
             0,
             0,
-            res.w as i32,
-            res.h as i32,
+            res.w as i32 + past_edge,
+            res.h as i32 + past_edge,
             palette::engine_color(Pal::Black).alpha(0.8),
         );
         let border_padding = 4.0;
@@ -438,7 +451,7 @@ impl PauseMenu {
                 self.draw_settings_menu(d, font, settings, rows, res)
             }
             (View::InputMenu, Some(rows)) => self.draw_input_menu(d, font, rows, res),
-            (View::ConfirmClearSave, Some(rows)) => self.draw_confirm_clear(d, font, rows, res),
+            (View::ConfirmClearSave, Some(rows)) => self.draw_confirm_clear(d, font, rows, screen),
             (View::InputTester, _) => {
                 self.draw_input_tester(d, font, maps, gamepad_family, BODY_Y, res)
             }
@@ -557,9 +570,11 @@ fn draw_indicator<D: RaylibDraw>(d: &mut D, time: f32, item_x: f32, center_y: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Resolution;
     use crate::input::{
         ACTION_BTN1, ACTION_BTN2, ACTION_L1, ACTION_LEFT, ACTION_R1, ACTION_SELECT,
     };
+    use crate::ui_scale::HIGH_RESOLUTIONS;
     use input_menu::INPUT_ITEM_TEST;
     use settings_menu::{SETTINGS_ITEM_FULLSCREEN, SETTINGS_ITEM_INPUT, SETTINGS_ITEM_MUSIC};
     use top::{item_clear, item_quit, item_reset, item_settings, top_count};
@@ -663,6 +678,7 @@ mod tests {
             settings: s,
             maps: Maps::new(k, p),
             menu_items,
+            screen: UiScreen::of(Resolution::DEFAULT),
         }
     }
 
@@ -1205,6 +1221,7 @@ mod tests {
                 settings: &s,
                 maps: Maps::of(bindings),
                 menu_items: &[],
+                screen: UiScreen::of(Resolution::DEFAULT),
             };
             let cap = CaptureInputs {
                 kc,
@@ -1279,6 +1296,7 @@ mod tests {
                 settings: &s,
                 maps: Maps::of(&bindings),
                 menu_items: &[],
+                screen: UiScreen::of(Resolution::DEFAULT),
             };
             m.update_with(btn1(), frame, CaptureInputs::default(), 0.016);
             assert_eq!(m.view, View::PadConfig);
@@ -2004,6 +2022,86 @@ mod tests {
         let tap = tap_row(&m, 0);
         assert_eq!(step(&mut m, &s, &k, tap), Some(PauseAction::Resume));
         assert!(!m.open);
+    }
+
+    /// Taps the middle of Settings as it is drawn in a `w` x `h` game.
+    #[test]
+    fn a_tap_chooses_the_row_under_it_at_every_resolution() {
+        let s = Settings::default();
+        let k = Keymap::default();
+        let p = PadMap::default();
+        for ((w, h), y) in HIGH_RESOLUTIONS.into_iter().zip([232.0, 348.0, 696.0]) {
+            for res in [Resolution { w, h }, Resolution { w: h, h: w }] {
+                let mut m = PauseMenu::default();
+                step(&mut m, &s, &k, toggle());
+                let tap = MenuInputs {
+                    tap_y: Some(y),
+                    ..Default::default()
+                };
+                let frame = PauseFrame {
+                    screen: UiScreen::of(res),
+                    ..frame(&s, &k, &p, &[])
+                };
+                m.update_with(tap, frame, CaptureInputs::default(), 0.016);
+                assert_eq!(m.view, View::SettingsMenu, "{res:?}");
+            }
+        }
+    }
+
+    /// Everything the menu draws whose size depends on its content, in the
+    /// font it is drawn in.
+    #[test]
+    fn every_screen_fits_at_high_resolutions() {
+        let font = crate::font::bundled_for_measuring();
+        let size = crate::font::MONOGRAM_SIZE as f32;
+        let measure = |text: &str| font.measure_text(text, size, 0.0).x;
+        let actions = ShownActions::default();
+        let bound: Vec<(&str, &str)> = actions.iter().map(|(_, n)| (n, "Backslash")).collect();
+        for (w, h) in HIGH_RESOLUTIONS {
+            for res in [Resolution { w, h }, Resolution { w: h, h: w }] {
+                let screen = UiScreen::of(res);
+                let ui = screen.res;
+                for view in [
+                    View::Top,
+                    View::SettingsMenu,
+                    View::InputMenu,
+                    View::ConfirmClearSave,
+                ] {
+                    let count = crate::menu_items::MENU_ITEM_LIMIT;
+                    let bottom = Rows::of(view, count).unwrap().bottom();
+                    assert!(bottom <= ui.h - 4.0, "{view:?} in {res:?}: {bottom}");
+                }
+                let prompt = confirm_clear::prompt_lines(screen, measure);
+                assert_eq!(
+                    prompt.join(" "),
+                    "Wipe save data and restart the game?",
+                    "{res:?}"
+                );
+                for line in &prompt {
+                    assert!(measure(line) <= ui.w - 8.0, "{line:?} in {res:?}");
+                }
+                let prompt_bottom = BODY_Y + size * prompt.len() as f32;
+                let first = Rows::of(View::ConfirmClearSave, 0).unwrap().y(0);
+                assert!(prompt_bottom <= first, "{res:?}");
+                assert!(
+                    input_tester::shows_every_action(&actions, ui, measure),
+                    "{res:?}"
+                );
+                for hints in [key_config::HINTS, pad_config::HINTS] {
+                    let list = grid::CaptureScreen {
+                        ask: "Press button for",
+                        short_ask: "Button",
+                        rows: &bound,
+                        focus: 0,
+                        hints,
+                    };
+                    assert!(list.grid(BODY_Y, ui, measure).shows_all(), "{res:?}");
+                    for line in hints.lines(ui, measure) {
+                        assert!(measure(line) <= ui.w - 8.0, "{line:?} in {res:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

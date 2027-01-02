@@ -101,7 +101,7 @@ pub(super) fn shorten(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> 
 
 /// One Key Config / Pad Config screen: the prompt, one "NAME: binding"
 /// row per action shown with the action awaiting input highlighted, and the
-/// hotkey footer (`footer` on one line when it fits, else `stacked`).
+/// hotkey footer.
 pub(super) struct CaptureScreen<'a> {
     /// What the screen asks for: `Press key for`.
     pub ask: &'a str,
@@ -111,9 +111,45 @@ pub(super) struct CaptureScreen<'a> {
     pub rows: &'a [(&'a str, &'a str)],
     /// The row of the action awaiting input.
     pub focus: usize,
-    pub footer: &'a str,
-    pub stacked: &'a [&'a str],
+    pub hints: Hints,
 }
+
+/// A capture screen's hotkeys: on one line when it fits, else `stacked`.
+#[derive(Clone, Copy)]
+pub(super) struct Hints {
+    pub one_line: &'static str,
+    pub stacked: &'static [&'static str],
+}
+
+impl Hints {
+    fn fit_one_line(self, res: Resolution, measure: impl Fn(&str) -> f32) -> bool {
+        measure(self.one_line) + 16.0 <= res.w
+    }
+
+    /// The lines to draw, from [`Hints::top`] down, [`HINT_LINE_H`] apart.
+    pub fn lines(self, res: Resolution, measure: impl Fn(&str) -> f32) -> Vec<&'static str> {
+        if self.fit_one_line(res, measure) {
+            vec![self.one_line]
+        } else {
+            self.stacked.to_vec()
+        }
+    }
+
+    fn top(self, res: Resolution, measure: impl Fn(&str) -> f32) -> f32 {
+        if self.fit_one_line(res, measure) {
+            return res.h - SIZE - 8.0;
+        }
+        let n = self.stacked.len() as f32;
+        res.h - (SIZE * n + 2.0 * (n - 1.0)) - 4.0
+    }
+}
+
+/// Text height of the menu's font.
+const SIZE: f32 = crate::font::MONOGRAM_SIZE as f32;
+/// From one stacked hint to the next.
+const HINT_LINE_H: f32 = SIZE + 2.0;
+/// From one action's row to the next.
+const ROW_H: f32 = SIZE + 2.0;
 
 impl CaptureScreen<'_> {
     /// The question, on a screen `width` wide.
@@ -140,6 +176,18 @@ impl CaptureScreen<'_> {
             })
             .collect()
     }
+
+    /// Where the rows go, on a screen whose prompt is at height `y`: they
+    /// fill whatever height the hints leave.
+    pub(super) fn grid(&self, y: f32, res: Resolution, measure: impl Fn(&str) -> f32) -> ListGrid {
+        let rows = self.row_texts(list_width(res), &measure);
+        ListGrid::new(
+            rows.len(),
+            rows_between(list_top(y), self.hints.top(res, &measure) - 2.0, ROW_H),
+            cols_across(list_width(res), widest(&rows, &measure), COL_GAP),
+            self.focus,
+        )
+    }
 }
 
 pub(super) fn draw_capture_screen<D: RaylibDraw>(
@@ -149,56 +197,32 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
     y: f32,
     res: Resolution,
 ) {
-    let size = crate::font::MONOGRAM_SIZE as f32;
-    let line_h = size + 2.0;
+    let size = SIZE;
     let color = palette::engine_color(Pal::White);
 
     let measure = |text: &str| font.measure_text(text, size, 0.0).x;
+    let centred = |text: &str| ((res.w - measure(text)) * 0.5).round();
     let prompt = screen.prompt(res.w, measure);
-    let prompt_m = font.measure_text(&prompt, size, 0.0);
-    let prompt_x = ((res.w - prompt_m.x) * 0.5).round();
-    d.draw_text_ex(font, &prompt, Vector2::new(prompt_x, y), size, 0.0, color);
-
-    // Footer first: the list fills whatever height it leaves. At the
-    // default 320-wide game it fits on one line; at narrower configs
-    // (vertical or sub-default widths) it stacks vertically so the
-    // hotkeys stay readable instead of clipping off-screen.
-    let footer_w = font.measure_text(screen.footer, size, 0.0).x;
-    let footer_top = if footer_w + 16.0 <= res.w {
-        let footer_y = res.h - size - 8.0;
-        let footer_x = ((res.w - footer_w) * 0.5).round();
-        d.draw_text_ex(
-            font,
-            screen.footer,
-            Vector2::new(footer_x, footer_y),
-            size,
-            0.0,
-            color,
-        );
-        footer_y
-    } else {
-        let n = screen.stacked.len() as f32;
-        let stacked_h = size * n + 2.0 * (n - 1.0);
-        let top = res.h - stacked_h - 4.0;
-        let mut fy = top;
-        for line in screen.stacked {
-            let m = font.measure_text(line, size, 0.0);
-            let fx = ((res.w - m.x) * 0.5).round();
-            d.draw_text_ex(font, line, Vector2::new(fx, fy), size, 0.0, color);
-            fy += size + 2.0;
-        }
-        top
-    };
-
-    let list_top = y + line_h * 1.5;
-    let rows = screen.row_texts(list_width(res), measure);
-    let widest = rows.iter().map(|row| measure(row)).fold(0.0_f32, f32::max);
-    let grid = ListGrid::new(
-        rows.len(),
-        rows_between(list_top, footer_top - 2.0, line_h),
-        cols_across(list_width(res), widest, COL_GAP),
-        screen.focus,
+    d.draw_text_ex(
+        font,
+        &prompt,
+        Vector2::new(centred(&prompt), y),
+        size,
+        0.0,
+        color,
     );
+
+    let mut hint_y = screen.hints.top(res, measure);
+    for line in screen.hints.lines(res, measure) {
+        let at = Vector2::new(centred(line), hint_y);
+        d.draw_text_ex(font, line, at, size, 0.0, color);
+        hint_y += HINT_LINE_H;
+    }
+
+    let list_top = list_top(y);
+    let rows = screen.row_texts(list_width(res), measure);
+    let widest = widest(&rows, measure);
+    let grid = screen.grid(y, res, measure);
     let total_w = widest * grid.cols as f32 + COL_GAP * (grid.cols as f32 - 1.0);
     let left = ((res.w - total_w) * 0.5).round();
     for (i, row) in rows.iter().enumerate() {
@@ -206,7 +230,7 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
             continue;
         };
         let x = left + col as f32 * (widest + COL_GAP);
-        let ry = list_top + r as f32 * line_h;
+        let ry = list_top + r as f32 * ROW_H;
         // Highlight the row awaiting input so the eye snaps to it
         // without parsing the prompt.
         if i == screen.focus {
@@ -214,12 +238,21 @@ pub(super) fn draw_capture_screen<D: RaylibDraw>(
                 x as i32 - 4,
                 ry as i32 - 1,
                 widest as i32 + 8,
-                line_h as i32,
+                ROW_H as i32,
                 color.alpha(0.25),
             );
         }
         d.draw_text_ex(font, row, Vector2::new(x, ry), size, 0.0, color);
     }
+}
+
+/// Top of a capture screen's list, under the prompt at height `y`.
+fn list_top(y: f32) -> f32 {
+    y + ROW_H * 1.5
+}
+
+fn widest(rows: &[String], measure: impl Fn(&str) -> f32) -> f32 {
+    rows.iter().map(|row| measure(row)).fold(0.0, f32::max)
 }
 
 /// How many `line_h` rows fit between `top` and `bottom`.
@@ -283,8 +316,10 @@ mod tests {
             short_ask: "Key",
             rows,
             focus: 0,
-            footer: "",
-            stacked: &[],
+            hints: Hints {
+                one_line: "",
+                stacked: &[],
+            },
         }
     }
 

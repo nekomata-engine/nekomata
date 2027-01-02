@@ -18,13 +18,21 @@ use super::PauseAction;
 use super::PauseMenu;
 use super::View;
 use super::capture;
-use super::grid::{CaptureScreen, draw_capture_screen};
+use super::grid::{CaptureScreen, Hints, draw_capture_screen};
 use super::inputs::{MenuInputs, PadConfigInputs};
 use crate::input::{GamepadFamily, button_label};
 use crate::pad_map::PadMap;
 use crate::palette;
 use crate::palette::Pal;
 use sola_raylib::prelude::*;
+
+/// Guide is silently refused by the capture; the hints name the useful
+/// gestures rather than the rejected ones. A stick click (L3 or R3) undoes
+/// like BKSP, and Start on the gamepad resets (parallels keyboard DEL).
+pub(super) const HINTS: Hints = Hints {
+    one_line: "ESC CANCEL  -  BKSP/L3 UNDO  -  DEL/START RESET",
+    stacked: &["ESC CANCEL", "BKSP/L3 UNDO", "DEL/START RESET"],
+};
 
 impl PauseMenu {
     pub(super) fn handle_pad_config(
@@ -99,17 +107,12 @@ impl PauseMenu {
                 (name, bound)
             })
             .collect();
-        // Guide is silently refused by the capture; the footer
-        // documents the useful gestures rather than the rejected ones.
-        // A stick click (L3 or R3) undoes like BKSP, and Start on the
-        // gamepad resets (parallels keyboard DEL).
         let screen = CaptureScreen {
             ask: "Press button for",
             short_ask: "Button",
             rows: &rows,
             focus: self.actions.position(state.action_index),
-            footer: "ESC CANCEL  -  BKSP/L3 UNDO  -  DEL/START RESET",
-            stacked: &["ESC CANCEL", "BKSP/L3 UNDO", "DEL/START RESET"],
+            hints: HINTS,
         };
         draw_capture_screen(d, font, screen, y, res);
     }

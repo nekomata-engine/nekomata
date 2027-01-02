@@ -83,9 +83,9 @@ pub struct Config {
     /// Game render dimensions, defaulting to 320x180. Set via
     /// `_config().game_width` / `game_height`. The internal RT is
     /// sized to this; the window upscales to fit, preserving aspect
-    /// ratio. Tested range is roughly 160..640 on either axis;
-    /// pause-menu and tools UI may overflow or look sparse outside
-    /// that band.
+    /// ratio. Supported from about 320x180 up to 3840x2160, in either
+    /// orientation. The engine's own interface grows with it above 640
+    /// pixels a side ([`crate::ui_scale`]).
     pub resolution: Resolution,
     /// Side length, in pixels, of one cell in `sprites.png`. Defaults
     /// to 16. Set via `_config().sprite_size`. Drives `gfx.spr`

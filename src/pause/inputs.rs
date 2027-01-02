@@ -235,6 +235,8 @@ pub struct PauseFrame<'a> {
     pub settings: &'a crate::settings::Settings,
     pub maps: Maps<'a>,
     pub menu_items: &'a [String],
+    /// The screen the menu is laid out on.
+    pub screen: crate::ui_scale::UiScreen,
 }
 
 /// Reads the navigation inputs once per frame. Face buttons are

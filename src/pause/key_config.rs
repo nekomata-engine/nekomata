@@ -9,7 +9,7 @@ use super::PauseAction;
 use super::PauseMenu;
 use super::View;
 use super::capture;
-use super::grid::{CaptureScreen, draw_capture_screen};
+use super::grid::{CaptureScreen, Hints, draw_capture_screen};
 use super::inputs::{KeyConfigInputs, MenuInputs};
 use crate::keymap::{self, Keymap};
 use crate::palette;
@@ -57,6 +57,11 @@ pub(super) fn is_reserved_key(k: KeyboardKey) -> bool {
             | KeyboardKey::KEY_F12
     )
 }
+
+pub(super) const HINTS: Hints = Hints {
+    one_line: "ESC CANCEL  -  BKSP UNDO  -  DEL RESET",
+    stacked: &["ESC CANCEL", "BKSP UNDO", "DEL RESET"],
+};
 
 impl PauseMenu {
     pub(super) fn handle_key_config(
@@ -138,8 +143,7 @@ impl PauseMenu {
             short_ask: "Key",
             rows: &rows,
             focus: self.actions.position(state.action_index),
-            footer: "ESC CANCEL  -  BKSP UNDO  -  DEL RESET",
-            stacked: &["ESC CANCEL", "BKSP UNDO", "DEL RESET"],
+            hints: HINTS,
         };
         draw_capture_screen(d, font, screen, y, res);
     }

@@ -1,7 +1,8 @@
 # Song editor
 
-The Song tab of the [tools window](tools.md) writes the song files under `songs/`,
-which a game plays with [`song`](songs.md). It has two screens. The **arrangement
+The song editor is a tracker, à la Dirtywave M8. It is the Song tab of the
+[tools window](tools.md), and it writes the song files under `songs/`, which a game
+plays with [`song`](songs.md). It has two screens. The **arrangement
 screen** lays out the song: which chain each track plays, and which phrases each
 chain holds. The **phrase screen** shows one phrase, step by step.
 

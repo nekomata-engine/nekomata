@@ -1,7 +1,7 @@
 # Ideas
 
 Features relevant for a basic 2D game engine (arcade, action, simple RPG, raycaster, racing).
-It can also draw simple 3D: the engine draws a **Triangle batch**, and Lua does the maths (ADR 0045).
+It can also draw low-poly 3D: the engine draws a **Triangle batch**, and Lua does the maths (ADR 0045).
 Terms follow `GLOSSARY.md`.
 
 ## Rust engine features

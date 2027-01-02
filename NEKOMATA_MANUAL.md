@@ -1,10 +1,10 @@
-<img alt="Nekomata Engine logo - Rapid 2D Prototyping" src="https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/card-logo.png" />
+<img alt="Nekomata Engine logo - Rapid 2D Game Dev" src="https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/card-logo.png" />
 
-# Nekomata - Simple 2D Game Engine for Rapid Prototyping
+# Nekomata manual
 
-Nekomata is a 2D game engine for making pixel art games in **Lua** 5.5. It features
-live reload, single-command cross-platform export, and a pause menu with input
-remapping built in.
+Nekomata is a 2D engine for making pixel-art games in **Lua**, with live reload, a
+synth, a tracker and low-poly 3D. One command exports your game to Linux, macOS,
+Windows, the web and Android.
 
 **Links:** [GitHub](https://github.com/nekomata-engine/nekomata)
 
@@ -24,7 +24,7 @@ remapping built in.
 - [Graphics](manual/graphics.md): Shapes, sprites, images, text and the camera, with `gfx`.
 - [Palettes](manual/palettes.md): Your own colors, and recoloring the art.
 - [Fonts](manual/fonts.md): Using your own font for the game's text.
-- [3D](manual/3d.md): Drawing simple 3D with `gfx.tri_batch`.
+- [3D](manual/3d.md): Drawing low-poly 3D with `gfx.tri_batch`.
 - [Animation](manual/animation.md): Playing sprite animations, with `anim`.
 - [Effects](manual/effects.md): Hitstop, screen shake, flash and slow-mo, with `effect`.
 - [Shaders](manual/shaders.md): Changing the finished picture with GLSL.

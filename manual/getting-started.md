@@ -113,7 +113,13 @@ Where to go from here:
   toggle, and keyboard and gamepad remapping for that game.
 - **Save data.** One function saves the game's state as a Lua table, and one loads
   it. See [Saves and menu](saves-and-menu.md).
-- **Small, fixed API.** It doesn't do everything. It has what a 2D game needs.
+- **Synth and tracker.** You can make the sound effects and the music of your game
+  without using another program. See [Synth](synth.md) and
+  [Song editor](song-editor.md).
+- **Low-poly 3D.** You can draw 3D scenes together with your sprites. See
+  [3D](3d.md).
+- **An API that fits in one page.** You can look up every function in the
+  [cheatsheet](cheatsheet.md).
 - **Limits on purpose.** The default resolution is 320x180, the default sprite grid
   is 16x16, and sprites come from a single `sprites.png`.
 - **Works with coding agents.** Every project carries guidance for them, and you
@@ -128,16 +134,13 @@ record `.wav` files.
 
 ## Goals and non-goals
 
-Nekomata is for making prototypes of 2D pixel-art games quickly, in Lua. It fits if
-you want to try out an idea, if you're new to game programming, if you've hit
-Pico-8's token limit, or if you want something simpler than Love2D.
+You can use Nekomata to try an idea quickly, then keep working on the same code
+until the game is finished. It's a good fit if you're new to game programming, if
+you've hit Pico-8's token limit, or if you want something simpler than Love2D.
 
-A 2D game can also draw simple 3D, with a [triangle batch](3d.md). There are no
-lights, model files or 3D physics.
-
-It is **not** a fantasy console or a replacement for Love2D. Games export to
-Android, but Nekomata isn't built for touch-first mobile games, for VR, or for
-medium-to-large polished games.
+It's not a fantasy console and it doesn't replace Love2D. It's not the right
+engine for big games, 3D games (there are no lights or physics), VR, or mobile
+games made only for touch.
 
 **Why Lua:** it is small, widely used in game tools, and powerful enough for a whole
 game.

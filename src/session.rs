@@ -306,6 +306,8 @@ struct Session {
     image_textures: ImageTextures,
     /// Draws `gfx.tri_batch`, with a shader it loads at the first batch.
     triangles: TriangleRenderer,
+    #[cfg(feature = "proto3d")]
+    scene3d: crate::proto3d::Scene3d,
     /// Holds the mouse inside the game view when the game asks.
     mouse_grab: crate::mouse_grab::MouseGrab,
     /// The **game** this session runs. Its engine link owns the active
@@ -494,6 +496,8 @@ impl Session {
             sprites,
             image_textures,
             triangles: TriangleRenderer::default(),
+            #[cfg(feature = "proto3d")]
+            scene3d: Default::default(),
             font,
             screen_pixels: None,
             screen_px_used: std::cell::Cell::new(false),
@@ -875,6 +879,36 @@ impl Boot {
     }
 }
 
+#[cfg(feature = "proto3d")]
+impl Session {
+    /// Gives the render target the size the game asked for, and starts R3D
+    /// again, because its own targets have a fixed size.
+    fn resize_for_proto3d(&mut self) {
+        let Some((w, h)) = self.scene3d.pending_size.take() else {
+            return;
+        };
+        self.scene3d = Default::default();
+        self.game.set_resolution(w, h);
+        self.rt = self
+            .rl
+            .load_render_texture(&self.thread, w as u32, h as u32)
+            .expect("a render target");
+        self.rt
+            .texture()
+            .set_texture_filter(&self.thread, TextureFilter::TEXTURE_FILTER_POINT);
+        #[cfg(desktop)]
+        {
+            self.rl.set_window_min_size(w, h);
+            self.rl.set_window_size(w, h);
+            let monitor = sola_raylib::window::get_current_monitor();
+            let free_w = sola_raylib::window::get_monitor_width(monitor) - w;
+            let free_h = sola_raylib::window::get_monitor_height(monitor) - h;
+            self.rl
+                .set_window_position(free_w.max(0) / 2, free_h.max(0) / 2);
+        }
+    }
+}
+
 impl Session {
     /// Runs a single frame. Returns false when the user has closed the
     /// window (only meaningful on native — browsers handle close themselves).
@@ -898,6 +932,8 @@ impl Session {
 
         #[cfg(web)]
         self.fit_canvas_to_css_box();
+        #[cfg(feature = "proto3d")]
+        self.resize_for_proto3d();
 
         // Logs gamepad connect / disconnect once each, so a misdetected
         // controller (e.g. Switch Pro showing as "Wireless Gamepad" and
@@ -1670,6 +1706,10 @@ impl Session {
             sprites,
             image_textures,
             triangles,
+            #[cfg(feature = "proto3d")]
+            scene3d,
+            #[cfg(feature = "proto3d")]
+            vfs,
             screen_pixels,
             font,
             show_debug,
@@ -1698,6 +1738,16 @@ impl Session {
             last_error,
         } = game.frame();
         camera.set(Camera::default());
+        #[cfg(feature = "proto3d")]
+        let scene3d_target = nekomata_proto3d::Target {
+            fbo: rt.id,
+            texture: rt.texture.id,
+            size: (res.w as i32, res.h as i32),
+        };
+        #[cfg(feature = "proto3d")]
+        scene3d.frame();
+        #[cfg(feature = "proto3d")]
+        let scene3d = std::cell::RefCell::new(scene3d);
         let mut d_rt = rl.begin_texture_mode(thread, rt);
         // Keep the RT's alpha opaque while drawing into it so alpha
         // values blend the way they do in an art tool.
@@ -2325,6 +2375,14 @@ impl Session {
                             ("camera", set_camera),
                         ],
                     )?;
+
+                    // R3D leaves plain alpha blending, and its own depth in
+                    // the render target, which would hide a batch after it.
+                    #[cfg(feature = "proto3d")]
+                    crate::proto3d::bind(lua, scope, &scene3d, vfs, scene3d_target, || {
+                        begin_rt_blend();
+                        triangles.borrow_mut().start_frame();
+                    })?;
 
                     draw_fn.call::<()>(dt)?;
                     Ok(())

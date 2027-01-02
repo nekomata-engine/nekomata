@@ -71,8 +71,15 @@ synth-bench = []
 # `nekomata-synth-bench --headroom` can count how many voices a machine
 # plays (`just bench-headroom`). Never in a game's runtime.
 voice-headroom = ["synth-bench"]
+# Throwaway (#735): R3D and the `g3d` table of the 3D prototype.
+proto3d = ["dep:nekomata-proto3d"]
+
+[workspace]
+members = ["proto3d"]
+exclude = ["editors/zed", "vendor"]
 
 [dependencies]
+nekomata-proto3d = { path = "proto3d", optional = true }
 # Views a Plaits part's float work buffer as the 16-bit samples of the
 # particle model's diffuser, without unsafe code.
 bytemuck = "1"

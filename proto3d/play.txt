@@ -1,0 +1,25 @@
+nekomata's 3D prototype, step 1 (Linux, x86-64)
+
+Start one of these from a terminal, or with a double click:
+
+  ./play.sh            the ticket's scene, 1280x720
+  ./goal-1080p.sh      the goal scene at 1920x1080, vsync off: read the frame time
+  ./goal-720p.sh       the same at 1280x720
+
+The top right corner shows the time of a frame, the triangles, and what draws them.
+Check that last line first: it must name your graphics card. If it says "llvmpipe",
+the processor draws, and the times mean nothing. On a laptop with two cards, try
+"prime-run ./goal-1080p.sh" or "DRI_PRIME=1 ./goal-1080p.sh" for the second one.
+
+The goal is 16.7 ms or less (60 FPS). Let it run for half a minute, plugged in.
+
+  G  goal scene / ticket's scene      L  lamps' shadows
+  M  10 more foxes, up to 100         K  sky
+  N  next animation                   T  2D and tri_batch before and after the scene
+  V  vsync                            C  the camera turns
+  R  resolution                       X  the 3D scene
+  A  smooth edges: off, FXAA, SMAA    H  this text
+  U  sun's shadows                    Alt+Enter  fullscreen
+
+It needs OpenGL 3.3 and glibc 2.35 or newer (Ubuntu 22.04, Fedora 36, Debian 12).
+Who made what: CREDITS.md.

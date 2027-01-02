@@ -406,6 +406,18 @@ impl Game {
         &self.config
     }
 
+    /// Another game resolution, for the 3D prototype's key.
+    #[cfg(feature = "proto3d")]
+    pub(crate) fn set_resolution(&mut self, w: i32, h: i32) {
+        self.config.resolution.w = w as f32;
+        self.config.resolution.h = h as f32;
+        let neko = self.lua.globals().get::<mlua::Table>("neko");
+        if let Ok(neko) = neko {
+            let _ = neko.set("GAME_W", w);
+            let _ = neko.set("GAME_H", h);
+        }
+    }
+
     /// The engine handles the game's Lua APIs close over.
     pub(crate) fn link(&self) -> &EngineLink {
         &self.link

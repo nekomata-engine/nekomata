@@ -204,6 +204,17 @@ impl Bundle {
             }
         }
 
+        let models_dir = root.join("models");
+        if cfg!(feature = "proto3d") && models_dir.is_dir() {
+            for entry in std::fs::read_dir(&models_dir)?.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e == "glb") {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    bundle.add_file(format!("models/{name}"), &p, left_out)?;
+                }
+            }
+        }
+
         let shaders_dir = root.join("shaders");
         if shaders_dir.is_dir() {
             for entry in std::fs::read_dir(&shaders_dir)?.flatten() {

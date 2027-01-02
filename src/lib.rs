@@ -97,6 +97,8 @@ mod players;
 mod portable_stdlib;
 mod preprocess;
 mod project_name;
+#[cfg(feature = "proto3d")]
+mod proto3d;
 mod render;
 mod reset_debounce;
 mod sample;

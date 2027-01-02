@@ -1303,6 +1303,7 @@ dependencies = [
  "libc",
  "lsp-server",
  "mlua",
+ "nekomata-proto3d",
  "p12-keystore",
  "pem",
  "percent-encoding",
@@ -1325,6 +1326,14 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "nekomata-proto3d"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "sola-raylib-sys",
 ]
 
 [[package]]

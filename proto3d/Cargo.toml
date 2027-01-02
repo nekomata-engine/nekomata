@@ -1,0 +1,16 @@
+# Throwaway: R3D and a small C layer over it, for the 3D prototype (#735).
+[package]
+name = "nekomata-proto3d"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+links = "r3d"
+
+[dependencies]
+# R3D calls raylib and the OpenGL functions raylib loaded, so the linker has
+# to see this crate's library before raylib's.
+sola-raylib-sys = "6.4.1"
+
+[build-dependencies]
+cc = "1"

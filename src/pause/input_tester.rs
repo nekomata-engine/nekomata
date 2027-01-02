@@ -9,6 +9,7 @@ use super::PauseMenu;
 use super::grid::{COL_GAP, ListGrid, list_width, min_name_width, rows_between, shorten};
 use super::inputs::{Maps, MenuInputs};
 use crate::bindings::Bindings;
+use crate::config::Resolution;
 use crate::input::{GamepadFamily, binding_columns};
 use crate::palette;
 use crate::palette::Pal;
@@ -127,6 +128,32 @@ fn column_widths(rows: &[TesterRow], measure: impl Fn(&str) -> f32) -> [f32; 3] 
     ]
 }
 
+/// From one row to the next.
+const LINE_H: f32 = crate::font::MONOGRAM_SIZE as f32;
+
+fn footer_y(res: Resolution) -> f32 {
+    res.h - crate::font::MONOGRAM_SIZE as f32 - 4.0
+}
+
+/// How many rows fit between `body_y` and the footer.
+fn rows_fit(body_y: f32, res: Resolution) -> usize {
+    rows_between(body_y, footer_y(res) - 2.0, LINE_H)
+}
+
+/// Whether a menu on a screen of `res` shows all of `actions`, with the
+/// engine's bindings.
+#[cfg(test)]
+pub(super) fn shows_every_action(
+    actions: &ShownActions,
+    res: Resolution,
+    measure: impl Fn(&str) -> f32,
+) -> bool {
+    let mut rows = tester_rows(actions, &Bindings::default(), GamepadFamily::Xbox);
+    let rows_fit = rows_fit(super::BODY_Y, res);
+    let layout = TesterLayout::fit(&mut rows, rows_fit, list_width(res), measure);
+    layout.grid.shows_all() && layout.width() <= list_width(res)
+}
+
 impl PauseMenu {
     pub(super) fn handle_input_tester(&mut self, _inputs: MenuInputs) -> Option<PauseAction> {
         // Action buttons aren't consumed here: they're being tested.
@@ -141,7 +168,7 @@ impl PauseMenu {
         maps: Maps<'_>,
         gamepad_family: GamepadFamily,
         body_y: f32,
-        res: crate::config::Resolution,
+        res: Resolution,
     ) {
         let size = crate::font::MONOGRAM_SIZE as f32;
         let white = palette::engine_color(Pal::White);
@@ -153,7 +180,7 @@ impl PauseMenu {
         let footer = "ESC OR START TO BACK";
         let footer_m = font.measure_text(footer, size, 0.0);
         let footer_x = ((res.w - footer_m.x) * 0.5).round();
-        let footer_y = res.h - size - 4.0;
+        let footer_y = footer_y(res);
         d.draw_text_ex(
             font,
             footer,
@@ -167,14 +194,11 @@ impl PauseMenu {
         // keyboard?" reads at a glance. The rows wrap into side by side
         // blocks when the game is wide enough (two blocks of seven at
         // the default 320x180).
-        let line_h = size;
+        let line_h = LINE_H;
         let mut rows = tester_rows(&self.actions, &maps.bindings, gamepad_family);
-        let layout = TesterLayout::fit(
-            &mut rows,
-            rows_between(body_y, footer_y - 2.0, line_h),
-            list_width(res),
-            |text| font.measure_text(text, size, 0.0).x,
-        );
+        let layout = TesterLayout::fit(&mut rows, rows_fit(body_y, res), list_width(res), |text| {
+            font.measure_text(text, size, 0.0).x
+        });
         let left = ((res.w - layout.width()) * 0.5).round();
         let block_x: Vec<f32> = layout
             .blocks

@@ -404,6 +404,11 @@ connects where nothing listens (port 3538). Each engine fails if a message
 comes back different, an event is missing or out of order, or the game stops
 running after the `error` and `close`.
 
+`tests/web-smoke/graphics.spec.mjs` starts the first game again and fails if
+its canvas has no WebGL 2 context, if a browser without WebGL 2 shows no
+message that names it, or if a game's own `#version 100` shader doesn't run or
+reads anything but the edge's color past the edge.
+
 It needs node. The first run installs Playwright, `ws` and the browsers under
 `tests/web-smoke/` (the browsers' own system libraries come from
 `npx playwright install-deps` on Ubuntu; other distros may lack WebKit's).
@@ -797,8 +802,8 @@ the release commit in the release PR (Release Prep step 13).
   runner. Same glibc floor as the x86_64 build.
 - The Linux aarch64 release is built with the `gles` cargo feature
   (`cargo build --release --features gles`), which builds sola-raylib against
-  OpenGL ES 2.0 instead of desktop GL 3.3 so it runs on boards whose drivers
-  lack GL 3.3 (Raspberry Pi and other ARM SBCs). It needs `libgles-dev`,
+  OpenGL ES 3.0 instead of desktop GL 3.3 so it runs on boards whose drivers
+  lack GL 3.3 (Raspberry Pi 4 and 5 and other ARM SBCs). It needs `libgles-dev`,
   `libglvnd-dev` and `libegl-dev`. A `gles` build loads `_es.fs` shaders first,
   like the web build. The platforms workflow's `ubuntu-22.04-arm` job builds it too; every other
   target uses desktop GL.
@@ -875,6 +880,19 @@ the web build link. (The 2024-era articles claiming panic=abort disables
 
 Cargo automatically uses `panic = "unwind"` for the test profile, so
 `cargo test` is unaffected by these settings.
+
+### WebGL 2
+
+The web build draws with OpenGL ES 3, as Android and the ARM build do. Two
+places ask for it: the `opengl_es_30` feature of sola-raylib in `Cargo.toml`,
+which compiles raylib for it, and `MIN_WEBGL_VERSION` / `MAX_WEBGL_VERSION` in
+`.cargo/config.toml`, which make emscripten ask the browser for a `webgl2`
+context and nothing older. Shaders keep the `#version 100` form, which ES 3
+still compiles.
+
+When the browser has no WebGL 2, no window opens and `main` shows the reason on
+the page through `web/neko_message.js`. It is part of `nekomata.js`, so a page
+of the game's own shows it too. `tests/web-smoke/graphics.spec.mjs` checks both.
 
 ### Frame loop
 
@@ -1040,6 +1058,11 @@ release packaging never copies the note.
   flags; the audit catches the page size.
 - **A cdylib on request.** `Cargo.toml` lists only `rlib`; the script builds
   the `.so` with `cargo rustc --lib --crate-type cdylib` (ADR 0009).
+- **OpenGL ES 3.0.** Every phone draws with it, as the web does with WebGL 2.
+  The manifest says so (`android:glEsVersion`), which only app stores read. On
+  a device without it, `android/gles_version.rs` shows a toast and ends the
+  app. To see that, start the emulator with
+  `-feature -GLESDynamicVersion`, which leaves it at ES 2.
 - **The `ANativeActivity_onCreate` forwarder.** The NDK glue inside raylib's
   static archive defines it, but a Rust cdylib hides every symbol that comes
   from a static archive. sola-raylib compiles the glue's copy as

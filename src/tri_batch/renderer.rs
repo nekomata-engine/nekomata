@@ -10,8 +10,8 @@ use sola_raylib::ffi;
 use sola_raylib::prelude::*;
 
 /// The nearest distance the depth buffer holds; anything nearer is cut
-/// away. A web build's buffer has only 16 bits, so a smaller value would
-/// make far surfaces show through each other much sooner.
+/// away. A smaller value would make far surfaces show through each other
+/// sooner.
 const NEAR: f32 = 1.0;
 
 #[cfg(any(web, android, feature = "gles"))]
@@ -46,9 +46,8 @@ void main() {
 }";
 
 // `uv` counts pixels from the corner of `rect`, the part of the picture
-// that is the texture. It repeats here, because WebGL 1 can't repeat a
-// picture whose sides aren't powers of two, and nothing can repeat a part
-// of one. The clamp is for `mod`, which can round to just below 0 or to the
+// that is the texture. It repeats here, because the graphics card can only
+// repeat a whole picture. The clamp is for `mod`, which can round to just below 0 or to the
 // size itself: no pixel outside `rect` is ever read. A fully transparent
 // pixel is dropped, or it would hide what is behind it. `fogRange` is where
 // the fog starts, and 1 over the way to where it is full (0 for no fog).

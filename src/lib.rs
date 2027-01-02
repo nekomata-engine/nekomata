@@ -117,6 +117,7 @@ mod synth;
 mod touch;
 mod touch_overlay;
 mod tri_batch;
+mod ui_scale;
 mod vfs;
 
 // `tools` don't run on web
@@ -534,7 +535,11 @@ pub fn main() -> ExitCode {
     // `web/shell.html` and `DEVELOPING.md`.
     #[cfg(web)]
     {
-        return finish(start_session("/game.neko", false, false));
+        let result = start_session("/game.neko", false, false);
+        if let Err(e) = &result {
+            show_on_page(&e.to_string());
+        }
+        return finish(result);
     }
 
     // Native: if this binary has a fused bundle appended, run that;
@@ -774,6 +779,19 @@ fn finish(result: Result<()>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Shows why the game didn't start on the page: there is no window to draw
+/// it in. Once the game's loop runs, `start_session` never comes back here.
+#[cfg(web)]
+fn show_on_page(message: &str) {
+    unsafe extern "C" {
+        // Defined by `web/neko_message.js` and linked via `--js-library`.
+        fn neko_show_message(text: *const std::ffi::c_char);
+    }
+    let text = std::ffi::CString::new(message.replace('\0', " ")).expect("no NUL is left");
+    // SAFETY: a NUL-terminated string that outlives the call, which copies it.
+    unsafe { neko_show_message(text.as_ptr()) }
 }
 
 #[cfg(not(android))]

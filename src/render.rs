@@ -45,7 +45,11 @@ impl SrcRect {
 
 /// Slack added to the fit scale before `pixel_perfect` floors it, so a
 /// window a pixel short of an integer multiple still gets that multiple.
-const PIXEL_PERFECT_EPSILON: f32 = 0.02;
+pub(crate) const PIXEL_PERFECT_EPSILON: f32 = 0.02;
+
+/// The longest side a web canvas gets for being smaller than its game: what
+/// every WebGL 2 phone can draw on, and under the area iOS allows.
+const LONGEST_GROWN_SIDE: f64 = 4096.0;
 
 /// The window size that makes a web canvas's backing store match the
 /// box CSS lays the canvas out in, or `None` when it already matches or
@@ -57,9 +61,11 @@ const PIXEL_PERFECT_EPSILON: f32 = 0.02;
 ///
 /// The backing store is the CSS box times `dpr` (devicePixelRatio), so
 /// the letterbox and overlay are drawn at the screen's real pixels. It
-/// grows further when the box is smaller than the game, because
-/// [`game_view_transform`] never draws below scale 1: the browser then
-/// scales the canvas down instead of the game being cropped.
+/// grows further when the box is smaller than the game, so that the game is
+/// drawn at scale 1 at least: the browser then scales the canvas down, which
+/// is smoother. That growth stops at [`LONGEST_GROWN_SIDE`]: a 4K game on a
+/// phone held upright would need a canvas that some phones can't make, so the
+/// engine shrinks such a game itself.
 /// Web-only at runtime; pure so native tests cover it.
 #[cfg_attr(not(web), allow(dead_code))]
 pub fn canvas_backing_size(
@@ -72,21 +78,23 @@ pub fn canvas_backing_size(
     if css_w.round() < 1.0 || css_h.round() < 1.0 {
         return None;
     }
-    let k = dpr
-        .max(1.0)
-        .max(f64::from(res.w) / css_w)
-        .max(f64::from(res.h) / css_h);
+    let whole_game = (f64::from(res.w) / css_w).max(f64::from(res.h) / css_h);
+    let grown = whole_game.min(LONGEST_GROWN_SIDE / css_w.max(css_h));
+    let k = dpr.max(1.0).max(grown);
     let size = ((css_w * k).round() as i32, (css_h * k).round() as i32);
     (size != current).then_some(size)
 }
 
 /// Maps the game's render target onto the window. Returned tuple is
-/// `(scale, top_left_x, top_left_y)`: the integer-or-fractional upscale
-/// applied to the RT, and the screen-space pixel where the upscaled
+/// `(scale, top_left_x, top_left_y)`: the integer-or-fractional scale
+/// applied to the RT, and the screen-space pixel where the scaled
 /// texture's top-left corner lands. Shared with `crate::input` so mouse
 /// coords can be inverted back into game space using exactly the same
 /// transform that drew the frame; if these drift, click positions will
 /// fall offset from where the player visually aimed.
+///
+/// A game larger than the window is shrunk to fit it, with `pixel_perfect`
+/// too.
 ///
 /// `res` is the configured render resolution (default 320x180;
 /// overridable via `_config().game_width / game_height`).
@@ -96,15 +104,17 @@ pub fn game_view_transform(
     res: Resolution,
     pixel_perfect: bool,
 ) -> (f32, f32, f32) {
-    let mut scale = (screen_w as f32 / res.w).min(screen_h as f32 / res.h);
+    let fit = (screen_w as f32 / res.w).min(screen_h as f32 / res.h);
+    let mut scale = fit;
     if pixel_perfect {
         // Nudge before flooring so sub-pixel rounding in the reported window
         // size under fractional display scaling (e.g. 639px for a 640px 2x
         // window) doesn't drop 1.997 to 1x.
-        scale = (scale + PIXEL_PERFECT_EPSILON).floor();
+        scale = (fit + PIXEL_PERFECT_EPSILON).floor();
     }
     if scale < 1.0 {
-        scale = 1.0;
+        // A minimized window can be 0 pixels wide, and callers divide by this.
+        scale = if fit > 0.0 { fit } else { 1.0 };
     }
     let scaled_w = res.w * scale;
     let scaled_h = res.h * scale;
@@ -162,7 +172,7 @@ pub fn draw_render_target<D: RaylibDraw>(
 /// nothing renders past the edge. Empty input lines pass through as
 /// empty output lines. `measure` is a closure so tests can swap in a
 /// fixed-width fake without a Font.
-fn wrap_to_width<M: Fn(&str) -> f32>(measure: M, text: &str, max_w: f32) -> Vec<String> {
+pub(crate) fn wrap_to_width<M: Fn(&str) -> f32>(measure: M, text: &str, max_w: f32) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.is_empty() {
@@ -213,79 +223,82 @@ fn error_lines(font: &Font, err: &str, size: f32, max_w: f32) -> Vec<String> {
 
 /// Draws a full-width error banner at the bottom of the window. Shown only
 /// when user Lua has errored; cleared on successful reload or F5 reset.
+/// `px` is the window pixels to one font pixel
+/// ([`UiScreen::message_scale`](crate::ui_scale::UiScreen::message_scale)).
 pub fn draw_error_overlay(
     d: &mut RaylibDrawHandle,
     font: &Font,
     err: &str,
     screen_w: i32,
     screen_h: i32,
+    px: u32,
 ) {
-    const PADDING: i32 = 12;
-    // Integer multiple of MONOGRAM_SIZE so the upscale stays clean.
-    const TITLE_SIZE: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
-    const MSG_SIZE: f32 = TITLE_SIZE;
-    const FOOTER_SIZE: f32 = TITLE_SIZE;
-    const LINE_H: f32 = MSG_SIZE + 4.0;
+    let px = px as i32;
+    let padding = 6 * px;
+    let text_size = (crate::font::MONOGRAM_SIZE * px) as f32;
+    let line_h = text_size + (2 * px) as f32;
+    let title_gap = (4 * px) as f32;
+    let footer_gap = (5 * px) as f32;
     const MAX_LINES: usize = 8;
 
-    let max_w = ((screen_w - PADDING * 2).max(0)) as f32;
-    let wrapped = error_lines(font, err, MSG_SIZE, max_w);
+    let max_w = ((screen_w - padding * 2).max(0)) as f32;
+    let wrapped = error_lines(font, err, text_size, max_w);
     let shown = wrapped.len().min(MAX_LINES) as f32;
     let truncated = wrapped.len() > MAX_LINES;
     let footer = "fix & save to reload   \u{00b7}   Ctrl+R or F5 to reset";
 
-    let content_h = TITLE_SIZE
-        + 8.0
-        + shown * LINE_H
-        + if truncated { LINE_H } else { 0.0 }
-        + 10.0
-        + FOOTER_SIZE;
-    let box_h = content_h as i32 + PADDING * 2;
+    let content_h = text_size
+        + title_gap
+        + shown * line_h
+        + if truncated { line_h } else { 0.0 }
+        + footer_gap
+        + text_size;
+    let box_h = content_h as i32 + padding * 2;
     let box_y = screen_h - box_h;
 
     d.draw_rectangle(0, box_y, screen_w, box_h, Color::new(30, 10, 10, 235));
-    d.draw_rectangle(0, box_y, screen_w, 2, Color::new(220, 60, 60, 255));
+    d.draw_rectangle(0, box_y, screen_w, px, Color::new(220, 60, 60, 255));
 
-    let mut y = (box_y + PADDING) as f32;
+    let mut y = (box_y + padding) as f32;
     d.draw_text_ex(
         font,
         "Lua error",
-        Vector2::new(PADDING as f32, y),
-        TITLE_SIZE,
+        Vector2::new(padding as f32, y),
+        text_size,
         0.0,
         Color::new(220, 60, 60, 255),
     );
-    y += TITLE_SIZE + 8.0;
+    y += text_size + title_gap;
 
     for line in wrapped.iter().take(MAX_LINES) {
         d.draw_text_ex(
             font,
             line,
-            Vector2::new(PADDING as f32, y),
-            MSG_SIZE,
+            Vector2::new(padding as f32, y),
+            text_size,
             0.0,
             Color::WHITE,
         );
-        y += LINE_H;
+        y += line_h;
     }
     if truncated {
         d.draw_text_ex(
             font,
             "\u{2026}",
-            Vector2::new(PADDING as f32, y),
-            MSG_SIZE,
+            Vector2::new(padding as f32, y),
+            text_size,
             0.0,
             Color::WHITE,
         );
-        y += LINE_H;
+        y += line_h;
     }
 
-    y += 10.0;
+    y += footer_gap;
     d.draw_text_ex(
         font,
         footer,
-        Vector2::new(PADDING as f32, y),
-        FOOTER_SIZE,
+        Vector2::new(padding as f32, y),
+        text_size,
         0.0,
         Color::new(180, 180, 180, 255),
     );
@@ -342,6 +355,18 @@ mod tests {
         let (w, h) = canvas_backing_size(280.0, 600.0, 1.0, GAME_320, (640, 360)).unwrap();
         let (scale, _, _) = game_view_transform(w, h, GAME_320, false);
         assert!(scale >= 1.0 && w as f32 >= GAME_320.w, "{w}x{h} at {scale}");
+    }
+
+    #[test]
+    fn canvas_backing_for_a_4k_game_on_an_upright_phone_stays_one_a_phone_can_make() {
+        let game = Resolution {
+            w: 3840.0,
+            h: 2160.0,
+        };
+        let (w, h) = canvas_backing_size(390.0, 844.0, 3.0, game, (640, 360)).unwrap();
+        assert_eq!((w, h), (1893, 4096));
+        let (scale, _, _) = game_view_transform(w, h, game, false);
+        assert!(game.w * scale <= w as f32, "the whole game shows");
     }
 
     #[test]
@@ -464,6 +489,26 @@ mod tests {
         // A genuinely ~1.5x window stays at 1x, not bumped to 2x.
         let (scale, _, _) = game_view_transform(500, 300, RES, true);
         assert_eq!(scale, 1.0);
+    }
+
+    #[test]
+    fn a_game_larger_than_the_window_shrinks_to_fit_whole() {
+        let game = Resolution {
+            w: 3840.0,
+            h: 2160.0,
+        };
+        for pixel_perfect in [false, true] {
+            assert_eq!(
+                game_view_transform(1920, 1200, game, pixel_perfect),
+                (0.5, 0.0, 60.0)
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_window_has_a_scale_to_divide_by() {
+        assert_eq!(game_view_transform(0, 0, RES, false).0, 1.0);
+        assert_eq!(game_view_transform(0, 0, RES, true).0, 1.0);
     }
 
     #[test]

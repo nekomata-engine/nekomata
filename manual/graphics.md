@@ -116,6 +116,23 @@ has [its own](fonts.md). [Credits](credits-and-license.md#credits) says which le
 it has. To measure text, use [`neko.measure_text`](saves-and-menu.md), which works in
 every callback.
 
+### Large text
+
+In a game of a [high resolution](game-loop.md#another-resolution), the built-in font is
+tiny at its own size. `gfx.text_ex` draws it larger, and it stays sharp at every whole
+`scale`. At 6, a 1920x1080 game has text as large as `gfx.text` draws in a 320x180 one:
+
+```lua
+function _draw(dt)
+  gfx.clear(gfx.COLOR_BLACK)
+  local scale = neko.GAME_H // 180 -- 6 at 1920x1080
+  gfx.text_ex("SCORE 10", 4 * scale, 4 * scale, scale, 0, gfx.COLOR_WHITE, 1, 0)
+end
+```
+
+`neko.measure_text("SCORE 10", scale)` gives its size. Letters with more detail need a
+[font of your own](fonts.md), baked at a larger size.
+
 ## Sprites
 
 Sprites come from `sprites.png`, next to your `main.lua`. It is cut into cells of 16×16

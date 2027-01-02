@@ -17,37 +17,11 @@
 //! flags, deprecated from API 30 but honoured through at least 35, and
 //! the one way that works from API 28 (the engine's minimum) up.
 
-use jni_sys::{JNIEnv, JavaVM, jint, jmethodID, jobject, jvalue};
+use super::jni::{call_object, call_void_int, delete_local};
+use super::native_activity::{ActivityFn, FocusFn, NativeActivity};
+use jni_sys::jint;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// The head of `ANativeActivity` from `android/native_activity.h`, up to
-/// the fields used here.
-#[repr(C)]
-struct NativeActivity {
-    callbacks: *mut NativeActivityCallbacks,
-    _vm: *mut JavaVM,
-    /// The UI thread's JNI env: only valid in callbacks, which run there.
-    env: *mut JNIEnv,
-    /// The `android.app.NativeActivity` Java object.
-    clazz: jobject,
-}
-
-type ActivityFn = unsafe extern "C" fn(*mut NativeActivity);
-type FocusFn = unsafe extern "C" fn(*mut NativeActivity, c_int);
-
-/// The head of `ANativeActivityCallbacks`, up to `onWindowFocusChanged`.
-#[repr(C)]
-struct NativeActivityCallbacks {
-    _on_start: Option<ActivityFn>,
-    on_resume: Option<ActivityFn>,
-    _on_save_instance_state:
-        Option<unsafe extern "C" fn(*mut NativeActivity, *mut usize) -> *mut c_void>,
-    on_pause: Option<ActivityFn>,
-    _on_stop: Option<ActivityFn>,
-    _on_destroy: Option<ActivityFn>,
-    on_window_focus_changed: Option<FocusFn>,
-}
 
 /// `View.SYSTEM_UI_FLAG_*`: hide both bars, keep the layout stable and
 /// full-screen under them, and let a swipe show them only briefly.
@@ -171,93 +145,6 @@ unsafe fn hide_system_bars(activity: *mut NativeActivity) {
         delete_local(env, decor);
         if hidden.is_none() {
             crate::msg::warn!("immersive: setSystemUiVisibility failed; system bars stay");
-        }
-    }
-}
-
-/// Looks up the instance method `name` with signature `sig` on `obj`'s
-/// class. `None` when the env lacks a JNI function this needs, or on a
-/// missing method (its Java exception is cleared).
-unsafe fn method_id(
-    env: *mut JNIEnv,
-    obj: jobject,
-    name: &std::ffi::CStr,
-    sig: &std::ffi::CStr,
-) -> Option<jmethodID> {
-    // SAFETY: `env` is the current thread's env and `obj` a live
-    // reference; the class reference is released before returning.
-    unsafe {
-        let f = &**env;
-        let (get_class, get_method) = (f.GetObjectClass?, f.GetMethodID?);
-        let class = get_class(env, obj);
-        let method = get_method(env, class, name.as_ptr(), sig.as_ptr());
-        delete_local(env, class);
-        if clear_exception(env) || method.is_null() {
-            return None;
-        }
-        Some(method)
-    }
-}
-
-/// Calls the no-argument method `name` returning an object on `obj`.
-/// `None` when a JNI function is missing, on a null result, or on a Java
-/// exception, which is cleared.
-unsafe fn call_object(
-    env: *mut JNIEnv,
-    obj: jobject,
-    name: &std::ffi::CStr,
-    sig: &std::ffi::CStr,
-) -> Option<jobject> {
-    // SAFETY: as in `method_id`.
-    unsafe {
-        let call = (**env).CallObjectMethodA?;
-        let method = method_id(env, obj, name, sig)?;
-        let result = call(env, obj, method, std::ptr::null());
-        if clear_exception(env) || result.is_null() {
-            return None;
-        }
-        Some(result)
-    }
-}
-
-/// Calls the `void name(int)` method on `obj`. `None` when a JNI function
-/// is missing or on a Java exception, which is cleared.
-unsafe fn call_void_int(
-    env: *mut JNIEnv,
-    obj: jobject,
-    name: &std::ffi::CStr,
-    arg: jint,
-) -> Option<()> {
-    // SAFETY: as in `method_id`.
-    unsafe {
-        let call = (**env).CallVoidMethodA?;
-        let method = method_id(env, obj, name, c"(I)V")?;
-        let args = [jvalue { i: arg }];
-        call(env, obj, method, args.as_ptr());
-        (!clear_exception(env)).then_some(())
-    }
-}
-
-/// Clears a pending Java exception, saying whether there was one.
-unsafe fn clear_exception(env: *mut JNIEnv) -> bool {
-    // SAFETY: `env` is the current thread's env.
-    unsafe {
-        let f = &**env;
-        let pending = f.ExceptionCheck.is_some_and(|check| check(env) != 0);
-        if pending && let Some(clear) = f.ExceptionClear {
-            clear(env);
-        }
-        pending
-    }
-}
-
-unsafe fn delete_local(env: *mut JNIEnv, obj: jobject) {
-    // SAFETY: `obj` is a local reference this module created.
-    unsafe {
-        if !obj.is_null()
-            && let Some(delete) = (**env).DeleteLocalRef
-        {
-            delete(env, obj);
         }
     }
 }

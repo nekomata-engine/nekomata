@@ -794,7 +794,7 @@ fn escape_html_text(s: &str) -> String {
 /// shipping), 1x for anything bigger so the shell doesn't push past
 /// reasonable embed sizes.
 fn web_canvas_dims(res: crate::config::Resolution) -> (i32, i32) {
-    let scale = if res.w.max(res.h) > crate::config::Resolution::DEFAULT.w * 2.0 {
+    let scale = if crate::ui_scale::is_large(res) {
         1.0
     } else {
         2.0

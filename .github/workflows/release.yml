@@ -35,7 +35,7 @@ jobs:
             os: ubuntu-22.04-arm
             ext: ""
             archive: tar.gz
-            # OpenGL ES 2.0 for boards without desktop GL 3.3 (Raspberry Pi)
+            # OpenGL ES 3.0 for boards without desktop GL 3.3 (Raspberry Pi 4 and 5)
             features: "--features gles"
           # macOS is built separately (build-macos) as a universal
           # arm64+x86_64 binary via lipo.

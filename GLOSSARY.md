@@ -77,6 +77,11 @@ details, no specs.
 
 - **Game resolution** — the fixed logical size of the game's canvas,
   320×180 unless the **project** overrides it.
+- **Interface scale** — the whole number of times larger the engine draws
+  its own interface (the **pause menu**, the debug overlay) in a game of a
+  high **game resolution**, so that it stays as readable as at 320×180.
+  1 up to 640 pixels a side.
+  _Avoid_: UI zoom.
 - **Render target** — the off-screen canvas, sized to the **game
   resolution**, that all game drawing lands on before being scaled to
   the window.
@@ -99,7 +104,8 @@ details, no specs.
   _Avoid_: camera controller, follow cam.
 - **Pixel-perfect scaling** — presenting the **render target** at integer
   multiples only, so every **game-space pixel** maps to an equal square
-  of window pixels, with **letterbox** bars filling the rest.
+  of window pixels, with **letterbox** bars filling the rest. A game
+  larger than the window is shrunk to fit it, at any scale.
 - **Aspect-fit scaling** — the default presentation: the **render
   target** fills the window at any scale that preserves its aspect
   ratio.

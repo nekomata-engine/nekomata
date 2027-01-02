@@ -47,13 +47,13 @@ again. The card then corrects the perspective of textures by itself. The **Camer
 offset is part of that projection. The one translation of ADR 0019 (the Camera) would be
 added before the division, and so shrink with distance.
 
-**The nearest distance is 1.** A web build's depth buffer has only 16 bits. In Chromium, a
-nearest distance of 0.1 made surfaces 0.5 units apart show through each other. Whatever is
-nearer than 1 is cut away.
+**The nearest distance is 1.** With WebGL 1, a web build's depth buffer had only 16 bits. In
+Chromium, a nearest distance of 0.1 made surfaces 0.5 units apart show through each other.
+Since the move to WebGL 2 it has 24 bits, as everywhere else. The distance stays 1, because
+games are made for it. Whatever is nearer than 1 is cut away.
 
 **A texture repeats, and can be one rectangle of its picture.** The shader does both,
-because WebGL 1 can't repeat a picture of any size, and no graphics card can repeat a
-part of one. `u, v` count from the rectangle's corner, and no pixel outside it is ever
+because no graphics card can repeat a part of a picture. `u, v` count from the rectangle's corner, and no pixel outside it is ever
 read. Before a triangle is handed over, its `u, v` are brought near the texture's start,
 where a float is still exact, and a thousandth of a pixel inwards, so an edge from `0` to
 `16` shows exactly those 16 pixels. Where one triangle repeats the texture over thousands

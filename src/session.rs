@@ -32,6 +32,7 @@ use crate::render::{SrcRect, draw_error_overlay, draw_render_target, game_view_t
 use crate::shader::ShaderManager;
 use crate::tri_batch::Source;
 use crate::tri_batch::renderer::{Projection, TriangleRenderer};
+use crate::ui_scale::UiScreen;
 use crate::vfs::VirtualFs;
 
 use mlua::prelude::*;
@@ -569,6 +570,17 @@ struct Boot {
     rl: RaylibHandle,
 }
 
+/// Why there is no window: almost always a graphics card, a driver or a
+/// browser too old for the OpenGL this build draws with. Android looks before
+/// it starts the game (`android::gles_version`).
+#[cfg(web)]
+const NO_WINDOW: &str = "This game needs WebGL 2, and this browser doesn't have it or has it \
+     turned off. Update the browser or try another one.";
+#[cfg(all(desktop, feature = "gles"))]
+const NO_WINDOW: &str = "can't open a window: nekomata needs a display and OpenGL ES 3.0";
+#[cfg(all(desktop, not(feature = "gles")))]
+const NO_WINDOW: &str = "can't open a window: nekomata needs a display and OpenGL 3.3";
+
 impl Boot {
     /// Opens everything the game's engine APIs close over, sized from
     /// `config`, and returns those handles as an `EngineLink`.
@@ -642,7 +654,12 @@ impl Boot {
         // Placeholder backing-store size (also what web keeps, upscaled by
         // the shell's CSS). Native re-sizes the window to a display-relative
         // integer scale once the window exists; see below.
-        let win_scale = 2.0;
+        let ui = UiScreen::of(res);
+        let win_scale = if crate::ui_scale::is_large(res) {
+            1.0
+        } else {
+            2.0
+        };
 
         // `.highdpi()` and `.resizable()` are desktop-only. `.highdpi()`
         // doubles the canvas backing-store via devicePixelRatio.
@@ -688,7 +705,9 @@ impl Boot {
         #[cfg(android)]
         let (mut rl, thread) = builder.try_build().ok_or(crate::Error::ActivityDestroyed)?;
         #[cfg(not(android))]
-        let (mut rl, thread) = builder.build();
+        let (mut rl, thread) = builder
+            .try_build()
+            .ok_or_else(|| crate::Error::Cli(NO_WINDOW.into()))?;
 
         // Apply window icon: configured cell of the sprite sheet (its
         // cell edits applied) if set, otherwise the embedded nekomata
@@ -720,7 +739,9 @@ impl Boot {
             let scale = initial_window_scale(res, mw, mh) as i32;
             let w = res.w as i32 * scale;
             let h = res.h as i32 * scale;
-            if w > mw || h > mh {
+            // A large game also when it is as large as the display: its
+            // title bar would be off the screen.
+            if w > mw || h > mh || (ui.is_scaled() && (w == mw || h == mh)) {
                 rl.maximize_window();
             } else {
                 rl.set_window_size(w, h);
@@ -746,16 +767,16 @@ impl Boot {
         rl.set_target_fps(config.max_fps);
         // Don't let resizing shrink the window below the game's native
         // resolution: smaller than that and `pixel_perfect` falls below 1×.
+        // A large game may not fit the display at 1×, so its window may
+        // shrink to where the interface is at 1×.
         #[cfg(desktop)]
-        rl.set_window_min_size(res.w as i32, res.h as i32);
+        rl.set_window_min_size(ui.res.w as i32, ui.res.h as i32);
         rl.set_exit_key(None);
         let rt: RenderTexture2D = rl
             .load_render_texture(&thread, res.w as u32, res.h as u32)
             .unwrap();
-        // Pin POINT so the RT-to-window blit stays crisp instead of riding
-        // on a default, matching the sprite and font atlases.
-        rt.texture()
-            .set_texture_filter(&thread, TextureFilter::TEXTURE_FILTER_POINT);
+        #[cfg(web)]
+        crate::assets::clamp_to_edge(rt.texture(), &thread);
 
         // Load the font before `_init` runs so we can register
         // `neko.measure_text` against a leaked `&'static Font`. That
@@ -968,6 +989,7 @@ impl Session {
                     settings: &self.settings,
                     maps: crate::pause::Maps::of(&self.bindings),
                     menu_items: &menu_labels,
+                    screen: UiScreen::of(config.resolution),
                 },
                 &controls,
                 &self.pad_history,
@@ -1256,7 +1278,6 @@ impl Session {
         } else {
             crate::pause::HintSource::Device(self.game.link().input.state.get().last_source())
         };
-        let res = self.game.config().resolution;
         let Self {
             rl,
             thread,
@@ -1274,8 +1295,9 @@ impl Session {
             settings,
             maps: crate::pause::Maps::of(bindings),
             menu_items: &menu_labels,
+            screen: UiScreen::of(game.config().resolution),
         };
-        pause.draw(&mut d_rt, font, frame, family, hint, res);
+        pause.draw(&mut d_rt, font, frame, family, hint);
     }
 
     fn maybe_reload_assets(&mut self) {
@@ -2340,8 +2362,9 @@ impl Session {
             // Always the engine font, so a custom font can't break the layout.
             let font: &Font = font;
             let size = crate::font::MONOGRAM_SIZE as f32;
+            let mut d_ui = UiScreen::of(res).begin(&mut d_rt);
             for (i, line) in debug.borrow().overlay_lines(fps, *dev).iter().enumerate() {
-                d_rt.draw_text_ex(
+                d_ui.draw_text_ex(
                     font,
                     line,
                     Vector2::new(0.0, i as f32 * size),
@@ -2399,6 +2422,19 @@ impl Session {
         } else {
             self.game.link().effects.borrow_mut().shake_offset()
         };
+        let res = self.game.config().resolution;
+        let (view_scale, top_left_x, top_left_y) =
+            game_view_transform(screen_w, screen_h, res, self.game.config().pixel_perfect);
+        // A shrunk game is smoothed, or whole rows of its pixels would be
+        // missing.
+        self.rt.texture().set_texture_filter(
+            &self.thread,
+            if view_scale < 1.0 {
+                TextureFilter::TEXTURE_FILTER_BILINEAR
+            } else {
+                TextureFilter::TEXTURE_FILTER_POINT
+            },
+        );
         let mut d = self.rl.begin_drawing(&self.thread);
         d.clear_background(Color::BLACK);
         // Fill the unshaken game viewport with the most recent
@@ -2407,15 +2443,12 @@ impl Session {
         // Letterbox bars stay black (window clear above). Skipped
         // when no shake is active, since the RT blit covers the
         // full viewport in that case.
-        let res = self.game.config().resolution;
         if shake != (0.0, 0.0) {
-            let (scale, top_left_x, top_left_y) =
-                game_view_transform(screen_w, screen_h, res, self.game.config().pixel_perfect);
             d.draw_rectangle(
                 top_left_x as i32,
                 top_left_y as i32,
-                (res.w * scale) as i32,
-                (res.h * scale) as i32,
+                (res.w * view_scale) as i32,
+                (res.h * view_scale) as i32,
                 color(self.last_clear.get()),
             );
         }
@@ -2457,7 +2490,8 @@ impl Session {
             &self.image_textures,
         );
         if let Some(err) = self.game.last_error() {
-            draw_error_overlay(&mut d, self.font, err, screen_w, screen_h);
+            let px = UiScreen::of(res).message_scale(view_scale);
+            draw_error_overlay(&mut d, self.font, err, screen_w, screen_h, px);
         }
     }
 }

@@ -3,7 +3,7 @@
 //! FFI (asset manager, data path, logcat), with the crash report and
 //! immersive mode beside it. `perf_hint` asks the system for a core
 //! fast enough for the audio thread, and `fast_cores` keeps it off the slow
-//! ones.
+//! ones. `gles_version` finds a phone that can't draw the game.
 //!
 //! The desktop build compiles this module too, for [`apk_layout`]: the
 //! APK and template paths that `nekomata export --target android` writes
@@ -22,8 +22,16 @@ mod entry;
 // its tests too.
 #[cfg(any(android, test))]
 pub mod fast_cores;
+// The version is read from text, so the host's `cargo test` runs its tests
+// too.
+#[cfg(any(android, test))]
+mod gles_version;
 #[cfg(android)]
 mod immersive;
+#[cfg(android)]
+mod jni;
+#[cfg(android)]
+mod native_activity;
 // Its session bookkeeping is plain Rust over a stand-in for the NDK
 // calls, so the host's `cargo test` runs its tests too.
 #[cfg(any(android, test))]

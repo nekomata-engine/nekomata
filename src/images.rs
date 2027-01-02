@@ -112,6 +112,8 @@ fn load_texture(
         .map_err(|e| crate::msg::err!("failed to upload images/{name}.png: {e}"))
         .ok()?;
     texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_POINT);
+    #[cfg(web)]
+    crate::assets::clamp_to_edge(&texture, thread);
     Some(texture)
 }
 

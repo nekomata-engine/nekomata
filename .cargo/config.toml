@@ -11,6 +11,11 @@ rustflags = [
   "-C", "link-arg=-sSUPPORT_LONGJMP=wasm",
   "-C", "link-arg=-sFORCE_FILESYSTEM=1",
   "-C", "link-arg=-sUSE_GLFW=3",
+  # WebGL 2, which is OpenGL ES 3 in a browser, and nothing older: with a
+  # minimum of 1, emscripten would hand the engine a WebGL 1 context it
+  # can't draw with.
+  "-C", "link-arg=-sMIN_WEBGL_VERSION=2",
+  "-C", "link-arg=-sMAX_WEBGL_VERSION=2",
   # 128 MiB initial heap. Emscripten's old `TOTAL_MEMORY` name is a
   # deprecated alias for `INITIAL_MEMORY`; spelling the current name
   # avoids a link-time warning. Browsers reserve wasm linear memory
@@ -51,6 +56,8 @@ rustflags = [
   # Pointer lock for `input.set_mouse_grabbed`, adding up every movement
   # event (see the file for why).
   "-C", "link-arg=--js-library=web/neko_mouse.js",
+  # Tells the player why a game can't start, on any page (see the file).
+  "-C", "link-arg=--js-library=web/neko_message.js",
   # Connections (`net`) go through the browser's own WebSocket.
   "-C", "link-arg=--js-library=web/neko_net.js",
   # Baked into nekomata.js so custom shells inherit it: suspends Web Audio

@@ -41,6 +41,8 @@ fi
 flags=(
   -sSUPPORT_LONGJMP=wasm
   -sUSE_GLFW=3
+  -sMIN_WEBGL_VERSION=2
+  -sMAX_WEBGL_VERSION=2
   -sINITIAL_MEMORY=134217728
   -sALLOW_MEMORY_GROWTH=1
   -sENVIRONMENT=node
@@ -49,6 +51,7 @@ flags=(
   --js-library=web/neko_fullscreen.js
   --js-library=web/neko_touch.js
   --js-library=web/neko_net.js
+  --js-library=web/neko_message.js
 )
 rustflags=""
 for f in "${flags[@]}"; do rustflags+="-C link-arg=$f "; done

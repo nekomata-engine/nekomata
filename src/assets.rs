@@ -557,6 +557,14 @@ pub(crate) struct SheetStamp {
     palette: PaletteStamp,
 }
 
+/// Off its edges, a texture on the web gives the edge's color, as it did with
+/// WebGL 1, which can't repeat a picture of any size. Elsewhere it repeats,
+/// raylib's default.
+#[cfg(web)]
+pub(crate) fn clamp_to_edge(texture: &impl RaylibTexture2D, thread: &RaylibThread) {
+    texture.set_texture_wrap(thread, TextureWrap::TEXTURE_WRAP_CLAMP);
+}
+
 /// Uploads a sheet `image` as a GPU texture.
 pub(crate) fn sheet_texture(
     rl: &mut RaylibHandle,
@@ -569,6 +577,8 @@ pub(crate) fn sheet_texture(
         .ok()?;
     // Pin POINT so the pixel-art intent doesn't ride on a default.
     texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_POINT);
+    #[cfg(web)]
+    clamp_to_edge(&texture, thread);
     Some(texture)
 }
 

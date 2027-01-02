@@ -247,7 +247,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# nekomata-engine's sola-raylib fork carries seven changes upstream lacks:
+# nekomata-engine's sola-raylib fork carries eight changes upstream lacks:
 # - Its raylib submodule clamps the touch point count in the web touch
 #   callback (EmscriptenTouchCallback). Without it, lifting a finger while
 #   more than 8 are down on the web reads past the end of raylib's touch
@@ -266,7 +266,10 @@ panic = "abort"
 #   background while it starts crashes (#636).
 # - The `opengl_es_30` feature links on the web and Android, and on Android its
 #   raylib submodule asks for a version 3 context (#738).
-# Drop this once a sola-raylib release ships all seven.
+# - On Android its raylib submodule reduces a window larger than the display to
+#   fit it. Without it, a 1920x1080 game on a phone with a 720 pixel high
+#   display loses its upper half, and touches miss the buttons (#740).
+# Drop this once a sola-raylib release ships all eight.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

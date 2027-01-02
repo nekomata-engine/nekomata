@@ -5,14 +5,15 @@ use super::View;
 use super::settings_menu::SETTINGS_COUNT;
 use super::{confirm_clear::CONFIRM_COUNT, input_menu::INPUT_MENU_COUNT, top::top_count};
 
-/// Text height of the menu's font, in game pixels.
+/// Text height of the menu's font, in pixels of the menu's
+/// [screen](crate::ui_scale::UiScreen), as every length here.
 const SIZE: f32 = crate::font::MONOGRAM_SIZE as f32;
 /// Top of the view's title.
 pub(super) const TITLE_Y: f32 = 16.0;
 /// Top of what a view draws under its title.
 pub(super) const BODY_Y: f32 = TITLE_Y + SIZE + 8.0;
 
-/// A view's rows, one under the other, in game pixels.
+/// A view's rows, one under the other.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Rows {
     top: f32,
@@ -41,6 +42,12 @@ impl Rows {
     /// Top of row `i`'s text.
     pub fn y(&self, i: usize) -> f32 {
         self.top + i as f32 * self.line_h
+    }
+
+    /// Bottom of the last row's text.
+    #[cfg(test)]
+    pub fn bottom(&self) -> f32 {
+        self.y(self.count - 1) + SIZE
     }
 
     /// The row at height `y`. The gap between two rows is split between

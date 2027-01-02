@@ -198,8 +198,8 @@ stick and the pause button show without it.
 
 You don't have to think about the window's size: the game is scaled to it. The window
 opens at the largest whole-number scale that fits in about two-thirds of the display.
-A 320x180 game opens at 4x, 1280x720, on a 1080p display. A game larger than the
-display opens maximized. Players can resize the window, and switch fullscreen with
+A 320x180 game opens at 4x, 1280x720, on a 1080p display. A game that
+doesn't fit the display opens maximized, and is made smaller to fit the window. Players can resize the window, and switch fullscreen with
 Alt+Enter or in the pause menu.
 
 At the start, the first of these that applies decides about fullscreen: the
@@ -212,11 +212,22 @@ scaling of 125% or 150% too.
 
 ### Another resolution
 
-`game_width` and `game_height` are tested from about 320x180 to 640x360. Outside
-that, the pause menu and the tools keep their size in pixels: they may not fit on a
-very small screen, and look small on a very large one. Sprites (16 pixels) and the
-built-in font (5x7) don't grow with the resolution either, so in a 1280x720 game they
-are tiny.
+A game can have any resolution from about 320x180 up to 3840x2160 (4K), and the same
+sizes turned upright, such as 1080x1920. On a smaller screen, the pause menu may not
+fit.
+
+**What the engine draws grows with the resolution.** Up to 640 pixels on each side, the
+pause menu and the debug overlay have their normal size. In a larger game they are
+drawn 2, 3 or more times as large, always a whole number, so that they take as much of
+the screen as in a 320x180 game: 4 times at 1280x720, 6 at 1920x1080 and 12 at
+3840x2160. Script errors grow too.
+
+**What your game draws doesn't.** A sprite of 16 pixels and the built-in font, with its
+letters of 5x7, are tiny in a 1920x1080 game. Draw them larger with
+[`gfx.sspr_ex`](graphics.md#sprites) and [`gfx.text_ex`](graphics.md#large-text).
+
+A large game asks more of the graphics card: 1920x1080 has 36 times the pixels of
+320x180. Try it on the slowest machine you want to support.
 
 On the web, the canvas covers the page and the game is scaled inside it, as in a
 window. So any resolution works with the default page, also in an itch.io frame of any

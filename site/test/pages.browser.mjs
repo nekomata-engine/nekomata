@@ -229,7 +229,7 @@ test("the front page shows three 3D scenes under the games, and each opens the l
 
 test("the poly3d page shows its demo's scenes, and says how to switch", () =>
   visit("community/libraries/poly3d.html", desktop, async (page) => {
-    assert.ok(await page.getByText("Press K to go to the next one.").isVisible());
+    assert.ok(await page.getByText("Press K, or touch button 2, to go to the next one.").isVisible());
     assert.deepEqual(await scenesIn(page.locator(".playground + .cards")), SCENES);
   }));
 

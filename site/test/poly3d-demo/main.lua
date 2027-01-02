@@ -7,18 +7,9 @@ require("demo")
 local DemoPlayer = require("demo_player")
 local hold, tilt, press, wait_until = DemoPlayer.hold, DemoPlayer.tilt, DemoPlayer.press, DemoPlayer.wait_until
 
--- As exported for a phone: the longest hints, and buttons over the picture.
-local demo_config = _config
-function _config()
-  local config = demo_config()
-  config.touch_buttons = { input.LEFT, input.RIGHT, input.UP, input.DOWN, input.BTN1, input.BTN2 }
-  return config
-end
-neko.PLATFORM = "android"
-
 -- Fails on something of the HUD that a touch button would cover, or that leaves
--- the screen. The buttons are where src/touch_overlay.rs puts them in a 16:9
--- window; in a wider one they are farther out.
+-- the screen. The stick and buttons are where src/touch_overlay.rs puts them in
+-- a 16:9 window; in a wider one they are farther out.
 local function expect_uncovered(what, x, y, w, h)
   local function is_over(left, top, right, bottom)
     return x < right and x + w > left and y < bottom and y + h > top
@@ -28,11 +19,14 @@ local function expect_uncovered(what, x, y, w, h)
   assert(x >= 0 and x + w <= neko.GAME_W and y >= 0, what .. " leaves the screen")
 end
 
+local shown = {} -- every text that the demo has drawn
+
 -- Each frame has fresh drawing functions, so they are wrapped in each.
 local demo_draw = _draw
 function _draw(dt)
   local text, text_ex, rect_fill = gfx.text, gfx.text_ex, gfx.rect_fill
   local function expect_text(words, x, y, scale)
+    shown[words] = true
     local w, h = neko.measure_text(words, scale)
     expect_uncovered(words, x, y, w, h)
   end
@@ -206,7 +200,12 @@ local function explore()
 end
 
 DemoPlayer.start(function()
+  -- As a phone shows it: the longest hints, and buttons over the picture.
+  ---@diagnostic disable-next-line: duplicate-set-field
+  input.touch_overlay_visible = function() return true end
+
   assert(State.scene == "flight")
+  wait_until("the touch stick in the hint", function() return shown["Stick to fly, Button 1 to shoot"] end)
   fly()
   press(input.BTN2)
   assert(State.scene == "race", "BTN2 goes to the race")

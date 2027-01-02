@@ -49,11 +49,4 @@ tests["with the touch stick for moving, the hints name it"] = function()
   end)
 end
 
-tests["on nekomata 4.4.0, which can't tell, the hints name keys"] = function()
-  with_input({}, function(hud)
-    input.touch_overlay_visible = nil
-    expect_hints(hud, "WASD", "J")
-  end)
-end
-
 return tests

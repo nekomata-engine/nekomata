@@ -460,6 +460,15 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
         unsafe { ANativeActivity_finish(activity) };
         return;
     }
+    // SAFETY: the framework calls this on the UI thread with its live
+    // activity, which has no callbacks installed yet, as above.
+    unsafe {
+        if super::gles_version::refuse_old_device(activity) {
+            SESSION_ACTIVE.store(false, Ordering::SeqCst);
+            ANativeActivity_finish(activity);
+            return;
+        }
+    }
     // SAFETY: forwards the framework's arguments to the glue unchanged.
     unsafe {
         sola_raylib::ffi::android::__sola_anative_activity_on_create(

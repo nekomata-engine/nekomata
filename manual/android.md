@@ -1,7 +1,8 @@
 # Android
 
 Nekomata exports a game as an APK, the file that installs an app on Android. It runs on
-phones and tablets (arm64) with Android 9 (API 28) or newer, and on the x86_64 emulator.
+phones and tablets (arm64) with Android 9 (API 28) or newer and OpenGL ES 3.0, and on the
+x86_64 emulator.
 You don't need the Android SDK or Java.
 
 1. Give the game a `game_id` in [`_config`](game-loop.md#_config), such as

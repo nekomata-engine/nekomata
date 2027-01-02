@@ -13,7 +13,7 @@ For a game with `name = "Snake"`, that gives:
 ```
 export
 ├── snake-linux.zip          # Linux x86_64
-├── snake-linux-aarch64.zip  # Linux arm64 (Raspberry Pi, ARM boards, ARM handhelds)
+├── snake-linux-aarch64.zip  # Linux arm64 (Raspberry Pi 4 and 5, ARM boards, ARM handhelds)
 ├── snake-macos.zip          # macOS, arm64 and x86_64 in one
 ├── snake-windows.zip        # Windows x86_64
 ├── snake-web.zip            # web: index.html, nekomata.js, nekomata.wasm and game.neko
@@ -47,6 +47,21 @@ Android has its own chapter: [Android](android.md).
 - An exported game has no live reload. [Reset](live-reload.md#reset) still works.
 - An exported program is Nekomata itself with your game added to its end. A `.neko` file
   is the same game data alone, and runs on any platform with `nekomata run`.
+
+## What Players Need
+
+A game draws with the graphics card, which has to know a certain version of OpenGL:
+
+| Where | What it needs |
+| --- | --- |
+| Windows, macOS and Linux on x86_64 | OpenGL 3.3 |
+| Linux on arm64 | OpenGL ES 3.0: a Raspberry Pi 4 or 5, but **not a Raspberry Pi 3 or older** |
+| Android | Android 9 or newer and OpenGL ES 3.0, which almost every phone with Android 9 has |
+| The web | a browser with WebGL 2: Chrome and Firefox since 2017, Edge since 2020, Safari since version 15 (2021) |
+
+Where it is missing, the game doesn't start and says why: on the web page, in a short
+message on the phone, or in the terminal on a computer. Up to version 4.5, a game was
+content with WebGL 1 and OpenGL ES 2.0.
 
 ## Leaving Files Out
 

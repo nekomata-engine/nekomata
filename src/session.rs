@@ -570,6 +570,17 @@ struct Boot {
     rl: RaylibHandle,
 }
 
+/// Why there is no window: almost always a graphics card, a driver or a
+/// browser too old for the OpenGL this build draws with. Android looks before
+/// it starts the game (`android::gles_version`).
+#[cfg(web)]
+const NO_WINDOW: &str = "This game needs WebGL 2, and this browser doesn't have it or has it \
+     turned off. Update the browser or try another one.";
+#[cfg(all(desktop, feature = "gles"))]
+const NO_WINDOW: &str = "can't open a window: nekomata needs a display and OpenGL ES 3.0";
+#[cfg(all(desktop, not(feature = "gles")))]
+const NO_WINDOW: &str = "can't open a window: nekomata needs a display and OpenGL 3.3";
+
 impl Boot {
     /// Opens everything the game's engine APIs close over, sized from
     /// `config`, and returns those handles as an `EngineLink`.
@@ -690,7 +701,9 @@ impl Boot {
         #[cfg(android)]
         let (mut rl, thread) = builder.try_build().ok_or(crate::Error::ActivityDestroyed)?;
         #[cfg(not(android))]
-        let (mut rl, thread) = builder.build();
+        let (mut rl, thread) = builder
+            .try_build()
+            .ok_or_else(|| crate::Error::Cli(NO_WINDOW.into()))?;
 
         // Apply window icon: configured cell of the sprite sheet (its
         // cell edits applied) if set, otherwise the embedded nekomata
@@ -758,6 +771,13 @@ impl Boot {
         let rt: RenderTexture2D = rl
             .load_render_texture(&thread, res.w as u32, res.h as u32)
             .unwrap();
+        // A game's shader that reads past the picture's edge gets the edge's
+        // color on the web, as it did with WebGL 1, which can't repeat a
+        // picture of any size. Elsewhere raylib's default gives it the other
+        // side.
+        #[cfg(web)]
+        rt.texture()
+            .set_texture_wrap(&thread, TextureWrap::TEXTURE_WRAP_CLAMP);
 
         // Load the font before `_init` runs so we can register
         // `neko.measure_text` against a leaked `&'static Font`. That

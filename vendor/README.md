@@ -17,6 +17,8 @@ Changes from the published sources:
 - `rsa` 0.7 → 0.10 and `sha2` 0.10 → 0.11. Signing and verification use
   `Pkcs1v15Sign` (`PaddingScheme` is gone); `RsaPrivateKey`/`RsaPublicKey` are
   now `PrivateKey`/`PublicKey`.
+- An integer attribute may be written in hexadecimal, as the crate itself
+  writes `android:glEsVersion`. It failed to compile the manifest before.
 - Small lint fixes so the crates build warning-free on the current toolchain.
 
 They are path dependencies of the engine, not workspace members, so their own

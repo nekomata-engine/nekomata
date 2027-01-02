@@ -74,7 +74,7 @@ CRT effect and one with the Game Boy's colors, each for all platforms.
 | File | Used on | Its GLSL |
 | --- | --- | --- |
 | `shaders/<name>.fs` | Windows, macOS and Linux | `#version 330`: `in` and `out`, `texture(...)`, and an `out vec4` such as `finalColor` for the result |
-| `shaders/<name>_es.fs` | the web, Android and Linux on ARM (Raspberry Pi) | `#version 100`, for WebGL 1 and GLES 2: `precision mediump float;`, `varying`, `texture2D(...)`, and `gl_FragColor` for the result |
+| `shaders/<name>_es.fs` | the web, Android and Linux on ARM (Raspberry Pi) | `#version 100`, which WebGL 2 and OpenGL ES 3 still read: `precision mediump float;`, `varying`, `texture2D(...)`, and `gl_FragColor` for the result |
 
 Write both if your game goes to the web, Android or a Raspberry Pi. When a platform's file is
 missing, the engine tries the other one, but the graphics card may refuse it because of its

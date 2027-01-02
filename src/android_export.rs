@@ -186,7 +186,7 @@ const TARGET_SDK: u32 = 30;
 /// The binary manifest's source: one NativeActivity (no DEX) that loads
 /// `libnekomata.so` and is the launcher entry.
 pub fn manifest(spec: &ManifestSpec) -> apk::AndroidManifest {
-    use apk::manifest::{Activity, IntentFilter, MetaData, Permission, Sdk};
+    use apk::manifest::{Activity, Feature, IntentFilter, MetaData, Permission, Sdk};
     let mut m = apk::AndroidManifest::default();
     m.package = Some(spec.package.to_owned());
     m.version_code = Some(spec.version_code);
@@ -196,6 +196,13 @@ pub fn manifest(spec: &ManifestSpec) -> apk::AndroidManifest {
         target_sdk_version: Some(TARGET_SDK),
         max_sdk_version: None,
     };
+    // What the engine draws with. App stores don't offer the game to a
+    // device without it; Android itself installs it all the same.
+    m.uses_feature = vec![Feature {
+        opengles_version: Some((3, 0)),
+        required: Some(true),
+        ..Default::default()
+    }];
     if spec.network {
         m.uses_permission = vec![Permission {
             name: "android.permission.INTERNET".into(),
@@ -682,6 +689,19 @@ pub(crate) mod tests {
         let entry = apk::Apk::entry_point(&apk).unwrap();
         assert_eq!(entry.package, "com.example.hello");
         assert_eq!(entry.activity, "android.app.NativeActivity");
+    }
+
+    #[test]
+    fn apk_says_that_the_game_needs_opengl_es_3() {
+        let jar = require_sdk_jar!();
+        let dir = tempdir().unwrap();
+        let apk = write_hello_apk(dir.path(), &["x86_64"], &jar);
+        let xml = apk_entry_bytes(&apk, "AndroidManifest.xml");
+        let holds = |bytes: &[u8]| xml.windows(bytes.len()).any(|w| w == bytes);
+        // The resource id of `android:glEsVersion`, and a hexadecimal value
+        // of 0x00030000, as Android's binary XML writes them.
+        assert!(holds(&0x0101_0281_u32.to_le_bytes()));
+        assert!(holds(&[8, 0, 0, 0x11, 0, 0, 3, 0]));
     }
 
     #[test]

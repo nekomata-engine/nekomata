@@ -612,26 +612,39 @@ pause "Android build OK on the phone? Press Enter"
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Manual screenshots"
 say "Step 8: the README and the manual show nine pictures from docs/images."
-say "Each must match the current build. Local copies, with their last commit:"
-for shot in "demo.gif|python3 scripts/record_demo_gif.py, one loop of examples/demoscene.lua" \
-            "3d.gif|python3 scripts/record_3d_gif.py, the poly3d demo's three scenes" \
-            "menu.png|any example's pause menu (Esc)" \
-            "tools.png|nekomata tools examples/band, the Song tab on chorus" \
-            "songs-phrase.png|nekomata tools examples/band, the Song tab on chorus, Enter twice to open the bass phrase" \
-            "sheet.png|nekomata tools examples/spr, the Sheet tab with cell 3 selected" \
-            "instruments.png|nekomata tools examples/band, the Instruments tab with bass open" \
-            "anim.png|nekomata tools examples/animation, the Anim tab with cat" \
-            "palette-tab.png|nekomata tools on a copy of examples/spr, the Palette tab with slot 8 selected and its hex set to f0a050"; do
-  file=${shot%%|*}
-  step "docs/images/$file ($(git log -1 --format=%cs -- "docs/images/$file")): ${shot#*|}"
-done
-note "Open them from the local docs/images/, not GitHub: a picture re-recorded"
-note "on local main isn't on origin until stage 10 pushes the release branch."
-if ! confirm "Are all nine images current?"; then
-  warn "Re-record the stale ones as listed above, commit them on main,"
-  warn "and re-run the wizard. Or carry on and fix them after the release."
+say "'just check-images' takes the seven screenshots again and compares them,"
+say "and looks for changes to what the two GIFs show. It takes a minute or so"
+say "after the build."
+check_fresh
+# 3 means that some pictures differ, one "FILE: why" line each on stdout.
+images_status=0
+images_changed=$(just check-images) || images_status=$?
+if (( images_status == 0 )); then
+  images_question=""
+elif (( images_status == 3 )); then
+  warn "these don't match the current build:"
+  while read -r line; do step "$line"; done <<<"$images_changed"
+  images_question="Are they fine as they are?"
+  images_stale=$(cut -d: -f1 <<<"$images_changed" | paste -sd' ' -)
+else
+  warn "the check can't run here, so compare the pictures with the build by hand."
+  note "scripts/take_screenshots.py has the steps for each screenshot."
+  for shot in demo.gif 3d.gif menu.png tools.png songs-phrase.png sheet.png \
+              instruments.png anim.png palette-tab.png; do
+    step "docs/images/$shot ($(git log -1 --format=%cs -- "docs/images/$shot"))"
+  done
+  note "Open them from the local docs/images/, not GitHub: a picture re-recorded"
+  note "on local main isn't on origin until stage 10 pushes the release branch."
+  images_question="Are all nine images current?"
+  images_stale="the stale pictures in docs/images"
+fi
+if [[ -n "$images_question" ]] && ! confirm "$images_question"; then
+  warn "Retake the stale ones, commit them on main and re-run the wizard:"
+  warn "  python3 scripts/take_screenshots.py NAME.png"
+  warn "  python3 scripts/record_demo_gif.py (demo.gif), record_3d_gif.py (3d.gif)"
+  warn "Or carry on and fix them after the release."
   confirm_or_stop "Carry on without new screenshots?" "the screenshots need re-recording first"
-  SKIPPED+=("re-record docs/images/demo.gif, 3d.gif, menu.png, tools.png, songs-phrase.png, sheet.png, instruments.png, anim.png and palette-tab.png")
+  SKIPPED+=("re-record $images_stale")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────

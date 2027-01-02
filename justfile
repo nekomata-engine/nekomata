@@ -52,6 +52,22 @@ try-game number:
 cat-art:
     python3 scripts/gen_cat_art.py
 
+[doc("""
+Check that the README's and the manual's pictures (docs/images/) show the
+current build: takes the seven screenshots again in a hidden display and names
+those that differ, and the GIFs whose example or script changed since they were
+recorded. Writes nothing in the repository; where it puts the new ones is in
+what it prints. `python3 scripts/take_screenshots.py NAME.png` retakes one.
+Linux; needs Xvfb, xdotool and Pillow.
+""")]
+[no-exit-message]
+check-images:
+    @python3 scripts/check_images.py
+
+# Test scripts/check_images.py on throwaway pictures and a throwaway repository. Requires Pillow.
+test-check-images:
+    python3 scripts/test_check_images.py
+
 # Regenerate the stand-in samples the drums_sampled_ factory presets play (examples/presets/sfx/) from the presets they are bounces of. Run after changing one of those.
 stand-ins:
     python3 scripts/gen_stand_ins.py

@@ -621,13 +621,15 @@ images_status=0
 images_changed=$(just check-images) || images_status=$?
 if (( images_status == 0 )); then
   images_question=""
+  note "An engine change that makes the GIFs look different isn't noticed here."
 elif (( images_status == 3 )); then
-  warn "these don't match the current build:"
+  warn "these may be out of date:"
   while read -r line; do step "$line"; done <<<"$images_changed"
   images_question="Are they fine as they are?"
   images_stale=$(cut -d: -f1 <<<"$images_changed" | paste -sd' ' -)
 else
-  warn "the check can't run here, so compare the pictures with the build by hand."
+  warn "the check didn't finish, for the reason above. If nekomata is at fault, fix"
+  warn "it first. If the check can't run here, compare the pictures by hand."
   note "scripts/take_screenshots.py has the steps for each screenshot."
   for shot in demo.gif 3d.gif menu.png tools.png songs-phrase.png sheet.png \
               instruments.png anim.png palette-tab.png; do

@@ -28,4 +28,4 @@ A new behaviour starts in the document model with its test, then gets its contro
 
 - The edit lives in the document model, tested headless, undone in one gesture.
 - The tab's chapter of the manual says what the user can now do: `manual/instrument-editor.md`, `manual/song-editor.md`, `manual/art-editors.md` (Palette, Sheet, Anim), or `manual/tools.md` (Saves, Sends, and what all tabs share).
-- When the change alters what a tab looks like, the PR body names the stale image in `docs/images/` (`tools.png`, `songs-phrase.png`, `sheet.png`, `instruments.png`, `anim.png`, `palette-tab.png`) for the release wizard's "Manual screenshots" stage (`scripts/release_wizard.sh`), where a person re-records it.
+- When the change alters what a tab looks like, its picture in `docs/images/` is retaken in the same PR: `python3 scripts/take_screenshots.py NAME.png` (Linux). The script holds the steps for each picture, with the places it clicks, so a control that moved moves there too. Where it can't run, the PR body names the stale picture; the release wizard's "Manual screenshots" stage finds it.

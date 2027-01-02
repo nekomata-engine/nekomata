@@ -63,9 +63,11 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="nekomata-images-"))
     try:
         take_all(list(PICTURES), folder)
-    except CantRun as reason:
+    except BaseException as reason:
         shutil.rmtree(folder)
-        sys.exit(f"can't check the pictures: {reason}")
+        if isinstance(reason, CantRun):
+            sys.exit(f"can't check the pictures: {reason}")
+        raise
     pictures, gifs = changed_pictures(folder, IMAGES), changed_gifs(ROOT)
     for file in folder.iterdir():
         if file.name not in pictures:
@@ -78,7 +80,8 @@ def main():
         shutil.rmtree(folder)
     if pictures or gifs:
         sys.exit(DIFFERS)
-    print("every picture in the README and the manual shows the current build", file=sys.stderr)
+    print("the seven screenshots show the current build, and nothing the two GIFs are made from changed",
+          file=sys.stderr)
 
 
 if __name__ == "__main__":

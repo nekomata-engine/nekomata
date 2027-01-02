@@ -72,7 +72,7 @@ class Screen:
         read, write = os.pipe()
         self.server = subprocess.Popen(
             ["Xvfb", "-displayfd", str(write), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
-            pass_fds=[write], stdout=self.log, stderr=self.log)
+            pass_fds=[write], stderr=subprocess.DEVNULL)
         os.close(write)
         with os.fdopen(read) as pipe:
             number = pipe.readline().strip()
@@ -95,6 +95,7 @@ class Screen:
         self.log.close()
 
     def xdotool(self, *args):
+        self.check_running()
         done = subprocess.run(["xdotool", *map(str, args)], env=self.env, check=True, capture_output=True,
                               text=True, timeout=TIMEOUT)
         return done.stdout.split()
@@ -102,9 +103,23 @@ class Screen:
     def open(self, *args):
         """Runs nekomata from the repository's root, and waits for its window."""
         self.nekomata = subprocess.Popen([NEKOMATA, *args], cwd=ROOT, env=self.env, stdout=self.log, stderr=self.log)
-        self.window = self.xdotool("search", "--sync", "--onlyvisible", "--name", ".")[0]
+        end = time.monotonic() + TIMEOUT
+        while not self.window:
+            self.check_running()
+            if time.monotonic() > end:
+                raise CantRun("no window opens")
+            time.sleep(0.05)
+            # xdotool exits with 1 while there's none.
+            found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], env=self.env,
+                                   capture_output=True, text=True, timeout=TIMEOUT)
+            self.window = next(iter(found.stdout.split()), None)
         self.xdotool("windowfocus", "--sync", self.window)
         self.wait(0.5)
+
+    def check_running(self):
+        if self.nekomata.poll() is not None:
+            self.log.seek(0)
+            raise CantRun(f"nekomata stopped:\n{self.log.read()}")
 
     def press(self, key):
         self.xdotool("keydown", key)
@@ -126,9 +141,7 @@ class Screen:
         self.point(1270, 710)
 
     def picture(self):
-        if self.nekomata.poll() is not None:
-            self.log.seek(0)
-            raise CantRun(f"nekomata stopped:\n{self.log.read()}")
+        self.check_running()
         place = self.xdotool("getwindowgeometry", "--shell", self.window)
         at = {key: int(value) for key, value in (line.split("=") for line in place)}
         box = (at["X"], at["Y"], at["X"] + at["WIDTH"], at["Y"] + at["HEIGHT"])
@@ -158,7 +171,8 @@ def menu(screen):
     screen.open("run", game)
     screen.press("Escape")
     # The dot beside the picked row swings by a few pixels, about once a
-    # second: of a second and a half, take the picture with it furthest left.
+    # second. Of a second and a half, take the picture with it furthest left:
+    # its row gets bright first, so its pixels are the greatest.
     pictures = []
     end = time.monotonic() + 1.5
     while time.monotonic() < end:
